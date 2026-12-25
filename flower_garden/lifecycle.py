@@ -55,3 +55,38 @@ def phase_for_age(species_id, age_days):
     if position < bloom:
         return "flowering"
     return "vegetative"
+
+
+# Seasonal rules are balcony-game abstractions. Month boundaries use local garden time.
+DECIDUOUS_PERENNIALS = {"daisy", "chrysanthemum", "rose", "mini_rose", "hydrangea"}
+
+# Approximate cold tolerance (°C) used only to scale winter injury in the simulation.
+COLD_TOLERANCE_C = {
+    "daisy": -8, "chrysanthemum": -6, "rose": -10, "mini_rose": -8,
+    "hydrangea": -8, "lavender": -12, "tulip": -15, "hyacinth": -12,
+    "narcissus": -10, "freesia": 2, "cyclamen": 0,
+    "geranium": 2, "begonia": 5, "african_daisy": 0,
+    "jasmine": 3, "gardenia": 2,
+}
+
+def garden_season(when, hemisphere="north"):
+    """Return a calendar season in the garden's local date."""
+    month = when.month
+    if hemisphere == "south":
+        month = ((month + 5) % 12) + 1
+    if month in (3, 4, 5):
+        return "spring"
+    if month in (6, 7, 8):
+        return "summer"
+    if month in (9, 10, 11):
+        return "autumn"
+    return "winter"
+
+def seasonal_profile(species_id):
+    growth = SPECIES[species_id]["growth_type"]
+    return {
+        "deciduous": species_id in DECIDUOUS_PERENNIALS,
+        "perennial": growth != "annual",
+        "geophyte": growth in ("bulb_perennial", "corm_perennial", "tuber_perennial"),
+        "cold_tolerance_c": COLD_TOLERANCE_C.get(species_id, -3.0),
+    }
