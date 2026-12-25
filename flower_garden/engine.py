@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta\nimport sqlite3
 from .catalog import SPECIES
 from .lifecycle import phase_for_age
 from .environment import environment_at, suitability_factors
@@ -79,10 +79,22 @@ def simulate_plant(conn, plant, now=None, weather=None):
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
             break
+    # Soil fertility is a persistent shared resource attached to the pot.
+    try:
+        pot = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
+        if pot and pot["soil_batch_id"]:
+            depletion = min(8.0, elapsed_hours * sp["nutrient_need"] * 0.004)
+            conn.execute("""UPDATE soil_batches SET nitrogen=MAX(0,nitrogen-?),
+                phosphorus=MAX(0,phosphorus-?),potassium=MAX(0,potassium-?),
+                organic_matter=MAX(0,organic_matter-?) WHERE id=?""",
+                (depletion*.45,depletion*.25,depletion*.30,elapsed_hours*.0008,pot["soil_batch_id"]))
+    except (sqlite3.OperationalError, KeyError, TypeError):
+        # Keep older in-memory test fixtures and pre-migration databases readable.
+        pass
     conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
-      death_reason=COALESCE(?,death_reason) WHERE id=?""",
+      death_reason=COALESCE(?,death_reason) WHERE id=?""
       (now.isoformat(), age, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, reason, plant["id"]))
     if reason:
