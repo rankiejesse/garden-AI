@@ -105,7 +105,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
     conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
-      death_reason=COALESCE(?,death_reason) WHERE id=?""
+      death_reason=COALESCE(?,death_reason) WHERE id=?""",
       (now.isoformat(), age, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, reason, plant["id"]))
     if reason:
