@@ -62,3 +62,11 @@ def test_canopy_status_mcp_reports_each_plant(tmp_path, monkeypatch):
     assert status["ok"]
     assert status["plant_count"]==2
     assert {p["plant_id"] for p in status["plants"]}=={short_id,tall_id}
+
+
+def test_species_have_distinct_height_and_canopy_growth_profiles():
+    from flower_garden.catalog import SPECIES
+
+    assert SPECIES["marigold"]["height_growth_cm_day"] > SPECIES["tulip"]["height_growth_cm_day"]
+    assert SPECIES["rose"]["canopy_growth_cm_day"] > SPECIES["tulip"]["canopy_growth_cm_day"]
+    assert SPECIES["hydrangea"]["canopy_growth_cm_day"] > 0
