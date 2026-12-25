@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS pots (
 CREATE TABLE IF NOT EXISTS plants (
  id INTEGER PRIMARY KEY AUTOINCREMENT, species_id TEXT NOT NULL, pot_id INTEGER NOT NULL REFERENCES pots(id),
  planted_at TEXT NOT NULL, last_simulated_at TEXT NOT NULL, age_hours REAL NOT NULL DEFAULT 0,
+ seeded_at TEXT, seedling_age_hours REAL NOT NULL DEFAULT 0,
  stage TEXT NOT NULL DEFAULT 'seed', health REAL NOT NULL DEFAULT 100, water REAL NOT NULL DEFAULT 55,
  nutrients REAL NOT NULL DEFAULT 60, stress_hours REAL NOT NULL DEFAULT 0,
  severe_stress_hours REAL NOT NULL DEFAULT 0, alive INTEGER NOT NULL DEFAULT 1,
@@ -176,6 +177,8 @@ def init_db():
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
         plant_additions = {
             "last_propagated_at": "TEXT",
+            "seeded_at": "TEXT",
+            "seedling_age_hours": "REAL NOT NULL DEFAULT 0",
             "propagation_count": "INTEGER NOT NULL DEFAULT 0",
             "is_isolated": "INTEGER NOT NULL DEFAULT 0",
             "root_health": "REAL NOT NULL DEFAULT 100",
