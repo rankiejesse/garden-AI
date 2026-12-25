@@ -166,8 +166,13 @@ def plant_seed(species_id: str, pot_id: int) -> dict:
                       (species_id,pot_id,now,now))
         c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(cur.lastrowid,pot_id))
         advice=rotation_advice(c,pot_id,species_id)
+        pot_batch=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if advice["risk"]=="high" and pot_batch and pot_batch["soil_batch_id"]:
+            c.execute("UPDATE soil_batches SET disease_load=MIN(100,disease_load+6) WHERE id=?",
+                      (pot_batch["soil_batch_id"],))
         record_soil_event(c,pot_id,cur.lastrowid,species_id,"crop_planted",f"种植{sp['name']}")
-        return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed","rotation":advice}
+        return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed",
+                "rotation":advice,"soil_disease_load_increased":advice["risk"]=="high"}
 
 @mcp.tool()
 def get_propagation_status(plant_id: int) -> dict:
