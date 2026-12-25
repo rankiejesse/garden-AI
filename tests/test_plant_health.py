@@ -105,3 +105,44 @@ def test_preventive_care_is_purchased_consumed_and_expires(tmp_path, monkeypatch
     assert isolated["ok"] and isolated["is_isolated"]
     released = server.isolate_plant(plant_id, False)
     assert released["ok"] and not released["is_isolated"]
+
+
+def test_pruning_reduces_foliar_issue_and_requires_debris_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "pruning.sqlite3")
+    db.init_db()
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(server, "now_utc", lambda: now)
+    from flower_garden import engine
+    monkeypatch.setattr(engine, "now_utc", lambda: now)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?, 'aphids','pest',60,'active',1,1)""", (plant_id,))
+    assert not server.prune_plant(plant_id)["ok"]
+    assert server.buy_item("shears", 1)["ok"]
+    pruned = server.prune_plant(plant_id)
+    assert pruned["ok"] and pruned["debris_created"] == 1
+    state = server.inspect_plant(plant_id)
+    assert state["active_issues"][0]["severity"] < 60
+    with db.connect() as conn:
+        debris = conn.execute("SELECT COUNT(*) n FROM plant_debris WHERE cleaned_at IS NULL").fetchone()["n"]
+        assert debris == 1
+    cleaned = server.clean_pruning_debris()
+    assert cleaned["ok"] and cleaned["cleaned_count"] == 1
+    assert server.clean_pruning_debris()["cleaned_count"] == 0
+
+
+def test_uncleared_pruning_debris_adds_nearby_risk_then_cleanup_removes_it(tmp_path, monkeypatch):
+    from flower_garden.plant_health import _debris_pressure
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "debris.sqlite3")
+    db.init_db()
+    with db.connect() as conn:
+        source = _create_test_plant(conn, "rose", 0, 0)
+        target = _create_test_plant(conn, "mini_rose", 20, 0)
+        conn.execute("""INSERT INTO plant_debris(source_plant_id,issue_id,severity,created_at)
+            VALUES(?, 'aphids',70,'2026-06-01T00:00:00+00:00')""", (source,))
+        day = next(day for day in range(1,100)
+                   if _debris_pressure(conn,target,"aphids",day)>0)
+        assert _debris_pressure(conn,target,"aphids",day) > 0
+        conn.execute("UPDATE plant_debris SET cleaned_at='2026-06-02T00:00:00+00:00' WHERE source_plant_id=?", (source,))
+        assert _debris_pressure(conn,target,"aphids",day) == 0
