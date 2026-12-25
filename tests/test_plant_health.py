@@ -264,3 +264,44 @@ def test_seasons_respect_hemisphere():
     assert garden_season(summer, "south") == "winter"
     assert garden_season(winter, "north") == "winter"
     assert garden_season(winter, "south") == "summer"
+
+
+def test_preserve_flower_creates_permanent_dedicated_album_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "dried_flowers.sqlite3")
+    db.init_db()
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(server, "now_utc", lambda: now)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        cur = conn.execute("""INSERT INTO flowers(plant_id,species_id,harvested_at,score)
+            VALUES(?,?,?,?)""",(plant_id,"rose",now.isoformat(),96.5))
+        flower_id = cur.lastrowid
+    result = server.preserve_flower(flower_id,"愿你每年都开得比去年更好。","https://example.com/rose.jpg")
+    assert result["ok"] and result["permanent"] and not result["resellable"]
+    assert result["score"] == 96.5
+    with db.connect() as conn:
+        flower = conn.execute("SELECT status FROM flowers WHERE id=?",(flower_id,)).fetchone()
+        assert flower["status"] == "dried"
+    album = server.get_dried_flower_album()
+    assert len(album) == 1
+    assert album[0]["flower_id"] == flower_id
+    assert album[0]["dedication"] == "愿你每年都开得比去年更好。"
+    assert album[0]["image_url"] == "https://example.com/rose.jpg"
+    duplicate = server.preserve_flower(flower_id,"第二句寄语")
+    assert not duplicate["ok"]
+
+
+def test_dried_flower_requires_dedication_and_valid_image_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "dried_validation.sqlite3")
+    db.init_db()
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(server, "now_utc", lambda: now)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        flower_id = conn.execute("""INSERT INTO flowers(plant_id,species_id,harvested_at,score)
+            VALUES(?,?,?,?)""",(plant_id,"rose",now.isoformat(),88)).lastrowid
+    assert not server.preserve_flower(flower_id,"").get("ok")
+    assert not server.preserve_flower(flower_id,"留住春天","file:///tmp/rose.png").get("ok")
+    with db.connect() as conn:
+        status = conn.execute("SELECT status FROM flowers WHERE id=?",(flower_id,)).fetchone()["status"]
+        assert status == "inventory"
