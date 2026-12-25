@@ -126,7 +126,6 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
         return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"]}
 
 @mcp.tool()
-@mcp.tool()
 def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict:
     """向空花盆装入指定基质；支持通用营养土、酸性基质和高排水颗粒基质。"""
     if soil_l<=0: return {"ok":False,"error":"土壤量必须大于零"}
@@ -248,7 +247,6 @@ def water_plant(plant_id: int, amount_ml: float) -> dict:
         c.execute("UPDATE plants SET water=? WHERE id=?",(value,plant_id))
         return {"ok":True,"plant_id":plant_id,"water":round(value,2)}
 
-@mcp.tool()
 @mcp.tool()
 def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutrient_balanced") -> dict:
     """施用均衡肥或促花肥；同时影响植株营养、土壤NPK与盐分。"""
@@ -516,7 +514,6 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
             (orientation,shade_factor,ventilation,rain_exposure,floor_area_m2,height_m,load_limit_kg))
         return {"ok":True,"settings":balcony_settings(c)}
 
-@mcp.tool()
 @mcp.tool()
 def get_soil_status(pot_id: int) -> dict:
     """查看土壤体积、NPK、pH、盐分、轮作历史及当前植物适配度。"""
