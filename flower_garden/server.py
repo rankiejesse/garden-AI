@@ -3,6 +3,7 @@ from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
 from .bouquet_catalog import BOUQUETS
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price
+from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 
 mcp = FastMCP("Flower Garden")
 
@@ -104,6 +105,66 @@ def plant_seed(species_id: str, pot_id: int) -> dict:
                       (species_id,pot_id,now,now))
         c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(cur.lastrowid,pot_id))
         return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed"}
+
+@mcp.tool()
+def get_propagation_status(plant_id: int) -> dict:
+    """查看母株繁殖评分、繁殖方式和冷却剩余时间。"""
+    with connect() as c:
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p:
+            return {"ok":False,"error":"植物不存在"}
+        sp=SPECIES[p["species_id"]]
+        score=mother_plant_score(p)
+        remaining=cooldown_remaining(p["last_propagated_at"])
+        method=sp["propagation"]
+        supported=method in ("cutting","bulb","corm","tuber")
+        return {"ok":True,"plant_id":plant_id,"species":sp["name"],"propagation_method":method,
+                "mother_score":score,"required_score":MIN_MOTHER_SCORE,
+                "eligible":bool(p["alive"] and supported and score>=MIN_MOTHER_SCORE and remaining==0),
+                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,
+                "cooldown_remaining_seconds":remaining,
+                "propagation_count":p["propagation_count"]}
+
+@mcp.tool()
+def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
+    """用高品质母株繁殖一株同品种后代。母株评分至少95分，成功后进入90天冷却。"""
+    with connect() as c:
+        mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
+        if not mother:
+            return {"ok":False,"error":"母株不存在"}
+        simulate_plant(c,mother)
+        mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
+        if not mother["alive"]:
+            return {"ok":False,"error":"母株已死亡，不能繁殖"}
+        sp=SPECIES[mother["species_id"]]
+        method=sp["propagation"]
+        if method not in ("cutting","bulb","corm","tuber"):
+            return {"ok":False,"error":"该品种当前设定为播种繁殖，尚未开放营养繁殖"}
+        score=mother_plant_score(mother)
+        if score < MIN_MOTHER_SCORE:
+            return {"ok":False,"error":"母株评分不足95分，暂不能繁殖","mother_score":score,"required_score":MIN_MOTHER_SCORE}
+        remaining=cooldown_remaining(mother["last_propagated_at"])
+        if remaining>0:
+            return {"ok":False,"error":"母株仍在繁殖冷却期","cooldown_remaining_seconds":remaining}
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
+        if not pot or pot["occupied_by"] is not None:
+            return {"ok":False,"error":"后代需要一个空置花盆"}
+        if pot["soil_l"] < sp["root_volume_l"]*.7:
+            return {"ok":False,"error":"后代花盆土壤量不足"}
+        now=now_utc().isoformat()
+        cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,stage,health,water,nutrients)
+                         VALUES(?,?,?,?,?,?,?,?)""",
+                      (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0))
+        child_id=cur.lastrowid
+        c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(child_id,destination_pot_id))
+        # Successful propagation costs the mother a little condition and starts a long recovery period.
+        c.execute("UPDATE plants SET last_propagated_at=?,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
+                  (now,mother_plant_id))
+        c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                  (now,mother_plant_id,"propagation",f"繁殖成功，后代植株 #{child_id}；母株进入{PROPAGATION_COOLDOWN_DAYS}天冷却期"))
+        return {"ok":True,"mother_plant_id":mother_plant_id,"offspring_plant_id":child_id,
+                "species":sp["name"],"method":method,"mother_score":score,
+                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,"next_available_at":now_utc().isoformat()}
 
 @mcp.tool()
 def water_plant(plant_id: int, amount_ml: float) -> dict:
