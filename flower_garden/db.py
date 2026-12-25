@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS plant_preventions (
  issue_id TEXT NOT NULL, strength REAL NOT NULL, applied_at TEXT NOT NULL, expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_plant_preventions_active ON plant_preventions(plant_id,issue_id,expires_at);
+CREATE TABLE IF NOT EXISTS plant_debris (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, source_plant_id INTEGER NOT NULL REFERENCES plants(id),
+ issue_id TEXT NOT NULL, severity REAL NOT NULL, created_at TEXT NOT NULL, cleaned_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_plant_debris_active ON plant_debris(issue_id,cleaned_at);
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
