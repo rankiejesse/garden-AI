@@ -240,6 +240,30 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
 
 @mcp.tool()
 @mcp.tool()
+def uproot_plant(plant_id: int) -> dict:
+    """清理已死亡植株；拔除时损耗部分土壤并释放花盆供轮作。"""
+    with connect() as c:
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p:
+            return {"ok":False,"error":"植物不存在"}
+        simulate_plant(c,p)
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if p["alive"]:
+            return {"ok":False,"error":"植株仍然存活，不能直接拔除"}
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
+        lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
+        remaining=max(0,float(pot["soil_l"])-lost)
+        c.execute("UPDATE pots SET occupied_by=NULL,soil_l=? WHERE id=?",(remaining,p["pot_id"]))
+        from .soil import family_for
+        c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,plant_id,crop_family,event_type,
+            volume_l,detail,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+            (p["pot_id"],pot["soil_batch_id"],plant_id,family_for(p["species_id"]),
+             "plant_uprooted",lost,"拔除死亡植株，土壤损耗并释放花盆",now_utc().isoformat()))
+        return {"ok":True,"plant_id":plant_id,"pot_id":p["pot_id"],
+                "soil_lost":round(lost,3),"soil_remaining_l":round(remaining,3),
+                "pot_released":True,"history_preserved":True}
+
+@mcp.tool()
 def get_bouquet_catalog() -> list[dict]:
     """查看可制作的花束款式、花材要求和描述。"""
     return [{"recipe_id": key, **value} for key, value in BOUQUETS.items()]
