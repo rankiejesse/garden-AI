@@ -10,6 +10,7 @@ from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
+from .seedlings import advance_seedling, seedling_stage
 
 mcp = FastMCP("Flower Garden")
 
@@ -326,6 +327,254 @@ def plant_seed(species_id: str, pot_id: int) -> dict:
                 "pot_plant_count":new_count,"root_space_used_l":round(new_used,2),
                 "root_space_remaining_l":round(max(0,float(pot["soil_l"])-new_used),2),
                 "rotation":advice,"soil_disease_load_increased":advice["risk"]=="high"}
+
+@mcp.tool()
+def create_seedling_tray() -> dict:
+    """消耗一个72穴育苗盘库存，创建可重复使用的育苗盘实例。"""
+    with connect() as c:
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='seedling_tray'").fetchone()
+        if not inv or float(inv["quantity"])<1:
+            return {"ok":False,"error":"育苗盘库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='seedling_tray'")
+        now=now_utc().isoformat()
+        cur=c.execute("INSERT INTO seedling_trays(cell_count,created_at) VALUES(72,?)",(now,))
+        return {"ok":True,"tray_id":cur.lastrowid,"cell_count":72,"reusable":True}
+
+
+@mcp.tool()
+def fill_seedling_tray(tray_id: int, soil_l: float=1.5) -> dict:
+    """用无菌育苗基质填充育苗盘；72穴盘最多2L，推荐1.5L。"""
+    if soil_l<=0 or soil_l>2.0:
+        return {"ok":False,"error":"育苗基质用量需大于0且不超过2L"}
+    with connect() as c:
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        if float(tray["substrate_l"])>0:
+            return {"ok":False,"error":"育苗盘已有基质，请先清理已完成的育苗盘"}
+        active=c.execute("SELECT COUNT(*) n FROM seedlings WHERE tray_id=? AND status='active'",(tray_id,)).fetchone()["n"]
+        if active: return {"ok":False,"error":"育苗盘仍有生长中的幼苗"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_seedling'").fetchone()
+        if not inv or float(inv["quantity"])<soil_l:
+            return {"ok":False,"error":"无菌育苗基质库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='soil_seedling'",(soil_l,))
+        c.execute("UPDATE seedling_trays SET substrate_l=? WHERE id=?",(soil_l,tray_id))
+        return {"ok":True,"tray_id":tray_id,"substrate_l":soil_l,
+                "filled_cells":72,"medium":"无菌育苗基质"}
+
+
+@mcp.tool()
+def install_seedling_dome(tray_id: int) -> dict:
+    """为育苗盘安装保湿透明罩，降低育苗期水分蒸发。"""
+    with connect() as c:
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        if tray["dome_installed"]: return {"ok":False,"error":"育苗盘已经安装保湿罩"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='seedling_dome'").fetchone()
+        if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"保湿罩库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='seedling_dome'")
+        c.execute("UPDATE seedling_trays SET dome_installed=1 WHERE id=?",(tray_id,))
+        return {"ok":True,"tray_id":tray_id,"dome_installed":True,
+                "effect":"降低育苗期水分蒸发；幼苗出土后仍需及时检查并移除罩体"}
+
+
+@mcp.tool()
+def sow_seedling(tray_id: int, species_id: str, cell_index: int) -> dict:
+    """在育苗盘指定穴位播种一粒种子；每穴独立记录品种、时间和幼苗状态。"""
+    if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
+    if SPECIES[species_id]["propagation"]!="seed":
+        return {"ok":False,"error":"该品种当前采用扦插或球根繁殖，不能使用种子育苗盘"}
+    if cell_index<1 or cell_index>72: return {"ok":False,"error":"穴位编号必须在1至72之间"}
+    with connect() as c:
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        if float(tray["substrate_l"])<1.0: return {"ok":False,"error":"请先填充至少1L无菌育苗基质"}
+        occupied=c.execute("SELECT id FROM seedlings WHERE tray_id=? AND cell_index=? AND status='active'",
+                           (tray_id,cell_index)).fetchone()
+        if occupied: return {"ok":False,"error":f"第{cell_index}穴已有生长中的幼苗"}
+        item_id=f"seed_{species_id}"
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"对应品种种子库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        now=now_utc().isoformat()
+        cur=c.execute("""INSERT INTO seedlings(tray_id,cell_index,species_id,sown_at,last_simulated_at,
+            stage,health,moisture,vigor) VALUES(?,?,?,?,?,'germinating',100,65,60)""",
+            (tray_id,cell_index,species_id,now,now))
+        return {"ok":True,"seedling_id":cur.lastrowid,"tray_id":tray_id,
+                "cell_index":cell_index,"species":SPECIES[species_id]["name"],
+                "stage":"germinating","estimated_germination_days":SPECIES[species_id]["germination_days"]}
+
+
+@mcp.tool()
+def water_seedling(seedling_id: int, amount_ml: float) -> dict:
+    """为单穴幼苗补水；每毫升约提升5点基质含水状态，建议少量多次。"""
+    if amount_ml<=0 or amount_ml>30: return {"ok":False,"error":"单次补水需在0至30ml之间"}
+    with connect() as c:
+        seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
+        if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
+        seedling=advance_seedling(c,seedling)
+        if seedling["status"]!="active": return {"ok":False,"error":"幼苗已失败，无法继续补水"}
+        moisture=min(100.0,float(seedling["moisture"])+amount_ml*2.5)
+        c.execute("UPDATE seedlings SET moisture=? WHERE id=?",(moisture,seedling_id))
+        return {"ok":True,"seedling_id":seedling_id,"moisture":round(moisture,2)}
+
+
+@mcp.tool()
+def assign_seedling_label(seedling_id: int, label: str) -> dict:
+    """给幼苗添加品种/批次备注标签；首次使用时消耗一包20枚标签牌。"""
+    label=(label or "").strip()
+    if not label or len(label)>60: return {"ok":False,"error":"标签内容需为1至60个字符"}
+    with connect() as c:
+        seedling=c.execute("SELECT * FROM seedlings WHERE id=? AND status='active'",(seedling_id,)).fetchone()
+        if not seedling: return {"ok":False,"error":"找不到生长中的幼苗"}
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(seedling["tray_id"],)).fetchone()
+        remaining=int(tray["labels_remaining"])
+        if remaining<=0:
+            inv=c.execute("SELECT quantity FROM inventory WHERE item_id='plant_labels'").fetchone()
+            if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"标签牌库存不足"}
+            c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='plant_labels'")
+            remaining=20
+        remaining-=1
+        c.execute("UPDATE seedling_trays SET labels_remaining=? WHERE id=?",(remaining,seedling["tray_id"]))
+        c.execute("UPDATE seedlings SET label=? WHERE id=?",(label,seedling_id))
+        return {"ok":True,"seedling_id":seedling_id,"label":label,"labels_remaining":remaining}
+
+
+@mcp.tool()
+def get_seedling_status(seedling_id: int) -> dict:
+    """查看单株幼苗的阶段、年龄、健康、水分、活力和炼苗进度。"""
+    with connect() as c:
+        seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
+        if not seedling: return {"ok":False,"error":"幼苗不存在"}
+        seedling=advance_seedling(c,seedling)
+        return {"ok":True,"seedling_id":seedling_id,"species":SPECIES[seedling["species_id"]]["name"],
+            "tray_id":seedling["tray_id"],"cell_index":seedling["cell_index"],
+            "stage":seedling["stage"],"age_days":round(float(seedling["age_hours"])/24,2),
+            "health":round(float(seedling["health"]),2),"moisture":round(float(seedling["moisture"]),2),
+            "vigor":round(float(seedling["vigor"]),2),"hardening_sessions":seedling["hardening_sessions"],
+            "hardening_hours":seedling["hardening_hours"],"label":seedling["label"],
+            "status":seedling["status"],"transplanted_plant_id":seedling["transplanted_plant_id"]}
+
+
+@mcp.tool()
+def get_seedling_tray_status(tray_id: int) -> dict:
+    """查看育苗盘空穴数、罩体、基质和所有幼苗当前状态。"""
+    with connect() as c:
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        rows=c.execute("SELECT * FROM seedlings WHERE tray_id=? ORDER BY cell_index,id",(tray_id,)).fetchall()
+        result=[]
+        for row in rows:
+            fresh=advance_seedling(c,row)
+            result.append({"seedling_id":fresh["id"],"cell_index":fresh["cell_index"],
+                "species":SPECIES[fresh["species_id"]]["name"],"stage":fresh["stage"],
+                "health":round(float(fresh["health"]),1),"moisture":round(float(fresh["moisture"]),1),
+                "status":fresh["status"],"label":fresh["label"]})
+        active=sum(1 for x in result if x["status"]=="active")
+        return {"ok":True,"tray_id":tray_id,"cell_count":tray["cell_count"],
+            "empty_cells":int(tray["cell_count"])-active,"substrate_l":tray["substrate_l"],
+            "dome_installed":bool(tray["dome_installed"]),"labels_remaining":tray["labels_remaining"],
+            "active_seedlings":active,"seedlings":result}
+
+
+@mcp.tool()
+def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
+    """进行当天一次炼苗训练；每天逐步增加户外暴露，至少7个不同日期且累计14小时才可移栽。"""
+    if exposure_hours<1 or exposure_hours>4: return {"ok":False,"error":"单次炼苗时长需在1至4小时之间"}
+    with connect() as c:
+        seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
+        if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
+        seedling=advance_seedling(c,seedling)
+        if seedling["stage"] not in ("ready_to_harden","hardening"):
+            return {"ok":False,"error":"幼苗尚未长出足够真叶或尚未达到炼苗阶段","stage":seedling["stage"]}
+        today=now_utc().date().isoformat()
+        if seedling["last_hardening_date"]==today:
+            return {"ok":False,"error":"今天已经完成过炼苗训练，请隔天再进行"}
+        sessions=int(seedling["hardening_sessions"])+1
+        hours=float(seedling["hardening_hours"])+exposure_hours
+        stage=seedling_stage(seedling["species_id"],float(seedling["age_hours"]),sessions,hours)
+        c.execute("""UPDATE seedlings SET hardening_sessions=?,hardening_hours=?,
+            last_hardening_date=?,stage=? WHERE id=?""",
+            (sessions,hours,today,stage,seedling_id))
+        return {"ok":True,"seedling_id":seedling_id,"hardening_sessions":sessions,
+            "hardening_hours":hours,"stage":stage,"transplant_ready":stage=="transplant_ready",
+            "remaining_sessions":max(0,7-sessions),"remaining_exposure_hours":max(0,14-hours)}
+
+
+@mcp.tool()
+def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
+    """将完成7日炼苗的幼苗移栽到阳台花盆；保留育苗年龄、健康和品种历史。"""
+    with connect() as c:
+        seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
+        if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
+        seedling=advance_seedling(c,seedling)
+        if seedling["stage"]!="transplant_ready":
+            return {"ok":False,"error":"幼苗尚未完成炼苗，不能移栽","stage":seedling["stage"],
+                "hardening_sessions":seedling["hardening_sessions"],"hardening_hours":seedling["hardening_hours"]}
+        species_id=seedling["species_id"]
+        sp=SPECIES[species_id]
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
+        if not pot: return {"ok":False,"error":"目标花盆不存在"}
+        if not pot["soil_batch_id"] or float(pot["soil_l"])<=0:
+            return {"ok":False,"error":"目标花盆尚未装土"}
+        used,count=_pot_root_space(c,destination_pot_id)
+        root_space=float(sp["root_volume_l"])*.7
+        if float(pot["soil_l"])+1e-9<used+root_space:
+            return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，幼苗需要{root_space:.2f}L"}
+        now=now_utc().isoformat()
+        cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,age_hours,
+            stage,health,water,nutrients,root_volume_l)
+            VALUES(?,?,?,?,?,'seedling',?,?,?,?,?)""",
+            (species_id,destination_pot_id,seedling["sown_at"],now,seedling["age_hours"],
+             seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"]))
+        plant_id=cur.lastrowid
+        c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(plant_id,destination_pot_id))
+        advice=rotation_advice(c,destination_pot_id,species_id)
+        if advice["risk"]=="high":
+            c.execute("UPDATE soil_batches SET disease_load=MIN(100,disease_load+6) WHERE id=?",(pot["soil_batch_id"],))
+        record_soil_event(c,destination_pot_id,plant_id,species_id,"crop_transplanted",
+                          f"育苗盘第{seedling['cell_index']}穴幼苗移栽；{sp['name']}")
+        c.execute("UPDATE seedlings SET status='transplanted',transplanted_plant_id=? WHERE id=?",
+                  (plant_id,seedling_id))
+        return {"ok":True,"seedling_id":seedling_id,"plant_id":plant_id,
+            "species":sp["name"],"age_days":round(float(seedling["age_hours"])/24,2),
+            "health":round(float(seedling["health"]),2),"destination_pot_id":destination_pot_id,
+            "rotation":advice}
+
+
+@mcp.tool()
+def discard_seedling(seedling_id: int) -> dict:
+    """清除失败或不再需要的幼苗，保留其育苗历史供复盘。"""
+    with connect() as c:
+        seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
+        if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
+        seedling=advance_seedling(c,seedling)
+        if seedling["status"]!="active": return {"ok":False,"error":"幼苗已失败，无需再次清除"}
+        c.execute("UPDATE seedlings SET status='discarded' WHERE id=?",(seedling_id,))
+        return {"ok":True,"seedling_id":seedling_id,"outcome":"discarded",
+            "history_preserved":True}
+
+
+@mcp.tool()
+def clean_seedling_tray(tray_id: int) -> dict:
+    """清理已完成的育苗盘以便复用；先归档每穴育苗记录，不删除历史。"""
+    with connect() as c:
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        rows=c.execute("SELECT * FROM seedlings WHERE tray_id=?",(tray_id,)).fetchall()
+        active=[row for row in rows if row["status"]=="active"]
+        if active: return {"ok":False,"error":f"仍有{len(active)}株幼苗未移栽或清除"}
+        now=now_utc().isoformat()
+        for row in rows:
+            c.execute("""INSERT INTO seedling_history(tray_id,cell_index,species_id,sown_at,
+                completed_at,final_stage,final_health,final_vigor,outcome,label)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (tray_id,row["cell_index"],row["species_id"],row["sown_at"],now,row["stage"],
+                 row["health"],row["vigor"],row["status"],row["label"]))
+        c.execute("DELETE FROM seedlings WHERE tray_id=?",(tray_id,))
+        c.execute("UPDATE seedling_trays SET substrate_l=0,labels_remaining=0 WHERE id=?",(tray_id,))
+        return {"ok":True,"tray_id":tray_id,"archived_seedlings":len(rows),
+            "ready_for_refill":True,"dome_installed":bool(tray["dome_installed"])}
+
 
 @mcp.tool()
 def get_propagation_status(plant_id: int) -> dict:
