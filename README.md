@@ -10,7 +10,7 @@
 - 品种参数、生命周期和逐小时离线补算。
 - 可重复的季节/昼夜阳台微气候估算。
 - 植物根系健康、株高、冠幅、枝条和叶片等基础器官状态。
-- 花朵独立评分、花束配方、销售流水。
+- 花朵独立评分、花束配方、销售流水；支持永久干花收藏、单花寄语与图册。
 - 母株 95 分门槛与 90 天繁殖冷却。
 - 花盆位置、占地边界、重叠和承重预检。
 - 土壤批次、三类基质混配、NPK/有机质消耗、施肥盐分、淋洗和换土记录。
@@ -45,7 +45,7 @@ pytest
 - 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`、`prune_plant`、`clean_pruning_debris`；`inspect_plant` 同时返回活动病虫害、隔离状态、有效预防护理和恢复状态。
 - 繁殖：`get_propagation_status`、`propagate_plant`
 - 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`
-- 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`
+- 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`、`preserve_flower`、`get_dried_flower_album`
 
 ## P3 长周期经营基线（2026-06-01 起算）
 
