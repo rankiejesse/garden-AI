@@ -102,9 +102,10 @@ def simulate_plant(conn, plant, now=None, weather=None):
             settings = balcony_settings(conn)
             health = advance_plant_health(conn, plant["id"], age, current_weather, water,
                                           soil_state, settings.get("ventilation", .7), health)
-            active_count = conn.execute(
+            active_row = conn.execute(
                 "SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND status='active'",
-                (plant["id"],)).fetchone()["n"]
+                (plant["id"],)).fetchone()
+            active_count = int(active_row["n"]) if active_row else 0
             recovery_conditions = (active_count == 0 and suitability >= .65 and
                                    water >= 35 and nutrients >= 25 and stress < 24)
             if recovery_conditions:
