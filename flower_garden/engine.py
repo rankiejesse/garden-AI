@@ -3,6 +3,7 @@ import sqlite3
 from .catalog import SPECIES
 from .lifecycle import phase_for_age
 from .environment import environment_at, suitability_factors
+from .soil import soil_condition
 
 def now_utc():
     return datetime.now(timezone.utc)
@@ -37,6 +38,15 @@ def simulate_plant(conn, plant, now=None, weather=None):
     leaves = int(plant["leaf_count"]) if "leaf_count" in plant.keys() else 2
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
+    soil_factor = 1.0
+    try:
+        pot_row = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
+        if pot_row and pot_row["soil_batch_id"]:
+            soil_row = conn.execute("SELECT * FROM soil_batches WHERE id=?", (pot_row["soil_batch_id"],)).fetchone()
+            if soil_row:
+                soil_factor = 0.85 + 0.15 * soil_condition(soil_row) / 100
+    except (sqlite3.OperationalError, KeyError, TypeError):
+        pass
     alive, reason = 1, None
     # Hourly deterministic environment means the same start/end state is reproducible.
     for hour_index in range(elapsed_hours):
@@ -46,7 +56,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
         water = clamp(water - (0.22 + sp["water_need"] * 0.42) + float(current_weather.get("rain_to_pot", 0)))
         nutrients = clamp(nutrients - (0.012 + sp["nutrient_need"] * 0.018))
         factors = suitability_factors(sp, current_weather, water, nutrients)
-        suitability = factors["combined"]
+        suitability = factors["combined"] * soil_factor
         if suitability < .55:
             stress += 1
             health -= .035 + (.55-suitability)*.28
