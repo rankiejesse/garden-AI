@@ -1,5 +1,5 @@
 """High-grade mother-plant propagation rules for Flower Garden V1."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 from .engine import now_utc
 
 PROPAGATION_COOLDOWN_DAYS = 90
@@ -22,6 +22,6 @@ def cooldown_remaining(last_propagated_at, now=None):
     if not last_propagated_at:
         return 0
     now = now or now_utc()
-    last = now_utc().fromisoformat(last_propagated_at)
+    last = datetime.fromisoformat(last_propagated_at)
     remaining = PROPAGATION_COOLDOWN_DAYS - (now - last).total_seconds() / 86400
     return max(0, int(remaining * 24 * 60 * 60))
