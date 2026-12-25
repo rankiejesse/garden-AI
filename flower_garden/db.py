@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS plants (
  last_propagated_at TEXT, propagation_count INTEGER NOT NULL DEFAULT 0, is_isolated INTEGER NOT NULL DEFAULT 0,
  root_health REAL NOT NULL DEFAULT 100, height_cm REAL NOT NULL DEFAULT 0,
  canopy_cm REAL NOT NULL DEFAULT 0, branch_count INTEGER NOT NULL DEFAULT 1,
- leaf_count INTEGER NOT NULL DEFAULT 2, root_volume_l REAL NOT NULL DEFAULT 0.1
+ leaf_count INTEGER NOT NULL DEFAULT 2, root_volume_l REAL NOT NULL DEFAULT 0.1,
+ recovery_progress REAL NOT NULL DEFAULT 0, resilience REAL NOT NULL DEFAULT 100, leaf_damage REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS plant_issues (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
@@ -113,7 +114,10 @@ def init_db():
             "canopy_cm": "REAL NOT NULL DEFAULT 0",
             "branch_count": "INTEGER NOT NULL DEFAULT 1",
             "leaf_count": "INTEGER NOT NULL DEFAULT 2",
-            "root_volume_l": "REAL NOT NULL DEFAULT 0.1"
+            "root_volume_l": "REAL NOT NULL DEFAULT 0.1",
+            "recovery_progress": "REAL NOT NULL DEFAULT 0",
+            "resilience": "REAL NOT NULL DEFAULT 100",
+            "leaf_damage": "REAL NOT NULL DEFAULT 0"
         }
         for column, definition in plant_additions.items():
             if column not in plant_columns:
