@@ -6,7 +6,7 @@ from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
 from .plant_health import ISSUES
 from .bouquet_catalog import BOUQUETS
-from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price
+from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
@@ -76,6 +76,18 @@ def get_garden_status() -> dict:
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
           "pots":pots,
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
+
+@mcp.tool()
+def get_pot_canopy_status(pot_id: int) -> dict:
+    """查看同盆植株的冠幅占地、拥挤程度和逐株遮阴影响。"""
+    with connect() as c:
+        pot=c.execute("SELECT id,item_id,footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False,"error":"花盆不存在"}
+        status=shared_pot_canopy_status(c,pot_id)
+        status.update({"ok":True,"pot_id":pot_id,"pot_item_id":pot["item_id"]})
+        return status
+
 
 @mcp.tool()
 def get_species_catalog() -> list[dict]:
