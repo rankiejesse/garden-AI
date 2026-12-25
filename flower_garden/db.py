@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS plants (
  canopy_cm REAL NOT NULL DEFAULT 0, branch_count INTEGER NOT NULL DEFAULT 1,
  leaf_count INTEGER NOT NULL DEFAULT 2, root_volume_l REAL NOT NULL DEFAULT 0.1
 );
+CREATE TABLE IF NOT EXISTS plant_issues (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
+ issue_id TEXT NOT NULL, issue_type TEXT NOT NULL, severity REAL NOT NULL DEFAULT 18,
+ status TEXT NOT NULL DEFAULT 'active', onset_day INTEGER NOT NULL,
+ last_progress_day INTEGER NOT NULL, treated_at TEXT, resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_plant_issues_active ON plant_issues(plant_id,status);
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
