@@ -96,7 +96,7 @@ ITEMS.update({
     "preventive_soil_bio": {"name":"土壤生防菌剂（预防护理）","kind":"prevention","price":19,"unit":"包","prevents":["root_rot","damping_off","fungus_gnats"],"duration_days":10,"prevention_strength":0.5},
     "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把"},
     "spray_bottle": {"name":"手压喷雾壶","kind":"tool","price":18,"durability":100,"unit":"把"},
-    "soil_meter": {"name":"土壤水分/pH检测仪","kind":"tool","price":58,"durability":100,"unit":"台"},
+    "soil_meter": {"name":"土壤pH/NPK检测仪","kind":"tool","price":58,"durability":100,"unit":"台"},
     "seedling_tray": {"name":"育苗盘（72穴）","kind":"tool","price":16,"durability":100,"unit":"个"},
     "plant_labels": {"name":"植物标签牌（20枚）","kind":"tool","price":6,"unit":"包"},
     "fertilizer_slow": {"name":"缓释颗粒肥（500g）","kind":"solid_fertilizer","price":22,"grams":500,"npk":[3.0,2.0,2.5],"salinity":0.35,"unit":"袋"},
