@@ -76,6 +76,12 @@ def get_garden_status() -> dict:
         return {"coins":balance(c),"facility":current_facility,
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
           "pots":pots,
+          "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
+          "seedlings":[{"id":x["id"],"tray_id":x["tray_id"],"cell_index":x["cell_index"],
+              "species_id":x["species_id"],"species":SPECIES[x["species_id"]]["name"],
+              "stage":x["stage"],"age_days":round(float(x["age_hours"])/24,2),
+              "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
+              "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
 
 @mcp.tool()
