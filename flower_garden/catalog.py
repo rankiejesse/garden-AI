@@ -27,6 +27,7 @@ def species(name, growth, propagation, days, tmin, tmax, water, light, nutrient,
         "flowering_days": 7 if growth == "annual" else (5 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 6),
         "rebloom_interval_days": 14 if growth in ("perennial","perennial_subshrub","perennial_shrub") else 0,
         "dormancy_days": 25 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0,
+        "germination_days": max(2, min(10, int(round(game_days * 0.10)))),
         "score_weights":score or weights()
     }
 
@@ -98,6 +99,7 @@ ITEMS.update({
     "spray_bottle": {"name":"手压喷雾壶","kind":"tool","price":18,"durability":100,"unit":"把"},
     "soil_meter": {"name":"土壤pH/NPK检测仪","kind":"tool","price":58,"durability":100,"unit":"台"},
     "seedling_tray": {"name":"育苗盘（72穴）","kind":"tool","price":16,"durability":100,"unit":"个"},
+    "seedling_dome": {"name":"育苗保湿透明罩","kind":"tool","price":12,"durability":100,"unit":"个"},
     "plant_labels": {"name":"植物标签牌（20枚）","kind":"tool","price":6,"unit":"包"},
     "fertilizer_slow": {"name":"缓释颗粒肥（500g）","kind":"solid_fertilizer","price":22,"grams":500,"npk":[3.0,2.0,2.5],"salinity":0.35,"unit":"袋"},
     "fertilizer_bloom": {"name":"磷钾促花颗粒肥（300g）","kind":"solid_fertilizer","price":19,"grams":300,"npk":[0.8,3.5,3.8],"salinity":0.3,"unit":"袋"},
