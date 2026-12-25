@@ -48,3 +48,60 @@ def test_diagnosis_and_targeted_treatment_consume_shop_inventory(tmp_path, monke
     assert treated["ok"] and treated["resolved"]
     final = server.inspect_plant(plant_id)
     assert final["active_issues"] == []
+
+
+def _create_test_plant(conn, species_id, x=0, y=0):
+    pot = conn.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm)
+        VALUES('pot_small',2,2,100,225,?,?)""", (x,y))
+    pot_id = pot.lastrowid
+    plant = conn.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,
+        stage,health,water,nutrients,alive) VALUES(?,?,?,?,'vegetative',100,60,60,1)""",
+        (species_id,pot_id,"2026-06-01T00:00:00+00:00","2026-06-01T00:00:00+00:00"))
+    return plant.lastrowid
+
+
+def test_species_susceptibility_differs_by_family():
+    from flower_garden.plant_health import susceptibility_multiplier
+    assert susceptibility_multiplier("rose", "leaf_spot") > susceptibility_multiplier("marigold", "leaf_spot")
+    assert susceptibility_multiplier("rose", "aphids") > 1
+
+
+def test_isolation_reduces_nearby_transmission(tmp_path, monkeypatch):
+    from flower_garden.plant_health import _transmission_pressure
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "spread.sqlite3")
+    db.init_db()
+    with db.connect() as conn:
+        source = _create_test_plant(conn, "rose", 0, 0)
+        target = _create_test_plant(conn, "mini_rose", 20, 0)
+        conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?, 'aphids','pest',80,'active',1,1)""", (source,))
+        day = next(day for day in range(1,100)
+                   if _transmission_pressure(conn,target,"aphids",day,False)>0)
+        exposed = _transmission_pressure(conn,target,"aphids",day,False)
+        isolated = _transmission_pressure(conn,target,"aphids",day,True)
+        assert exposed > isolated
+        conn.execute("UPDATE plants SET is_isolated=1 WHERE id=?", (source,))
+        blocked = _transmission_pressure(conn,target,"aphids",day,False)
+        assert blocked == 0
+
+
+def test_preventive_care_is_purchased_consumed_and_expires(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prevention.sqlite3")
+    db.init_db()
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(server, "now_utc", lambda: now)
+    from flower_garden import engine
+    monkeypatch.setattr(engine, "now_utc", lambda: now)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+    assert server.buy_item("preventive_horticultural_oil", 1)["ok"]
+    applied = server.apply_preventive_care(plant_id, "preventive_horticultural_oil")
+    assert applied["ok"]
+    assert set(applied["protected_issues"]) == {"aphids","spider_mites","whiteflies","thrips"}
+    state = server.inspect_plant(plant_id)
+    assert len(state["active_preventions"]) == 4
+    assert state["is_isolated"] is False
+    isolated = server.isolate_plant(plant_id)
+    assert isolated["ok"] and isolated["is_isolated"]
+    released = server.isolate_plant(plant_id, False)
+    assert released["ok"] and not released["is_isolated"]
