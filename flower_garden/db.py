@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS plants (
  stage TEXT NOT NULL DEFAULT 'seed', health REAL NOT NULL DEFAULT 100, water REAL NOT NULL DEFAULT 55,
  nutrients REAL NOT NULL DEFAULT 60, stress_hours REAL NOT NULL DEFAULT 0,
  severe_stress_hours REAL NOT NULL DEFAULT 0, alive INTEGER NOT NULL DEFAULT 1,
- flower_count INTEGER NOT NULL DEFAULT 0, death_reason TEXT
+ flower_count INTEGER NOT NULL DEFAULT 0, death_reason TEXT,
+ last_propagated_at TEXT, propagation_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
@@ -52,7 +53,12 @@ def init_db():
     from datetime import datetime, timezone
     with connect() as conn:
         conn.executescript(SCHEMA)
-        # Safe additive migration for databases created by earlier V1 commits.
+        # Safe additive migrations for databases created by earlier V1 commits.
+        plant_columns = {row['name'] for row in conn.execute('PRAGMA table_info(plants)').fetchall()}
+        if 'last_propagated_at' not in plant_columns:
+            conn.execute('ALTER TABLE plants ADD COLUMN last_propagated_at TEXT')
+        if 'propagation_count' not in plant_columns:
+            conn.execute('ALTER TABLE plants ADD COLUMN propagation_count INTEGER NOT NULL DEFAULT 0')
         bouquet_columns = {row['name'] for row in conn.execute('PRAGMA table_info(bouquets)').fetchall()}
         if 'recipe_id' not in bouquet_columns:
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")
