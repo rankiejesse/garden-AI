@@ -1,4 +1,6 @@
 from mcp.server.fastmcp import FastMCP
+from datetime import datetime
+from .facilities import FLOWERHOUSE_TIERS
 from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
 from .bouquet_catalog import BOUQUETS
@@ -19,12 +21,45 @@ def ledger(conn, kind, description, amount):
                  (now_utc().isoformat(),kind,description,amount,current))
     return current
 
+def accrue_facility_rent(conn, now=None):
+    """Accrue rent by elapsed real days; never auto-debit or punish missed logins."""
+    now = now or now_utc()
+    lease = conn.execute("SELECT * FROM facility_lease WHERE id=1 AND active=1").fetchone()
+    if not lease:
+        return 0.0
+    last = datetime.fromisoformat(lease["last_accrued_at"])
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=now.tzinfo)
+    elapsed_days = max(0.0, (now-last).total_seconds()/86400)
+    tier = FLOWERHOUSE_TIERS[lease["tier"]]
+    accrued = round(elapsed_days*tier["rent_per_day"], 2)
+    if accrued:
+        conn.execute("UPDATE facility_lease SET rent_due=rent_due+?,last_accrued_at=? WHERE id=1",
+                     (accrued,now.isoformat()))
+    else:
+        conn.execute("UPDATE facility_lease SET last_accrued_at=? WHERE id=1",(now.isoformat(),))
+    return accrued
+
+def facility_status(conn):
+    lease=conn.execute("SELECT * FROM facility_lease WHERE id=1").fetchone()
+    if not lease:
+        return {"kind":"free_balcony","name":"免费阳台","rent_due":0.0,"rent_per_day":0.0}
+    tier=FLOWERHOUSE_TIERS[lease["tier"]]
+    return {"kind":"leased","tier":lease["tier"],"name":tier["name"],
+            "active":bool(lease["active"]),"rent_per_day":tier["rent_per_day"],
+            "rent_due":round(float(lease["rent_due"]),2),
+            "extra_area_m2":tier["extra_area_m2"],"extra_load_kg":tier["extra_load_kg"],
+            "started_at":lease["started_at"]}
+
 @mcp.tool()
 def get_garden_status() -> dict:
     """查看资金、库存、花盆和植物；先补算离线生长。"""
+    with connect() as c:
+        accrue_facility_rent(c)
+        current_facility=facility_status(c)
     simulate_all()
     with connect() as c:
-        return {"coins":balance(c),
+        return {"coins":balance(c),"facility":current_facility,
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
           "pots":[dict(x) for x in c.execute("SELECT * FROM pots ORDER BY id")],
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
@@ -338,6 +373,58 @@ def get_transactions(limit: int=20) -> list[dict]:
     with connect() as c:
         return [dict(x) for x in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?",(limit,))]
 
+
+
+@mcp.tool()
+def get_facility_status() -> dict:
+    """查看免费阳台或花房租约、每日租金和累计应付租金。"""
+    with connect() as c:
+        accrue_facility_rent(c)
+        return facility_status(c)
+
+@mcp.tool()
+def lease_flowerhouse(tier: str) -> dict:
+    """租赁扩建花房。免费阳台无需租金；花房租金按现实天数累计，不自动扣款。"""
+    if tier not in FLOWERHOUSE_TIERS:
+        return {"ok":False,"error":"可选 small、medium、greenhouse"}
+    spec=FLOWERHOUSE_TIERS[tier]
+    with connect() as c:
+        accrue_facility_rent(c)
+        existing=c.execute("SELECT * FROM facility_lease WHERE id=1").fetchone()
+        if existing:
+            return {"ok":False,"error":"已有花房租约；暂不支持重复租赁或直接换档"}
+        if balance(c)<spec["setup_fee"]:
+            return {"ok":False,"error":"花币不足以支付花房押金与启用费",
+                    "required":spec["setup_fee"],"balance":balance(c)}
+        now=now_utc().isoformat()
+        ledger(c,"facility_setup",f"租赁{spec['name']}押金与启用费", -spec["setup_fee"])
+        c.execute("""INSERT INTO facility_lease(id,tier,active,started_at,last_accrued_at,rent_due)
+                     VALUES(1,?,1,?,?,0)""",(tier,now,now))
+        return {"ok":True,"facility":spec["name"],"setup_fee":spec["setup_fee"],
+                "rent_per_day":spec["rent_per_day"],"extra_area_m2":spec["extra_area_m2"],
+                "extra_load_kg":spec["extra_load_kg"],"rent_due":0}
+
+@mcp.tool()
+def pay_facility_rent(amount: float=None) -> dict:
+    """偿还已累计花房租金；可部分支付，不足余额不会导致自动破产。"""
+    with connect() as c:
+        accrue_facility_rent(c)
+        lease=c.execute("SELECT * FROM facility_lease WHERE id=1").fetchone()
+        if not lease:
+            return {"ok":False,"error":"目前只有免费阳台，没有租金"}
+        due=round(float(lease["rent_due"]),2)
+        if due<=0:
+            return {"ok":True,"paid":0,"rent_due":0,"balance":balance(c)}
+        requested=due if amount is None else min(due,max(0,float(amount)))
+        if requested<=0:
+            return {"ok":False,"error":"支付金额必须大于零"}
+        paid=min(requested,balance(c))
+        if paid<=0:
+            return {"ok":False,"error":"花币余额不足","rent_due":due,"balance":balance(c)}
+        ledger(c,"rent_payment","支付花房租金", -paid)
+        remaining=round(due-paid,2)
+        c.execute("UPDATE facility_lease SET rent_due=? WHERE id=1",(remaining,))
+        return {"ok":True,"paid":paid,"rent_due":remaining,"balance":balance(c)}
 
 @mcp.tool()
 def get_balcony_environment() -> dict:
