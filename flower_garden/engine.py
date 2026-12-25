@@ -3,7 +3,7 @@ import sqlite3
 from .catalog import SPECIES
 from .lifecycle import phase_for_age
 from .environment import environment_at, suitability_factors
-from .soil import soil_condition
+from .soil import soil_condition, soil_suitability
 
 def now_utc():
     return datetime.now(timezone.utc)
@@ -44,7 +44,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
         if pot_row and pot_row["soil_batch_id"]:
             soil_row = conn.execute("SELECT * FROM soil_batches WHERE id=?", (pot_row["soil_batch_id"],)).fetchone()
             if soil_row:
-                soil_factor = 0.85 + 0.15 * soil_condition(soil_row) / 100
+                soil_factor = 0.55 + 0.45 * soil_suitability(soil_row, plant["species_id"])
     except (sqlite3.OperationalError, KeyError, TypeError, AttributeError):
         pass
     alive, reason = 1, None
