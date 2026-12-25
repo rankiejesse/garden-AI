@@ -15,7 +15,7 @@ def mother_plant_score(plant):
     water_score = max(0.0, 100.0 - abs(water - 65.0) * 1.35)
     nutrient_score = max(0.0, 100.0 - abs(nutrients - 65.0) * 1.35)
     care_score = max(0.0, 100.0 - stress * 0.12)
-    score = health * 0.50 + water_score * 0.18 + nutrient_score * 0.18 + care_score * 0.14
+    score = health * 0.55 + water_score * 0.17 + nutrient_score * 0.17 + care_score * 0.11
     return round(max(0.0, min(100.0, score)), 2)
 
 def cooldown_remaining(last_propagated_at, now=None):
