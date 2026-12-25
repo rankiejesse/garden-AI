@@ -3,6 +3,7 @@ from datetime import datetime
 from .facilities import FLOWERHOUSE_TIERS
 from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
+from .plant_health import ISSUES
 from .bouquet_catalog import BOUQUETS
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
@@ -328,7 +329,15 @@ def inspect_plant(plant_id: int) -> dict:
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
-        return dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
+        result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
+        result["active_issues"]=[{
+            "issue_id":row["issue_id"],"name":ISSUES[row["issue_id"]]["name"],
+            "type":row["issue_type"],"severity":round(float(row["severity"]),1),
+            "symptoms":ISSUES[row["issue_id"]]["symptoms"],
+            "recommended_treatment":ISSUES[row["issue_id"]]["treatment"],
+            "treatment_name":ITEMS[ISSUES[row["issue_id"]]["treatment"]]["name"]
+        } for row in c.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()]
+        return result
 
 @mcp.tool()
 def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
@@ -545,3 +554,61 @@ def main():
 
 if __name__=="__main__":
     main()
+
+
+@mcp.tool()
+def diagnose_plant(plant_id: int) -> dict:
+    """诊断植物当前已触发的病害或虫害，返回症状、严重度和推荐药剂。"""
+    result=inspect_plant(plant_id)
+    if not result.get("ok",True):
+        return result
+    issues=result.get("active_issues",[])
+    if not issues:
+        return {"ok":True,"plant_id":plant_id,"diagnosis":"未发现活动病虫害",
+                "health":result["health"],"message":"继续观察叶片正反面、嫩梢、花苞和盆土。"}
+    return {"ok":True,"plant_id":plant_id,"diagnosis":"发现病虫害","issues":issues,
+            "message":"按诊断结果选择对应药剂；先隔离患株，按商品标签使用并观察复查。"}
+
+
+@mcp.tool()
+def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
+    """使用商店药剂治疗活动病虫害；药剂需先购买并在库存中。"""
+    item=ITEMS.get(item_id)
+    if not item or item.get("kind")!="treatment":
+        return {"ok":False,"error":"该商品不是病虫害防治用品"}
+    with connect() as c:
+        plant=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"植物不存在或已死亡"}
+        simulate_plant(c,plant)
+        plant=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"植物在离线模拟期间已死亡"}
+        query="SELECT * FROM plant_issues WHERE plant_id=? AND status='active'"
+        params=[plant_id]
+        if issue_id:
+            query+=" AND issue_id=?"
+            params.append(issue_id)
+        issue=c.execute(query+" ORDER BY severity DESC LIMIT 1",params).fetchone()
+        if not issue:
+            return {"ok":False,"error":"没有找到需要处理的活动病虫害"}
+        if issue["issue_id"] not in item.get("treats",[]):
+            return {"ok":False,"error":f"{item['name']}不适用于{ISSUES[issue['issue_id']]['name']}",
+                    "recommended_item_id":ISSUES[issue["issue_id"]]["treatment"]}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        if not inv or float(inv["quantity"])<1:
+            return {"ok":False,"error":"药剂库存不足，请先到商店购买","item_id":item_id}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        severity=max(0.0,float(issue["severity"])-float(item["effectiveness"]))
+        resolved=severity<=0
+        c.execute("""UPDATE plant_issues SET severity=?,status=?,treated_at=?,
+            resolved_at=CASE WHEN ? THEN ? ELSE resolved_at END WHERE id=?""",
+            (severity,"resolved" if resolved else "active",now_utc().isoformat(),
+             int(resolved),now_utc().isoformat(),issue["id"]))
+        c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+            (now_utc().isoformat(),plant_id,"treatment",
+             f"使用{item['name']}处理{ISSUES[issue['issue_id']]['name']}；剩余严重度{severity:.1f}"))
+        return {"ok":True,"plant_id":plant_id,"issue_id":issue["issue_id"],
+                "issue_name":ISSUES[issue["issue_id"]]["name"],"item":item["name"],
+                "severity_remaining":round(severity,1),"resolved":resolved,
+                "message":"已控制并清除该病虫害" if resolved else "严重度已下降，需继续观察并按需复治"}
