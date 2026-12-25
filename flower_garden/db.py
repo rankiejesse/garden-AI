@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS flowers (
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
  freshness REAL NOT NULL DEFAULT 100, status TEXT NOT NULL DEFAULT 'inventory', bouquet_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS dried_flowers (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ flower_id INTEGER NOT NULL UNIQUE REFERENCES flowers(id),
+ preserved_at TEXT NOT NULL,
+ dedication TEXT NOT NULL,
+ image_url TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_dried_flowers_preserved ON dried_flowers(preserved_at);
 CREATE TABLE IF NOT EXISTS bouquets (
  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, score REAL NOT NULL,
  market_price REAL NOT NULL, actual_price REAL NOT NULL, status TEXT NOT NULL DEFAULT 'inventory',
