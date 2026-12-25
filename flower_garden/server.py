@@ -53,6 +53,7 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         if balance(c)<cost:
             return {"ok":False,"error":"花币不足","required":cost,"balance":balance(c)}
         ledger(c,"purchase",f"购买 {item['name']} × {quantity:g}",-cost)
+        c.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES(?,0)",(item_id,))
         c.execute("UPDATE inventory SET quantity=quantity+? WHERE item_id=?",(quantity,item_id))
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
 
