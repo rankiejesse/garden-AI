@@ -93,6 +93,9 @@ def init_db():
             if column not in plant_columns:
                 conn.execute(f'ALTER TABLE plants ADD COLUMN {column} {definition}')
         pot_columns = {row['name'] for row in conn.execute('PRAGMA table_info(pots)').fetchall()}
+        if 'soil_batch_id' not in pot_columns:
+            conn.execute('ALTER TABLE pots ADD COLUMN soil_batch_id INTEGER')
+
         for column, definition in {
             'x_cm': 'REAL NOT NULL DEFAULT 0', 'y_cm': 'REAL NOT NULL DEFAULT 0',
             'height_cm': 'REAL NOT NULL DEFAULT 20', 'weight_kg': 'REAL NOT NULL DEFAULT 0'
