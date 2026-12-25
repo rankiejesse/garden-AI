@@ -63,6 +63,19 @@ def test_three_year_perennial_cycle_survives_winter_and_recovers(tmp_path, monke
             (plant_id,),
         ).fetchone()["n"]
 
+        print({
+            "scenario": "rose_3_year_balcony",
+            "days": days,
+            "alive": final["alive"],
+            "health": round(final["health"], 2),
+            "root_health": round(final["root_health"], 2),
+            "resilience": round(final["resilience"], 2),
+            "soil_npk": [round(soil[k], 2) for k in ("nitrogen", "phosphorus", "potassium")],
+            "soil_organic_matter": round(soil["organic_matter"], 2),
+            "winter_entries": dormancies,
+            "spring_wakeups": wakeups,
+            "last_wakeup_year": final["last_season_year"],
+        })
         assert final["alive"] == 1, final["death_reason"]
         assert final["health"] > 50
         assert final["root_health"] > 40
