@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flower-garden-mcp"
+version = "0.1.0"
+description = "A persistent balcony flower-garden simulation exposed through MCP."
+requires-python = ">=3.12"
+dependencies = ["mcp>=1.2.0", "pydantic>=2.7.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+flower-garden = "flower_garden.server:main"
+
+[tool.setuptools.packages.find]
+include = ["flower_garden*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
