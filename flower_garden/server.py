@@ -163,7 +163,7 @@ def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict
 @mcp.tool()
 def _pot_root_space(c, pot_id: int) -> tuple[float, int]:
     """Return occupied mature-root allowance (70% of species root volume) and plant count."""
-    rows=c.execute("SELECT species_id,root_volume_l FROM plants WHERE pot_id=?",(pot_id,)).fetchall()
+    rows=c.execute("SELECT species_id,root_volume_l FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchall()
     used=sum(max(float(row["root_volume_l"] or 0),float(SPECIES[row["species_id"]]["root_volume_l"]))*.7
              for row in rows)
     return used,len(rows)
@@ -342,7 +342,7 @@ def replace_soil(pot_id: int) -> dict:
     with connect() as c:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
-        plant_count=c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=?",(pot_id,)).fetchone()["n"]
+        plant_count=c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchone()["n"]
         if plant_count: return {"ok":False,"error":"花盆仍有植物；请先逐株拔除，不能清空仍在生长的根区"}
         if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆没有可更换的土壤"}
         old_batch=pot["soil_batch_id"]; old_volume=float(pot["soil_l"])
@@ -467,7 +467,8 @@ def uproot_plant(plant_id: int) -> dict:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
-        other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? AND alive=1 ORDER BY id LIMIT 1",
+        c.execute("UPDATE plants SET uprooted=1 WHERE id=?",(plant_id,))
+        other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0 ORDER BY id LIMIT 1",
                          (p["pot_id"],plant_id)).fetchone()
         c.execute("UPDATE pots SET occupied_by=?,soil_l=? WHERE id=?",
                   (other["id"] if other else None,remaining,p["pot_id"]))
@@ -627,7 +628,7 @@ def get_soil_status(pot_id: int) -> dict:
         history=[dict(x) for x in c.execute("SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
         data=dict(batch) if batch else None
-        plants=c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? ORDER BY id",(pot_id,)).fetchall()
+        plants=c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(pot_id,)).fetchall()
         suitability=[{"plant_id":p["id"],"species_id":p["species_id"],
                        "suitability":soil_suitability(batch,p["species_id"]) if batch else None}
                       for p in plants]
