@@ -331,6 +331,12 @@ def inspect_plant(plant_id: int) -> dict:
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
         result["is_isolated"]=bool(result.get("is_isolated",0))
+        result["recovery_status"]={
+            "recovery_progress":round(float(result.get("recovery_progress",0)),2),
+            "resilience":round(float(result.get("resilience",100)),2),
+            "leaf_damage":round(float(result.get("leaf_damage",0)),2),
+            "recovery_ready":float(result.get("resilience",100))<100 or float(result.get("leaf_damage",0))>0
+        }
         result["active_preventions"]=[dict(row) for row in c.execute(
             "SELECT issue_id,strength,applied_at,expires_at FROM plant_preventions WHERE plant_id=? AND expires_at>? ORDER BY expires_at",
             (plant_id,now_utc().isoformat())).fetchall()]
