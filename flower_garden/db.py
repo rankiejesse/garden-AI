@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS soil_history (
 );
 CREATE TABLE IF NOT EXISTS facility_lease (
  id INTEGER PRIMARY KEY CHECK(id=1), tier TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
- started_at TEXT NOT NULL, last_accrued_at TEXT NOT NULL, rent_due REAL NOT NULL DEFAULT 0
+ started_at TEXT NOT NULL, last_accrued_at TEXT NOT NULL, rent_due REAL NOT NULL DEFAULT 0,\n rent_fraction REAL NOT NULL DEFAULT 0
 );
 """
 
@@ -113,6 +113,9 @@ def init_db():
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")
         if "recipe_name" not in bouquet_columns:
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_name TEXT NOT NULL DEFAULT '花园混合款'")
+        lease_columns = {row["name"] for row in conn.execute("PRAGMA table_info(facility_lease)").fetchall()}
+        if "rent_fraction" not in lease_columns:
+            conn.execute("ALTER TABLE facility_lease ADD COLUMN rent_fraction REAL NOT NULL DEFAULT 0")
         conn.execute("""INSERT OR IGNORE INTO garden_settings
             (id,latitude,longitude,orientation,shade_factor,ventilation,rain_exposure,
              floor_area_m2,height_m,load_limit_kg)
