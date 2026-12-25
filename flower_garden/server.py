@@ -588,6 +588,21 @@ def clean_seedling_tray(tray_id: int) -> dict:
 
 
 @mcp.tool()
+def get_seedling_history(tray_id: int) -> dict:
+    """查看育苗盘历次使用记录，包括移栽、失败和主动清除的幼苗。"""
+    with connect() as c:
+        tray=c.execute("SELECT id FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        rows=c.execute("""SELECT * FROM seedling_history WHERE tray_id=?
+            ORDER BY completed_at DESC,id DESC""",(tray_id,)).fetchall()
+        return {"ok":True,"tray_id":tray_id,"total":len(rows),
+            "history":[{"cell_index":r["cell_index"],"species":SPECIES[r["species_id"]]["name"],
+                "sown_at":r["sown_at"],"completed_at":r["completed_at"],
+                "final_stage":r["final_stage"],"health":r["final_health"],
+                "vigor":r["final_vigor"],"outcome":r["outcome"],"label":r["label"]} for r in rows]}
+
+
+@mcp.tool()
 def get_propagation_status(plant_id: int) -> dict:
     """查看母株繁殖评分、繁殖方式和冷却剩余时间。"""
     with connect() as c:
