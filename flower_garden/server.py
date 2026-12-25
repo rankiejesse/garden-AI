@@ -84,6 +84,77 @@ def get_garden_status() -> dict:
               "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
 
+# Optional economy features; records are additive for existing saves.
+def _economy_table(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS economy_assets (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
+        target_id INTEGER, cost REAL NOT NULL, created_at TEXT NOT NULL,
+        UNIQUE(kind,name,target_id))""")
+
+@mcp.tool()
+def get_extra_spending_catalog() -> dict:
+    """查看额外消费项目；原有免费养护和干花保存仍可使用。"""
+    return {"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
+            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},
+            "memorial":{"干花相框":15,"纪念画框":25},
+            "market_report":8,"exhibition":20}
+
+@mcp.tool()
+def purchase_garden_extra(kind: str, name: str, target_id: int=0) -> dict:
+    """购买装饰、花束包装或干花相框，永久保存购买记录。"""
+    prices={"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
+            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},
+            "memorial":{"干花相框":15,"纪念画框":25}}
+    cost=prices.get(kind,{}).get(name)
+    if cost is None: return {"ok":False,"error":"未知商品"}
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _economy_table(c)
+        if kind=="packaging" and not c.execute("SELECT 1 FROM bouquets WHERE id=? AND status='inventory'",(target_id,)).fetchone():
+            return {"ok":False,"error":"需要未出售的花束"}
+        if kind=="memorial" and not c.execute("SELECT 1 FROM dried_flowers WHERE id=?",(target_id,)).fetchone():
+            return {"ok":False,"error":"需要已有干花"}
+        if kind=="decoration": target_id=0
+        if c.execute("SELECT 1 FROM economy_assets WHERE kind=? AND name=? AND target_id=?",(kind,name,target_id)).fetchone():
+            return {"ok":False,"error":"已购买"}
+        if balance(c)<cost: return {"ok":False,"error":"花币不足"}
+        c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES(?,?,?,?,?)",(kind,name,target_id,cost,now_utc().isoformat()))
+        ledger(c,"purchase",name,-cost)
+        return {"ok":True,"cost":cost,"balance":balance(c)}
+
+@mcp.tool()
+def get_garden_extras() -> list[dict]:
+    """查看已购买装饰、包装、纪念品和参展记录。"""
+    with connect() as c:
+        _economy_table(c)
+        return [dict(x) for x in c.execute("SELECT * FROM economy_assets ORDER BY id")]
+
+@mcp.tool()
+def purchase_market_report() -> dict:
+    """购买当前全部品种市场行情，不保证未来售价。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if balance(c)<8: return {"ok":False,"error":"花币不足"}
+        prices={k:market_price(k,c) for k in SPECIES}
+        ledger(c,"service","市场行情报告",-8)
+        return {"ok":True,"cost":8,"prices":prices,"balance":balance(c)}
+
+@mcp.tool()
+def enter_flower_exhibition(flower_id: int) -> dict:
+    """支付20花币参展，每朵花仅可参展一次；按品质获得纪念评定。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _economy_table(c)
+        f=c.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'",(flower_id,)).fetchone()
+        if not f: return {"ok":False,"error":"需要库存鲜花"}
+        if c.execute("SELECT 1 FROM economy_assets WHERE kind='exhibition' AND target_id=?",(flower_id,)).fetchone():
+            return {"ok":False,"error":"已参展"}
+        if balance(c)<20: return {"ok":False,"error":"花币不足"}
+        grade="金奖" if f["score"]>=95 else ("银奖" if f["score"]>=85 else ("铜奖" if f["score"]>=75 else "参展纪念"))
+        c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,20,?)",(grade,flower_id,now_utc().isoformat()))
+        ledger(c,"exhibition","花展报名",-20)
+        return {"ok":True,"grade":grade,"score":f["score"],"cost":20,"balance":balance(c)}
+
 @mcp.tool()
 def purchase_soil_analysis(pot_id: int) -> dict:
     """支付15花币获得专业盆土检测报告，无需自备检测仪。"""
