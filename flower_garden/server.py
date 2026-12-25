@@ -356,6 +356,51 @@ def inspect_plant(plant_id: int) -> dict:
         return result
 
 @mcp.tool()
+def preserve_flower(flower_id: int, dedication: str, image_url: str = None) -> dict:
+    """将一朵未使用的库存鲜花制成永久干花纪念品，并保存专属寄语和可选图片链接。干花不可出售或用于普通花束。"""
+    dedication=(dedication or "").strip()
+    if not dedication:
+        return {"ok":False,"error":"请为这朵花写一句寄语"}
+    if len(dedication)>200:
+        return {"ok":False,"error":"寄语最多200个字符"}
+    if image_url is not None:
+        image_url=image_url.strip()
+        if image_url and not image_url.startswith(("https://","http://")):
+            return {"ok":False,"error":"图片链接必须使用 http 或 https"}
+        if not image_url:
+            image_url=None
+    with connect() as c:
+        flower=c.execute("SELECT * FROM flowers WHERE id=?",(flower_id,)).fetchone()
+        if not flower:
+            return {"ok":False,"error":"找不到这朵花"}
+        if flower["status"]!="inventory":
+            return {"ok":False,"error":"只有尚未使用的库存鲜花可以制作干花"}
+        now=now_utc().isoformat()
+        try:
+            cur=c.execute("""INSERT INTO dried_flowers(flower_id,preserved_at,dedication,image_url)
+                VALUES(?,?,?,?)""",(flower_id,now,dedication,image_url))
+        except Exception:
+            return {"ok":False,"error":"这朵花已经被保存，不能重复制作"}
+        c.execute("UPDATE flowers SET status='dried' WHERE id=?",(flower_id,))
+        return {"ok":True,"dried_flower_id":cur.lastrowid,"flower_id":flower_id,
+                "species_id":flower["species_id"],"score":float(flower["score"]),
+                "preserved_at":now,"dedication":dedication,"image_url":image_url,
+                "permanent":True,"resellable":False}
+
+
+@mcp.tool()
+def get_dried_flower_album(limit: int = 100) -> list[dict]:
+    """翻阅永久干花图册，按保存时间从新到旧返回花朵档案和寄语。"""
+    limit=max(1,min(500,int(limit)))
+    with connect() as c:
+        rows=c.execute("""SELECT d.id AS dried_flower_id,d.flower_id,d.preserved_at,
+            d.dedication,d.image_url,f.plant_id,f.species_id,f.harvested_at,f.score
+            FROM dried_flowers d JOIN flowers f ON f.id=d.flower_id
+            ORDER BY d.preserved_at DESC,d.id DESC LIMIT ?""",(limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+
+@mcp.tool()
 def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
     """收获花朵，每朵独立评分并永久保存评分。"""
     if flower_count<1 or flower_count>20: return {"ok":False,"error":"数量须在1到20之间"}
