@@ -36,8 +36,8 @@ def accrue_facility_rent(conn, now=None):
     if accrued:
         conn.execute("UPDATE facility_lease SET rent_due=rent_due+?,last_accrued_at=? WHERE id=1",
                      (accrued,now.isoformat()))
-    else:
-        conn.execute("UPDATE facility_lease SET last_accrued_at=? WHERE id=1",(now.isoformat(),))
+    # Do not advance the accrual cursor when the rounded amount is zero.
+    # Otherwise frequent status polling discards sub-cent elapsed rent forever.
     return accrued
 
 def facility_status(conn):
@@ -249,6 +249,9 @@ def apply_nutrient(plant_id: int, amount_ml: float) -> dict:
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p or not p["alive"]: return {"ok":False,"error":"植物不存在或已死亡"}
         simulate_plant(c,p)
+        p=c.execute("SELECT alive FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p or not p["alive"]:
+            return {"ok":False,"error":"植物在离线模拟期间已死亡，不能施肥"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id='nutrient_balanced'").fetchone()
         available=(inv["quantity"] if inv else 0)*100
         if available<amount_ml: return {"ok":False,"error":"营养液库存不足"}
