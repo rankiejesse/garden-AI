@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, timedelta
 from .catalog import SPECIES
+from .lifecycle import phase_for_age
 
 def now_utc():
     return datetime.now(timezone.utc)
@@ -17,7 +18,7 @@ def temperature_factor(temp, low, high):
     return clamp(1.0 - distance / 18.0, 0.0, 1.0)
 
 def simulate_plant(conn, plant, now=None, weather=None):
-    """Simplified hourly simulation with gradual stress, warning window and irreversible death."""
+    """Hourly simplified simulation with gradual stress and species-specific lifecycle phases."""
     now = now or now_utc()
     weather = weather or {"temperature": 22.0, "light": 0.72, "rain": 0.0}
     last = parse_dt(plant["last_simulated_at"])
@@ -26,7 +27,9 @@ def simulate_plant(conn, plant, now=None, weather=None):
         return
     sp = SPECIES[plant["species_id"]]
     health, water, nutrients = float(plant["health"]), float(plant["water"]), float(plant["nutrients"])
-    stress, severe, age, stage = float(plant["stress_hours"]), float(plant["severe_stress_hours"]), float(plant["age_hours"]), plant["stage"]
+    stress, severe, age = float(plant["stress_hours"]), float(plant["severe_stress_hours"]), float(plant["age_hours"])
+    flower_count = int(plant["flower_count"])
+    previous_phase = plant["stage"]
     alive, reason = 1, None
     for _ in range(hours):
         age += 1
@@ -48,22 +51,22 @@ def simulate_plant(conn, plant, now=None, weather=None):
         else:
             severe = max(0, severe-.25)
         health = clamp(health)
-        days = age/24
-        if days < 2: stage = "germination"
-        elif days < 10: stage = "seedling"
-        elif days < sp["days_to_maturity"]*.55: stage = "vegetative"
-        elif days < sp["days_to_maturity"]: stage = "bud"
-        else:
-            stage = "flowering"
-            if plant["flower_count"] == 0:
-                conn.execute("UPDATE plants SET flower_count=1 WHERE id=?", (plant["id"],))
+        phase = phase_for_age(plant["species_id"], age/24)
+        # A new flowering cycle creates new harvestable blooms.
+        if phase == "flowering" and previous_phase != "flowering":
+            flower_count += max(1, int(round(health / 35)))
+        previous_phase = phase
+        if phase == "dead":
+            alive, reason = 0, "一年生植物完成花期并自然衰老"
+            phase = "dead"
+            break
         if health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
-            alive, stage, reason = 0, "dead", "长期严重胁迫导致不可逆损伤"
+            alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
             break
     conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
-      nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, death_reason=COALESCE(?,death_reason)
-      WHERE id=?""",
-      (now.isoformat(), age, stage, health, water, nutrients, stress, severe, alive, reason, plant["id"]))
+      nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
+      death_reason=COALESCE(?,death_reason) WHERE id=?""",
+      (now.isoformat(), age, phase, health, water, nutrients, stress, severe, alive, flower_count, reason, plant["id"]))
     if reason:
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "death", reason))
