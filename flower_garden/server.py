@@ -62,9 +62,19 @@ def get_garden_status() -> dict:
         current_facility=facility_status(c)
     simulate_all()
     with connect() as c:
+        pots=[]
+        for row in c.execute("SELECT * FROM pots ORDER BY id"):
+            item=dict(row)
+            used,count=_pot_root_space(c,item["id"])
+            item["plant_count"]=count
+            item["root_space_used_l"]=round(used,2)
+            item["root_space_remaining_l"]=round(max(0,float(item["soil_l"])-used),2)
+            item["plants"]=[{"id":p["id"],"species_id":p["species_id"],"alive":bool(p["alive"])}
+                            for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? ORDER BY id",(item["id"],))]
+            pots.append(item)
         return {"coins":balance(c),"facility":current_facility,
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
-          "pots":[dict(x) for x in c.execute("SELECT * FROM pots ORDER BY id")],
+          "pots":pots,
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
 
 @mcp.tool()
@@ -150,29 +160,45 @@ def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict
                 "soil_type":SOIL_PROFILES[soil_item_id]["name"],"soil_batch_id":batch_id}
 
 @mcp.tool()
+def _pot_root_space(c, pot_id: int) -> tuple[float, int]:
+    """Return occupied mature-root allowance (70% of species root volume) and plant count."""
+    rows=c.execute("SELECT species_id,root_volume_l FROM plants WHERE pot_id=?",(pot_id,)).fetchall()
+    used=sum(max(float(row["root_volume_l"] or 0),float(SPECIES[row["species_id"]]["root_volume_l"]))*.7
+             for row in rows)
+    return used,len(rows)
+
+
+@mcp.tool()
 def plant_seed(species_id: str, pot_id: int) -> dict:
-    """在已装土的空花盆播种；V1 每盆一株。"""
+    """在花盆中种植；允许多株共盆，按每株根系空间需求与土壤体积限制数量。"""
     if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
     sp=SPECIES[species_id]
+    root_space=sp["root_volume_l"]*.7
     with connect() as c:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
-        if not pot or pot["occupied_by"] is not None: return {"ok":False,"error":"花盆不存在或已占用"}
-        if pot["soil_l"]<sp["root_volume_l"]*.7: return {"ok":False,"error":"土壤量不足"}
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        used,count=_pot_root_space(c,pot_id)
+        if float(pot["soil_l"])+1e-9 < used+root_space:
+            return {"ok":False,"error":f"根系空间不足：当前已使用{used:.2f}L，本株需要{root_space:.2f}L，花盆土壤共{pot['soil_l']:.2f}L"}
         seed=f"seed_{species_id}"
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(seed,)).fetchone()
         if not inv or inv["quantity"]<1: return {"ok":False,"error":"种子库存不足"}
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(seed,))
         now=now_utc().isoformat()
-        cur=c.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at) VALUES(?,?,?,?)",
-                      (species_id,pot_id,now,now))
-        c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(cur.lastrowid,pot_id))
+        cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,root_volume_l)
+                         VALUES(?,?,?,?,?)""",
+                      (species_id,pot_id,now,now,sp["root_volume_l"]))
+        c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(cur.lastrowid,pot_id))
         advice=rotation_advice(c,pot_id,species_id)
         pot_batch=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(pot_id,)).fetchone()
         if advice["risk"]=="high" and pot_batch and pot_batch["soil_batch_id"]:
             c.execute("UPDATE soil_batches SET disease_load=MIN(100,disease_load+6) WHERE id=?",
                       (pot_batch["soil_batch_id"],))
         record_soil_event(c,pot_id,cur.lastrowid,species_id,"crop_planted",f"种植{sp['name']}")
+        new_used,new_count=_pot_root_space(c,pot_id)
         return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed",
+                "pot_plant_count":new_count,"root_space_used_l":round(new_used,2),
+                "root_space_remaining_l":round(max(0,float(pot["soil_l"])-new_used),2),
                 "rotation":advice,"soil_disease_load_increased":advice["risk"]=="high"}
 
 @mcp.tool()
@@ -216,16 +242,18 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
         if remaining>0:
             return {"ok":False,"error":"母株仍在繁殖冷却期","cooldown_remaining_seconds":remaining}
         pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
-        if not pot or pot["occupied_by"] is not None:
-            return {"ok":False,"error":"后代需要一个空置花盆"}
-        if pot["soil_l"] < sp["root_volume_l"]*.7:
-            return {"ok":False,"error":"后代花盆土壤量不足"}
+        if not pot:
+            return {"ok":False,"error":"目标花盆不存在"}
+        used,count=_pot_root_space(c,destination_pot_id)
+        root_space=sp["root_volume_l"]*.7
+        if float(pot["soil_l"])+1e-9 < used+root_space:
+            return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，后代需要{root_space:.2f}L"}
         now=now_utc().isoformat()
-        cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,stage,health,water,nutrients)
-                         VALUES(?,?,?,?,?,?,?,?)""",
-                      (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0))
+        cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,stage,health,water,nutrients,root_volume_l)
+                         VALUES(?,?,?,?,?,?,?,?,?)""",
+                      (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0,sp["root_volume_l"]))
         child_id=cur.lastrowid
-        c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(child_id,destination_pot_id))
+        c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(child_id,destination_pot_id))
         # Successful propagation costs the mother a little condition and starts a long recovery period.
         c.execute("UPDATE plants SET last_propagated_at=?,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
                   (now,mother_plant_id))
@@ -425,7 +453,7 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
 
 @mcp.tool()
 def uproot_plant(plant_id: int) -> dict:
-    """清理已死亡植株；拔除时损耗部分土壤并释放花盆供轮作。"""
+    """清理已死亡植株；拔除时损耗部分土壤，保留同盆其他植株。"""
     with connect() as c:
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p:
@@ -437,7 +465,10 @@ def uproot_plant(plant_id: int) -> dict:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
-        c.execute("UPDATE pots SET occupied_by=NULL,soil_l=? WHERE id=?",(remaining,p["pot_id"]))
+        other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? ORDER BY id LIMIT 1",
+                         (p["pot_id"],plant_id)).fetchone()
+        c.execute("UPDATE pots SET occupied_by=?,soil_l=? WHERE id=?",
+                  (other["id"] if other else None,remaining,p["pot_id"]))
         if pot["soil_batch_id"]:
             c.execute("UPDATE soil_batches SET volume_l=MAX(0,volume_l-?) WHERE id=?",
                       (lost,pot["soil_batch_id"]))
@@ -448,7 +479,7 @@ def uproot_plant(plant_id: int) -> dict:
              "plant_uprooted",lost,"拔除死亡植株，土壤损耗并释放花盆",now_utc().isoformat()))
         return {"ok":True,"plant_id":plant_id,"pot_id":p["pot_id"],
                 "soil_lost":round(lost,3),"soil_remaining_l":round(remaining,3),
-                "pot_released":True,"history_preserved":True}
+                "pot_released":other is None,"remaining_plants":int(c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND id<>?",(p["pot_id"],plant_id)).fetchone()["n"]),"history_preserved":True}
 
 @mcp.tool()
 def get_bouquet_catalog() -> list[dict]:
