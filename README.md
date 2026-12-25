@@ -41,7 +41,7 @@ pytest
 ## 重要 MCP 工具
 
 - 花园：`get_garden_status`、`get_balcony_environment`、`configure_balcony`
-- 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`、`install_pot_cover`、`install_plant_support`、`get_pot_equipment`、`create_seedling_tray`、`fill_seedling_tray`、`sow_seedling`、`get_seedling_status`、`get_seedling_tray_status`、`water_seedling`、`install_seedling_dome`、`remove_seedling_dome`、`assign_seedling_label`、`harden_seedling`、`transplant_seedling`、`clean_seedling_tray`、`get_seedling_history`
+- 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`、`install_pot_cover`、`install_plant_support`、`get_pot_equipment`、`create_seedling_tray`、`fill_seedling_tray`、`sow_seedling`、`get_seedling_status`、`get_seedling_tray_status`、`get_seedling_history`、`water_seedling`、`install_seedling_dome`、`remove_seedling_dome`、`assign_seedling_label`、`harden_seedling`、`transplant_seedling`、`discard_seedling`、`clean_seedling_tray`
 - 种植与养护：`get_species_catalog`、`plant_seed`、`water_plant`、`apply_nutrient`、`inspect_plant`
 - 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`、`prune_plant`、`clean_pruning_debris`；`inspect_plant` 同时返回活动病虫害、隔离状态、有效预防护理和恢复状态。
 - 繁殖：`get_propagation_status`、`propagate_plant`
