@@ -158,6 +158,7 @@ def test_recovery_regrows_foliage_and_restores_resilience(tmp_path, monkeypatch)
         "temperature": 1.0, "light": 1.0, "water": 1.0, "nutrients": 1.0, "combined": 1.0
     })
     monkeypatch.setattr(engine, "balcony_settings", lambda conn: {"ventilation": .7})
+    monkeypatch.setattr(engine, "advance_plant_health", lambda conn, plant_id, age, weather, water, soil, ventilation, health: health)
     with db.connect() as conn:
         plant_id = _create_test_plant(conn, "rose")
         conn.execute("""UPDATE plants SET age_hours=24*12,recovery_progress=19,
