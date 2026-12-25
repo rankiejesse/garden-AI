@@ -135,7 +135,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
         nutrients = clamp(nutrients - nutrient_use)
         factors = suitability_factors(sp, current_weather, water, nutrients)
         # Shared-pot foliage competes for daylight; nights remain neutral.
-        if float(current_weather.get("light", 0)) >= 0.05:
+        if float(current_weather.get("light", 0)) >= 0.05 and "pot_id" in plant.keys():
             canopy_state=shared_pot_canopy_status(conn,plant["pot_id"])
             own_canopy=next((x for x in canopy_state["plants"] if x["plant_id"]==plant["id"]),None)
             light_factor=own_canopy["light_factor"] if own_canopy else 1.0
