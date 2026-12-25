@@ -641,7 +641,8 @@ def prune_plant(plant_id: int) -> dict:
             removed.append({"issue_id":issue["issue_id"],"severity_reduced":round(reduction,1),
                             "remaining_severity":round(after,1)})
         leaves=max(0,int(plant["leaf_count"])-max(1,int(round(max(1,int(plant["leaf_count"]))*0.08))))
-        c.execute("UPDATE plants SET leaf_count=? WHERE id=?",(leaves,plant_id))
+        c.execute("""UPDATE plants SET leaf_count=?,leaf_damage=MIN(100,leaf_damage+20),
+            recovery_progress=0,resilience=MAX(35,resilience-1) WHERE id=?""",(leaves,plant_id))
         c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                   (now,plant_id,"pruning",f"修剪受害叶片/嫩梢，处理{len(removed)}类问题；剪下的病残体待清理"))
         return {"ok":True,"plant_id":plant_id,"treated_issues":removed,
@@ -711,6 +712,8 @@ def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
             resolved_at=CASE WHEN ? THEN ? ELSE resolved_at END WHERE id=?""",
             (severity,"resolved" if resolved else "active",now_utc().isoformat(),
              int(resolved),now_utc().isoformat(),issue["id"]))
+        if resolved:
+            c.execute("UPDATE plants SET resilience=MAX(35,resilience-3),recovery_progress=0 WHERE id=?",(plant_id,))
         c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
             (now_utc().isoformat(),plant_id,"treatment",
              f"使用{item['name']}处理{ISSUES[issue['issue_id']]['name']}；剩余严重度{severity:.1f}"))
