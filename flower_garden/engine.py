@@ -1,4 +1,5 @@
-from datetime import datetime, timezone, timedelta\nimport sqlite3
+from datetime import datetime, timezone, timedelta
+import sqlite3
 from .catalog import SPECIES
 from .lifecycle import phase_for_age
 from .environment import environment_at, suitability_factors
