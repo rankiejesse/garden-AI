@@ -20,6 +20,18 @@ def balcony_settings(conn=None):
                         settings[key] = row[key]
         except Exception:
             pass
+    if conn is not None:
+        try:
+            lease = conn.execute("SELECT tier,active FROM facility_lease WHERE id=1").fetchone()
+            if lease and lease["active"]:
+                from .facilities import FLOWERHOUSE_TIERS
+                tier = FLOWERHOUSE_TIERS.get(lease["tier"])
+                if tier:
+                    settings["floor_area_m2"] += tier["extra_area_m2"]
+                    settings["load_limit_kg"] += tier["extra_load_kg"]
+                    settings["leased_facility"] = tier["name"]
+        except Exception:
+            pass
     return settings
 
 def environment_at(when, conn=None):
