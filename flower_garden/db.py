@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS soil_batches (
  ph REAL NOT NULL DEFAULT 6.5, organic_matter REAL NOT NULL DEFAULT 35,
  drainage REAL NOT NULL DEFAULT 60, aeration REAL NOT NULL DEFAULT 60,
  nitrogen REAL NOT NULL DEFAULT 60, phosphorus REAL NOT NULL DEFAULT 60,
- potassium REAL NOT NULL DEFAULT 60, salinity REAL NOT NULL DEFAULT 5,
+ potassium REAL NOT NULL DEFAULT 60, iron REAL NOT NULL DEFAULT 0, salinity REAL NOT NULL DEFAULT 5,
  disease_load REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS soil_history (
@@ -167,6 +167,9 @@ def init_db():
         }.items():
             if column not in pot_columns:
                 conn.execute(f"ALTER TABLE pots ADD COLUMN {column} {definition}")
+        soil_columns = {row["name"] for row in conn.execute("PRAGMA table_info(soil_batches)").fetchall()}
+        if "iron" not in soil_columns:
+            conn.execute("ALTER TABLE soil_batches ADD COLUMN iron REAL NOT NULL DEFAULT 0")
         bouquet_columns = {row["name"] for row in conn.execute("PRAGMA table_info(bouquets)").fetchall()}
         if "recipe_id" not in bouquet_columns:
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")
