@@ -394,10 +394,10 @@ def lease_flowerhouse(tier: str) -> dict:
         if existing:
             return {"ok":False,"error":"已有花房租约；暂不支持重复租赁或直接换档"}
         if balance(c)<spec["setup_fee"]:
-            return {"ok":False,"error":"花币不足以支付花房押金与启用费",
+            return {"ok":False,"error":"花币不足以支付花房启用费",
                     "required":spec["setup_fee"],"balance":balance(c)}
         now=now_utc().isoformat()
-        ledger(c,"facility_setup",f"租赁{spec['name']}押金与启用费", -spec["setup_fee"])
+        ledger(c,"facility_setup",f"租赁{spec['name']}启用费", -spec["setup_fee"])
         c.execute("""INSERT INTO facility_lease(id,tier,active,started_at,last_accrued_at,rent_due)
                      VALUES(1,?,1,?,?,0)""",(tier,now,now))
         return {"ok":True,"facility":spec["name"],"setup_fee":spec["setup_fee"],
