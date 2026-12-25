@@ -97,7 +97,7 @@ def record_soil_event(conn,pot_id,plant_id,species_id,event_type,detail,volume_l
 
 def blend_soil_batch(conn,pot,soil_item_id,volume_l):
     """Add a purchased substrate to a pot and volume-weight its measurable properties."""
-    profile=SOIL_PROFILES[soil_item_id]
+    profile=dict(SOIL_PROFILES[soil_item_id])
     old_volume=float(pot["soil_l"])
     new_volume=float(volume_l)
     total=old_volume+new_volume
