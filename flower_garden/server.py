@@ -337,6 +337,12 @@ def inspect_plant(plant_id: int) -> dict:
             "leaf_damage":round(float(result.get("leaf_damage",0)),2),
             "recovery_ready":float(result.get("resilience",100))<100 or float(result.get("leaf_damage",0))>0
         }
+        result["seasonal_status"]={
+            "state":result.get("season_state","active"),
+            "dormancy_days":round(float(result.get("dormancy_hours",0))/24,1),
+            "winter_damage":round(float(result.get("winter_damage",0)),2),
+            "last_wakeup_year":int(result.get("last_season_year",0))
+        }
         result["active_preventions"]=[dict(row) for row in c.execute(
             "SELECT issue_id,strength,applied_at,expires_at FROM plant_preventions WHERE plant_id=? AND expires_at>? ORDER BY expires_at",
             (plant_id,now_utc().isoformat())).fetchall()]
