@@ -30,6 +30,8 @@ flower-garden
 
 ## 测试
 
+CI 会在每次推送和针对 main 的 Pull Request 上运行完整 pytest 套件；当前已补充数据库初始化幂等性、租金计提幂等性和离线模拟测试。
+
 ```bash
 pytest
 ```
