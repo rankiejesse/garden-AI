@@ -14,7 +14,7 @@
 - 母株 95 分门槛与 90 天繁殖冷却。
 - 花盆位置、占地边界、重叠和承重预检。
 - 土壤批次、三类基质混配、NPK/有机质消耗、施肥盐分、淋洗和换土记录。
-- 10 类常见花卉病害与虫害、环境风险触发、每日病程发展、症状诊断、针对性药剂商店与治疗记录；支持品种易感性、邻株传播、隔离、复发风险和限时预防护理。
+- 10 类常见花卉病害与虫害、环境风险触发、每日病程发展、症状诊断、针对性药剂商店与治疗记录；支持品种易感性、邻株传播、隔离、复发风险、限时预防护理、受害叶片修剪与病残体清理。
 
 环境模型是可重复的游戏模拟估算，不是实时气象预报或园艺诊断。初始阳台参数可通过 MCP 的 `configure_balcony` 修改。
 
@@ -42,7 +42,7 @@ pytest
 - 花园：`get_garden_status`、`get_balcony_environment`、`configure_balcony`
 - 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`
 - 种植与养护：`get_species_catalog`、`plant_seed`、`water_plant`、`apply_nutrient`、`inspect_plant`
-- 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`；`inspect_plant` 同时返回活动病虫害、隔离状态和有效预防护理。
+- 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`、`prune_plant`、`clean_pruning_debris`；`inspect_plant` 同时返回活动病虫害、隔离状态和有效预防护理。
 - 繁殖：`get_propagation_status`、`propagate_plant`
 - 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`
 - 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`
@@ -68,6 +68,6 @@ pytest
 - 夜间自然黑暗不再计为缺光胁迫；土壤适配度与 NPK/有机质消耗按小时同步更新。
 - 土壤化学为游戏抽象模型；品种 pH/排水目标、NPK 消耗与施肥/淋洗速率仍需长期模拟校准。
 - 科属轮作是风险提示，不是完整病原宿主数据库。
-- 病虫害是确定性游戏抽象：覆盖常见症状、风险条件与药剂匹配，不等同于真实植物的完整病原数据库或专业诊断。病虫害抗药性、混合感染、专业药剂安全间隔和更细的综合防治仍待扩展。
+- 病虫害是确定性游戏抽象：覆盖常见症状、风险条件与药剂匹配，不等同于真实植物的完整病原数据库或专业诊断。病虫害抗药性、混合感染、专业药剂安全间隔和更细的综合防治仍待扩展。修剪为游戏抽象，只处理叶部病害和嫩梢虫害；剪下的病残体需调用 `clean_pruning_debris` 清理，否则会形成附近再感染压力。
 - 植物器官状态为第一版简化模型，尚未覆盖完整根系形态和修剪响应。
 - MCP 端到端运行、迁移兼容和长期压力测试仍需在实际部署环境执行。
