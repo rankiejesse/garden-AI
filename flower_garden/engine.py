@@ -22,6 +22,40 @@ def temperature_factor(temp, low, high):
     distance = low - temp if temp < low else temp - high
     return clamp(1.0 - distance / 18.0, 0.0, 1.0)
 
+def shared_pot_canopy_status(conn, pot_id: int):
+    """Estimate canopy crowding and asymmetric shade among plants sharing one pot."""
+    pot=conn.execute("SELECT footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
+    if not pot:
+        return {"plant_count":0,"canopy_cover_ratio":0.0,"plants":[]}
+    rows=conn.execute("""SELECT id,species_id,height_cm,canopy_cm,alive
+        FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0 ORDER BY id""",(pot_id,)).fetchall()
+    footprint=max(1.0,float(pot["footprint_cm2"]))
+    areas={row["id"]:3.141592653589793*(max(0.0,float(row["canopy_cm"]))/2)**2 for row in rows}
+    cover=sum(areas.values())/footprint
+    result=[]
+    for row in rows:
+        own_area=max(1.0,areas[row["id"]])
+        taller_overlap=0.0
+        for other in rows:
+            if other["id"]==row["id"]:
+                continue
+            height_gap=float(other["height_cm"])-float(row["height_cm"])
+            if height_gap>3.0:
+                overlap=min(1.0,areas[other["id"]]/own_area)
+                taller_overlap+=overlap*min(.18,height_gap/60*.12)
+        crowding=max(0.0,min(.25,(cover-.72)*.32))
+        shade=max(0.0,min(.48,crowding+taller_overlap))
+        factor=max(.52,1.0-shade)
+        result.append({"plant_id":row["id"],"species_id":row["species_id"],
+                       "height_cm":round(float(row["height_cm"]),2),
+                       "canopy_cm":round(float(row["canopy_cm"]),2),
+                       "canopy_area_cm2":round(areas[row["id"]],2),
+                       "light_factor":round(factor,3),"shade_pressure":round(1-factor,3)})
+    return {"plant_count":len(rows),"canopy_area_cm2":round(sum(areas.values()),2),
+            "footprint_cm2":round(footprint,2),"canopy_cover_ratio":round(cover,3),
+            "overcrowded":cover>1.0,"plants":result}
+
+
 def simulate_plant(conn, plant, now=None, weather=None):
     """Advance every elapsed hour; never discard time after a long offline period."""
     now = now or now_utc()
@@ -100,6 +134,14 @@ def simulate_plant(conn, plant, now=None, weather=None):
         water = clamp(water - water_use + float(current_weather.get("rain_to_pot", 0)))
         nutrients = clamp(nutrients - nutrient_use)
         factors = suitability_factors(sp, current_weather, water, nutrients)
+        # Shared-pot foliage competes for daylight; nights remain neutral.
+        if float(current_weather.get("light", 0)) >= 0.05:
+            canopy_state=shared_pot_canopy_status(conn,plant["pot_id"])
+            own_canopy=next((x for x in canopy_state["plants"] if x["plant_id"]==plant["id"]),None)
+            light_factor=own_canopy["light_factor"] if own_canopy else 1.0
+            factors["light"] *= light_factor
+            factors["combined"]=(factors["temperature"]*.35+factors["light"]*.25+
+                                 factors["water"]*.20+factors["nutrients"]*.20)
         # Darkness is normal at night, not a stress event; score light only in daylight.
         if float(current_weather.get("light", 0)) < 0.05:
             factors["light"] = 1.0
