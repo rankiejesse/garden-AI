@@ -139,7 +139,7 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
 
 @mcp.tool()
 def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict:
-    """向空花盆装入指定基质；支持通用营养土、酸性基质和高排水颗粒基质。"""
+    """向花盆补充基质；可为空盆填土，也可为已有植株适量覆土，不能超过盆容量。"""
     if soil_l<=0: return {"ok":False,"error":"土壤量必须大于零"}
     if soil_item_id not in SOIL_PROFILES: return {"ok":False,"error":"未知基质类型"}
     with connect() as c:
