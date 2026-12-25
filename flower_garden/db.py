@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS plants (
  nutrients REAL NOT NULL DEFAULT 60, stress_hours REAL NOT NULL DEFAULT 0,
  severe_stress_hours REAL NOT NULL DEFAULT 0, alive INTEGER NOT NULL DEFAULT 1,
  flower_count INTEGER NOT NULL DEFAULT 0, death_reason TEXT,
- last_propagated_at TEXT, propagation_count INTEGER NOT NULL DEFAULT 0,
+ last_propagated_at TEXT, propagation_count INTEGER NOT NULL DEFAULT 0, is_isolated INTEGER NOT NULL DEFAULT 0,
  root_health REAL NOT NULL DEFAULT 100, height_cm REAL NOT NULL DEFAULT 0,
  canopy_cm REAL NOT NULL DEFAULT 0, branch_count INTEGER NOT NULL DEFAULT 1,
  leaf_count INTEGER NOT NULL DEFAULT 2, root_volume_l REAL NOT NULL DEFAULT 0.1
@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS plant_issues (
  last_progress_day INTEGER NOT NULL, treated_at TEXT, resolved_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_plant_issues_active ON plant_issues(plant_id,status);
+CREATE TABLE IF NOT EXISTS plant_preventions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
+ issue_id TEXT NOT NULL, strength REAL NOT NULL, applied_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plant_preventions_active ON plant_preventions(plant_id,issue_id,expires_at);
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
@@ -97,6 +102,7 @@ def init_db():
         plant_additions = {
             "last_propagated_at": "TEXT",
             "propagation_count": "INTEGER NOT NULL DEFAULT 0",
+            "is_isolated": "INTEGER NOT NULL DEFAULT 0",
             "root_health": "REAL NOT NULL DEFAULT 100",
             "height_cm": "REAL NOT NULL DEFAULT 0",
             "canopy_cm": "REAL NOT NULL DEFAULT 0",
