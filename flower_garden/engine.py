@@ -93,7 +93,8 @@ def simulate_plant(conn, plant, now=None, weather=None):
             roots -= min(.008, cold_excess*.0003)
         elif season in ("spring", "summer") and winter_damage > 0:
             winter_damage = max(0.0, winter_damage - .006)
-        dormant = season_state == "dormant"
+        lifecycle_dormant = seasonal["geophyte"] and phase_for_age(plant["species_id"], age/24) == "dormancy"
+        dormant = season_state == "dormant" or lifecycle_dormant
         water_use = (0.22 + sp["water_need"] * 0.42) * (.32 if dormant else 1.0)
         nutrient_use = (0.012 + sp["nutrient_need"] * 0.018) * (.25 if dormant else 1.0)
         water = clamp(water - water_use + float(current_weather.get("rain_to_pot", 0)))
