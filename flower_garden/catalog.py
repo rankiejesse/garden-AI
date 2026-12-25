@@ -1,44 +1,70 @@
-"""Starter catalogue. Values are game-balance parameters, not horticultural guarantees."""
+"""Balcony flower catalogue. Parameters are initial game-balance values, not horticultural guarantees."""
+
+def weights(form=.20, color=.15, size=.10, openness=.20, health=.20, damage_free=.15):
+    return {"form":form,"color":color,"size":size,"openness":openness,"health":health,"damage_free":damage_free}
+
+def species(name, growth, propagation, days, tmin, tmax, water, light, nutrient, root, seed_price, flower_price, score=None):
+    return {
+        "name":name, "growth_type":growth, "propagation":propagation,
+        "days_to_maturity":days, "optimal_temp_min":tmin, "optimal_temp_max":tmax,
+        "water_need":water, "light_need":light, "nutrient_need":nutrient,
+        "root_volume_l":root, "base_seed_price":seed_price, "base_flower_price":flower_price,
+        "score_weights":score or weights()
+    }
 
 SPECIES = {
-    "marigold": {
-        "name": "万寿菊", "growth_type": "annual", "propagation": "seed",
-        "days_to_maturity": 35, "optimal_temp_min": 18.0, "optimal_temp_max": 28.0,
-        "water_need": 0.55, "light_need": 0.70, "nutrient_need": 0.45,
-        "root_volume_l": 1.5, "base_seed_price": 12, "base_flower_price": 8,
-        "score_weights": {"form": .20, "color": .15, "size": .10, "openness": .20, "health": .20, "damage_free": .15}
-    },
-    "zinnia": {
-        "name": "矮生百日草", "growth_type": "annual", "propagation": "seed",
-        "days_to_maturity": 42, "optimal_temp_min": 20.0, "optimal_temp_max": 30.0,
-        "water_need": .50, "light_need": .85, "nutrient_need": .50,
-        "root_volume_l": 2.0, "base_seed_price": 15, "base_flower_price": 10,
-        "score_weights": {"form": .25, "color": .15, "size": .10, "openness": .20, "health": .20, "damage_free": .10}
-    },
-    "petunia": {
-        "name": "矮牵牛", "growth_type": "annual", "propagation": "seed",
-        "days_to_maturity": 45, "optimal_temp_min": 16.0, "optimal_temp_max": 25.0,
-        "water_need": .70, "light_need": .75, "nutrient_need": .65,
-        "root_volume_l": 2.5, "base_seed_price": 18, "base_flower_price": 12,
-        "score_weights": {"form": .20, "color": .20, "size": .10, "openness": .20, "health": .20, "damage_free": .10}
-    },
-    "lavender": {
-        "name": "薰衣草", "growth_type": "perennial_subshrub", "propagation": "seed",
-        "days_to_maturity": 90, "optimal_temp_min": 15.0, "optimal_temp_max": 26.0,
-        "water_need": .30, "light_need": .90, "nutrient_need": .25,
-        "root_volume_l": 5.0, "base_seed_price": 25, "base_flower_price": 16,
-        "score_weights": {"form": .15, "color": .20, "size": .05, "openness": .20, "health": .25, "damage_free": .15}
-    }
+    # Easy annuals and bedding flowers
+    "marigold": species("万寿菊","annual","seed",35,18,28,.55,.70,.45,1.5,12,8),
+    "zinnia": species("矮生百日草","annual","seed",42,20,30,.50,.85,.50,2.0,15,10,weights(.25,.15,.10,.20,.20,.10)),
+    "cosmos": species("波斯菊","annual","seed",55,16,27,.35,.85,.25,3.0,12,9),
+    "sunflower_dwarf": species("矮生向日葵","annual","seed",60,18,30,.55,.95,.55,8.0,18,15,weights(.20,.15,.20,.15,.15,.15)),
+    "daisy": species("雏菊","perennial","seed",75,10,22,.55,.65,.35,3.0,16,10),
+    "calendula": species("金盏花","annual","seed",45,10,22,.45,.75,.35,2.0,14,9),
+    "snapdragon": species("金鱼草","annual","seed",75,12,23,.55,.75,.50,4.0,18,14,weights(.25,.15,.10,.20,.20,.10)),
+    "celosia": species("鸡冠花","annual","seed",65,20,30,.45,.85,.45,3.0,16,12),
+    "balsam": species("凤仙花","annual","seed",50,18,28,.75,.55,.45,2.5,12,8),
+    "impatiens": species("非洲凤仙","annual","seed",65,18,25,.80,.35,.55,3.0,20,13),
+    # Long-flowering and patio favourites
+    "petunia": species("矮牵牛","annual","seed",45,16,25,.70,.75,.65,2.5,18,12),
+    "geranium": species("天竺葵","perennial","cutting",80,15,25,.40,.80,.45,4.0,28,18),
+    "begonia": species("四季海棠","perennial","seed",80,18,25,.65,.40,.55,3.0,24,16),
+    "african_daisy": species("非洲菊","perennial","seed",100,15,25,.55,.75,.60,5.0,30,22,weights(.25,.15,.15,.15,.20,.10)),
+    "chrysanthemum": species("小菊","perennial","cutting",100,15,23,.55,.75,.65,5.0,28,20),
+    # Shrubs and fragrant flowers
+    "lavender": species("薰衣草","perennial_subshrub","seed",90,15,26,.30,.90,.25,5.0,25,16),
+    "rose": species("月季","perennial_shrub","cutting",120,18,25,.55,.90,.65,12.0,45,35,weights(.25,.15,.10,.15,.20,.15)),
+    "mini_rose": species("迷你月季","perennial_shrub","cutting",100,18,25,.55,.85,.60,6.0,38,28,weights(.25,.15,.10,.15,.20,.15)),
+    "hydrangea": species("绣球","perennial_shrub","cutting",150,15,25,.85,.40,.55,15.0,50,38,weights(.20,.20,.15,.15,.20,.10)),
+    "jasmine": species("茉莉","perennial_shrub","cutting",120,20,30,.65,.85,.55,8.0,42,30),
+    "gardenia": species("栀子花","perennial_shrub","cutting",150,18,26,.75,.55,.60,10.0,48,36,weights(.20,.15,.10,.20,.20,.15)),
+    # Bulbs and corms
+    "tulip": species("郁金香","bulb_perennial","bulb",100,8,18,.45,.75,.35,5.0,30,24,weights(.25,.15,.15,.20,.15,.10)),
+    "hyacinth": species("风信子","bulb_perennial","bulb",90,8,18,.45,.60,.35,3.0,26,20),
+    "narcissus": species("水仙","bulb_perennial","bulb",100,8,18,.50,.65,.30,4.0,24,18),
+    "freesia": species("小苍兰","corm_perennial","corm",110,12,22,.50,.75,.45,5.0,28,22),
+    "cyclamen": species("仙客来","tuber_perennial","tuber",120,10,20,.50,.40,.40,4.0,32,25,weights(.20,.20,.10,.20,.20,.10)),
 }
 
-ITEMS = {
-    "seed_marigold": {"name": "万寿菊种子", "kind": "seed", "species_id": "marigold", "price": 12, "unit": "包"},
-    "seed_zinnia": {"name": "矮生百日草种子", "kind": "seed", "species_id": "zinnia", "price": 15, "unit": "包"},
-    "seed_petunia": {"name": "矮牵牛种子", "kind": "seed", "species_id": "petunia", "price": 18, "unit": "包"},
-    "seed_lavender": {"name": "薰衣草种子", "kind": "seed", "species_id": "lavender", "price": 25, "unit": "包"},
-    "pot_small": {"name": "小型塑料盆（2L）", "kind": "pot", "capacity_l": 2.0, "footprint_cm2": 225, "price": 15, "durability": 100, "unit": "个"},
-    "pot_medium": {"name": "中型陶盆（8L）", "kind": "pot", "capacity_l": 8.0, "footprint_cm2": 900, "price": 45, "durability": 100, "unit": "个"},
-    "soil_basic": {"name": "通用营养土", "kind": "soil", "price": 3, "unit_price": "per_litre", "unit": "L"},
-    "nutrient_balanced": {"name": "均衡营养液（100ml）", "kind": "nutrient", "price": 12, "ml": 100, "unit": "瓶"},
-    "shears": {"name": "园艺剪", "kind": "tool", "price": 30, "durability": 100, "unit": "把"}
-}
+ITEMS = {}
+for species_id, data in SPECIES.items():
+    method = data["propagation"]
+    label = {"seed":"种子","bulb":"种球","corm":"球茎","tuber":"块茎","cutting":"扦插苗"}[method]
+    kind = "seed" if method == "seed" else ("cutting" if method == "cutting" else "bulb")
+    item_id = f"seed_{species_id}"
+    ITEMS[item_id] = {
+        "name":f"{data['name']}{label}", "kind":kind, "species_id":species_id,
+        "price":data["base_seed_price"], "unit":"包" if method=="seed" else ("株" if method=="cutting" else "个")
+    }
+
+ITEMS.update({
+    "pot_small": {"name":"小型塑料盆（2L）","kind":"pot","capacity_l":2.0,"footprint_cm2":225,"price":15,"durability":100,"unit":"个"},
+    "pot_medium": {"name":"中型陶盆（8L）","kind":"pot","capacity_l":8.0,"footprint_cm2":900,"price":45,"durability":100,"unit":"个"},
+    "pot_large": {"name":"大型树脂盆（15L）","kind":"pot","capacity_l":15.0,"footprint_cm2":1600,"price":75,"durability":100,"unit":"个"},
+    "soil_basic": {"name":"通用营养土","kind":"soil","price":3,"unit_price":"per_litre","unit":"L"},
+    "soil_acid": {"name":"酸性植物基质","kind":"soil","price":5,"unit_price":"per_litre","unit":"L"},
+    "soil_cactus": {"name":"高排水颗粒基质","kind":"soil","price":5,"unit_price":"per_litre","unit":"L"},
+    "nutrient_balanced": {"name":"均衡营养液（100ml）","kind":"nutrient","price":12,"ml":100,"unit":"瓶"},
+    "nutrient_bloom": {"name":"促花营养液（100ml）","kind":"nutrient","price":15,"ml":100,"unit":"瓶"},
+    "shears": {"name":"园艺剪","kind":"tool","price":30,"durability":100,"unit":"把"},
+    "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把"},
+})
