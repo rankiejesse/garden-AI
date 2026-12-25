@@ -46,6 +46,7 @@ def test_top_dressing_allowed_with_plants_and_soil_status_lists_each_species(tmp
     db.init_db()
     with db.connect() as conn:
         pot_id=_prepare_medium_pot(conn)
+        conn.execute("UPDATE pots SET item_id='pot_large',capacity_l=15 WHERE id=?",(pot_id,))
         conn.execute("INSERT OR REPLACE INTO inventory(item_id,quantity) VALUES('soil_basic',2)")
     planted=server.plant_seed("daisy",pot_id)
     assert planted["ok"]
