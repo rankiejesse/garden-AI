@@ -254,7 +254,6 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
         return {"ok":True,"plant_id":plant_id,"flowers_harvested":flower_count,"individual_scores":scores}
 
 @mcp.tool()
-@mcp.tool()
 def uproot_plant(plant_id: int) -> dict:
     """清理已死亡植株；拔除时损耗部分土壤并释放花盆供轮作。"""
     with connect() as c:
