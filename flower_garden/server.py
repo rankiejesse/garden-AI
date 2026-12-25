@@ -539,9 +539,9 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
             return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，幼苗需要{root_space:.2f}L"}
         now=now_utc().isoformat()
         cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,age_hours,
-            stage,health,water,nutrients,root_volume_l)
-            VALUES(?,?,?,?,?,'seedling',?,?,?,?)""",
-            (species_id,destination_pot_id,seedling["sown_at"],now,seedling["age_hours"],
+            seeded_at,seedling_age_hours,stage,health,water,nutrients,root_volume_l)
+            VALUES(?,?,?,?,?,?,?,'seedling',?,?,?,?)""",
+            (species_id,destination_pot_id,now,now,0.0,seedling["sown_at"],seedling["age_hours"],
              seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"]))
         plant_id=cur.lastrowid
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(plant_id,destination_pot_id))
