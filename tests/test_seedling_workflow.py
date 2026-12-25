@@ -60,11 +60,15 @@ def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, m
             """INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,soil_batch_id)
                VALUES('pot_large',15,15,100,1600,?)""", (batch,)
         ).lastrowid
+        tray_id = conn.execute(
+            "INSERT INTO seedling_trays(cell_count,substrate_l,created_at) VALUES(72,1.5,?)",
+            (now.isoformat(),)
+        ).lastrowid
         seedling_id = conn.execute(
             """INSERT INTO seedlings(tray_id,cell_index,species_id,sown_at,last_simulated_at,
                age_hours,stage,health,moisture,vigor)
-               VALUES(1,1,'marigold',?,?,?, 'ready_to_harden',92,65,80)""",
-            (now.isoformat(), now.isoformat(),
+               VALUES(?,1,'marigold',?,?,?, 'ready_to_harden',92,65,80)""",
+            (tray_id, now.isoformat(), now.isoformat(),
              24 * (SPECIES["marigold"]["germination_days"] + 12))
         ).lastrowid
 
@@ -97,7 +101,7 @@ def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, m
 def test_seedling_tray_cleaning_archives_history_and_reuses_cells(tmp_path, monkeypatch):
     _db(tmp_path, monkeypatch)
     _give("seedling_tray", 1)
-    _give("soil_seedling", 2)
+    _give("soil_seedling", 2.5)
     _give("seed_marigold", 1)
     tray = server.create_seedling_tray()["tray_id"]
     assert server.fill_seedling_tray(tray, 1.5)["ok"]
