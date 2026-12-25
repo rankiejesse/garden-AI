@@ -74,5 +74,13 @@ ITEMS.update({
     "nutrient_balanced": {"name":"均衡营养液（100ml）","kind":"nutrient","price":12,"ml":100,"unit":"瓶"},
     "nutrient_bloom": {"name":"促花营养液（100ml）","kind":"nutrient","price":15,"ml":100,"unit":"瓶"},
     "shears": {"name":"园艺剪","kind":"tool","price":30,"durability":100,"unit":"把"},
+
+    "fungicide_sulfur": {"name":"硫制剂杀菌剂","kind":"treatment","price":14,"unit":"瓶","treats":["powdery_mildew"],"effectiveness":65},
+    "fungicide_bio": {"name":"生物杀菌剂","kind":"treatment","price":18,"unit":"瓶","treats":["gray_mold"],"effectiveness":58},
+    "fungicide_copper": {"name":"广谱杀菌剂","kind":"treatment","price":16,"unit":"瓶","treats":["leaf_spot"],"effectiveness":62},
+    "biofungicide_trichoderma": {"name":"木霉菌生防制剂","kind":"treatment","price":20,"unit":"瓶","treats":["root_rot","damping_off"],"effectiveness":60},
+    "insecticidal_soap": {"name":"园艺杀虫皂","kind":"treatment","price":13,"unit":"瓶","treats":["aphids","whiteflies","thrips"],"effectiveness":62},
+    "miticide_soap": {"name":"叶螨防治剂","kind":"treatment","price":17,"unit":"瓶","treats":["spider_mites"],"effectiveness":65},
+    "sticky_traps": {"name":"黄色粘虫板（10片）","kind":"treatment","price":8,"unit":"包","treats":["fungus_gnats"],"effectiveness":38},
     "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把"},
 })
