@@ -10,7 +10,7 @@ def lifecycle_profile(species_id):
     growth = sp["growth_type"]
     if growth in ("annual",):
         return {"kind":"annual", "flowering_days":sp.get("flowering_days", 18),
-                "rebloom_interval_days":0, "dormancy_days":0, "senescence_days":35}
+                "rebloom_interval_days":0, "dormancy_days":0, "senescence_days":10}
     if growth in ("bulb_perennial","corm_perennial","tuber_perennial"):
         return {"kind":"geophyte", "flowering_days":sp.get("flowering_days", 14),
                 "rebloom_interval_days":0, "dormancy_days":sp.get("dormancy_days", 75),
