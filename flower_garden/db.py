@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS plants (
  leaf_count INTEGER NOT NULL DEFAULT 2, root_volume_l REAL NOT NULL DEFAULT 0.1,
  recovery_progress REAL NOT NULL DEFAULT 0, resilience REAL NOT NULL DEFAULT 100, leaf_damage REAL NOT NULL DEFAULT 0,
  season_state TEXT NOT NULL DEFAULT 'active', dormancy_hours REAL NOT NULL DEFAULT 0,
- winter_damage REAL NOT NULL DEFAULT 0, last_season_year INTEGER NOT NULL DEFAULT 0
+ winter_damage REAL NOT NULL DEFAULT 0, last_season_year INTEGER NOT NULL DEFAULT 0,
+ uprooted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS plant_issues (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
@@ -131,7 +132,8 @@ def init_db():
             "season_state": "TEXT NOT NULL DEFAULT 'active'",
             "dormancy_hours": "REAL NOT NULL DEFAULT 0",
             "winter_damage": "REAL NOT NULL DEFAULT 0",
-            "last_season_year": "INTEGER NOT NULL DEFAULT 0"
+            "last_season_year": "INTEGER NOT NULL DEFAULT 0",
+            "uprooted": "INTEGER NOT NULL DEFAULT 0"
         }
         for column, definition in plant_additions.items():
             if column not in plant_columns:
