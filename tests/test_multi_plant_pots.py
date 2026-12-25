@@ -57,3 +57,18 @@ def test_top_dressing_allowed_with_plants_and_soil_status_lists_each_species(tmp
     assert status["plant_count"]==1
     assert status["plants"][0]["plant_id"]==planted["plant_id"]
     assert status["soil_volume_l"]==9
+
+
+def test_uprooted_plant_no_longer_consumes_pot_space_or_blocks_soil_replacement(tmp_path, monkeypatch):
+    monkeypatch.setattr(db,"DB_PATH",tmp_path/"uprooted.sqlite3")
+    db.init_db()
+    with db.connect() as conn:
+        pot_id=_prepare_medium_pot(conn)
+        conn.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,
+            alive,stage,root_volume_l,uprooted) VALUES('daisy',?,?,?,0,'dead',3,1)""",
+            (pot_id,datetime.now(timezone.utc).isoformat(),datetime.now(timezone.utc).isoformat()))
+        used,count=server._pot_root_space(conn,pot_id)
+        assert used==0 and count==0
+    replaced=server.replace_soil(pot_id)
+    assert replaced["ok"]
+    assert replaced["ready_for_new_substrate"]
