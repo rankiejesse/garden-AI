@@ -14,6 +14,16 @@ def species(name, growth, propagation, days, tmin, tmax, water, light, nutrient,
         "optimal_temp_min":tmin, "optimal_temp_max":tmax,
         "water_need":water, "light_need":light, "nutrient_need":nutrient,
         "root_volume_l":root, "base_seed_price":seed_price, "base_flower_price":flower_price,
+        "height_growth_cm_day": (
+            0.34 if growth == "annual" else
+            0.20 if growth in ("perennial_shrub","perennial_subshrub") else
+            0.13 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0.17
+        ) * min(1.35, 0.85 + root * 0.025),
+        "canopy_growth_cm_day": (
+            0.30 if growth == "annual" else
+            0.23 if growth in ("perennial_shrub","perennial_subshrub") else
+            0.12 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0.18
+        ) * min(1.35, 0.85 + root * 0.025),
         "flowering_days": 7 if growth == "annual" else (5 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 6),
         "rebloom_interval_days": 14 if growth in ("perennial","perennial_subshrub","perennial_shrub") else 0,
         "dormancy_days": 25 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0,
