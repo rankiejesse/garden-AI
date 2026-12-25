@@ -4,14 +4,19 @@ def weights(form=.20, color=.15, size=.10, openness=.20, health=.20, damage_free
     return {"form":form,"color":color,"size":size,"openness":openness,"health":health,"damage_free":damage_free}
 
 def species(name, growth, propagation, days, tmin, tmax, water, light, nutrient, root, seed_price, flower_price, score=None):
+    # V1 game pacing: compress real-world maturity while preserving species differences.
+    # Annuals ~28%, perennials/shrubs ~32%, geophytes ~32% of reference duration.
+    scale = 0.28 if growth == "annual" else 0.32
+    game_days = max(7, int(round(days * scale)))
     return {
         "name":name, "growth_type":growth, "propagation":propagation,
-        "days_to_maturity":days, "optimal_temp_min":tmin, "optimal_temp_max":tmax,
+        "reference_days_to_maturity":days, "days_to_maturity":game_days,
+        "optimal_temp_min":tmin, "optimal_temp_max":tmax,
         "water_need":water, "light_need":light, "nutrient_need":nutrient,
         "root_volume_l":root, "base_seed_price":seed_price, "base_flower_price":flower_price,
-        "flowering_days": 16 if growth == "annual" else (14 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 24),
-        "rebloom_interval_days": 45 if growth in ("perennial","perennial_subshrub","perennial_shrub") else 0,
-        "dormancy_days": 75 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0,
+        "flowering_days": 7 if growth == "annual" else (5 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 6),
+        "rebloom_interval_days": 14 if growth in ("perennial","perennial_subshrub","perennial_shrub") else 0,
+        "dormancy_days": 25 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0,
         "score_weights":score or weights()
     }
 
