@@ -1,5 +1,6 @@
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
+import sqlite3
 from .facilities import FLOWERHOUSE_TIERS
 from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
@@ -379,7 +380,7 @@ def preserve_flower(flower_id: int, dedication: str, image_url: str = None) -> d
         try:
             cur=c.execute("""INSERT INTO dried_flowers(flower_id,preserved_at,dedication,image_url)
                 VALUES(?,?,?,?)""",(flower_id,now,dedication,image_url))
-        except Exception:
+        except sqlite3.IntegrityError:
             return {"ok":False,"error":"这朵花已经被保存，不能重复制作"}
         c.execute("UPDATE flowers SET status='dried' WHERE id=?",(flower_id,))
         return {"ok":True,"dried_flower_id":cur.lastrowid,"flower_id":flower_id,
