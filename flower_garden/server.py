@@ -236,9 +236,9 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
             c.execute("INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,?)",
                       (plant_id,p["species_id"],now_utc().isoformat(),score))
         c.execute("UPDATE plants SET flower_count=flower_count-? WHERE id=?",(flower_count,plant_id))
-        c.execute("UPDATE pots SET soil_l=MAX(0,soil_l-?) WHERE id=?",(min(.15,flower_count*.025),p["pot_id"]))
         return {"ok":True,"plant_id":plant_id,"flowers_harvested":flower_count,"individual_scores":scores}
 
+@mcp.tool()
 @mcp.tool()
 def get_bouquet_catalog() -> list[dict]:
     """查看可制作的花束款式、花材要求和描述。"""
