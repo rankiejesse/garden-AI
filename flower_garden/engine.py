@@ -2,7 +2,8 @@ from datetime import datetime, timezone, timedelta
 import sqlite3
 from .catalog import SPECIES
 from .lifecycle import phase_for_age
-from .environment import environment_at, suitability_factors
+from .environment import environment_at, suitability_factors, balcony_settings
+from .plant_health import advance_plant_health
 from .soil import soil_condition, soil_suitability
 
 def now_utc():
@@ -94,6 +95,10 @@ def simulate_plant(conn, plant, now=None, weather=None):
             if int(age) % 72 == 0 and growth > .35:
                 branches += 1
                 leaves += max(1, int(round(2*growth)))
+        if age % 24 == 0:
+            settings = balcony_settings(conn)
+            health = advance_plant_health(conn, plant["id"], age, current_weather, water,
+                                          soil_state, settings.get("ventilation", .7), health)
         health, roots = clamp(health), clamp(roots)
         phase = phase_for_age(plant["species_id"], age_days)
         if phase == "flowering" and previous_phase != "flowering":
