@@ -7,7 +7,7 @@ from .bouquet_catalog import BOUQUETS
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
-from .soil import soil_condition, rotation_advice, record_soil_event
+from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
 
 mcp = FastMCP("Flower Garden")
 
@@ -126,26 +126,27 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
         return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"]}
 
 @mcp.tool()
-def fill_pot(pot_id: int, soil_l: float) -> dict:
-    """向花盆装土，按升扣库存。"""
+@mcp.tool()
+def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict:
+    """向空花盆装入指定基质；支持通用营养土、酸性基质和高排水颗粒基质。"""
     if soil_l<=0: return {"ok":False,"error":"土壤量必须大于零"}
+    if soil_item_id not in SOIL_PROFILES: return {"ok":False,"error":"未知基质类型"}
     with connect() as c:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
-        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_basic'").fetchone()
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(soil_item_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
-        if pot["soil_l"]>0: return {"ok":False,"error":"该花盆已有土壤批次；请先清理或换盆，避免混合批次数据丢失"}
-        if soil_l>pot["capacity_l"]: return {"ok":False,"error":"超过花盆容量"}
-        if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"土壤库存不足"}
-        c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='soil_basic'",(soil_l,))
-        batch=c.execute("""INSERT INTO soil_batches(name,volume_l,ph,organic_matter,drainage,aeration,
-            nitrogen,phosphorus,potassium,salinity,disease_load,created_at)
-            VALUES('通用营养土',?,6.5,35,65,65,65,55,60,5,0,?)""",
-            (soil_l,now_utc().isoformat()))
-        c.execute("UPDATE pots SET soil_l=soil_l+?,soil_batch_id=? WHERE id=?",(soil_l,batch.lastrowid,pot_id))
+        if pot["occupied_by"] is not None: return {"ok":False,"error":"花盆已有植物，请勿直接更换根区土壤"}
+        if soil_l>pot["capacity_l"]-pot["soil_l"]+1e-9: return {"ok":False,"error":"超过花盆剩余容量"}
+        if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"该类基质库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(soil_l,soil_item_id))
+        batch_id=blend_soil_batch(c,pot,soil_item_id,soil_l)
+        total=pot["soil_l"]+soil_l
+        c.execute("UPDATE pots SET soil_l=?,soil_batch_id=? WHERE id=?",(total,batch_id,pot_id))
         c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,event_type,volume_l,detail,created_at)
-            VALUES(?,?,'soil_added',?,'添加通用营养土',?)""",
-            (pot_id,batch.lastrowid,soil_l,now_utc().isoformat()))
-        return {"ok":True,"pot_id":pot_id,"soil_l":soil_l,"soil_batch_id":batch.lastrowid}
+            VALUES(?,?,'soil_added',?,?,?)""",
+            (pot_id,batch_id,soil_l,f"添加{SOIL_PROFILES[soil_item_id]['name']}",now_utc().isoformat()))
+        return {"ok":True,"pot_id":pot_id,"soil_l":total,"added_l":soil_l,
+                "soil_type":SOIL_PROFILES[soil_item_id]["name"],"soil_batch_id":batch_id}
 
 @mcp.tool()
 def plant_seed(species_id: str, pot_id: int) -> dict:
@@ -243,23 +244,79 @@ def water_plant(plant_id: int, amount_ml: float) -> dict:
         return {"ok":True,"plant_id":plant_id,"water":round(value,2)}
 
 @mcp.tool()
-def apply_nutrient(plant_id: int, amount_ml: float) -> dict:
-    """使用营养液；按毫升扣减库存。"""
+@mcp.tool()
+def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutrient_balanced") -> dict:
+    """施用均衡肥或促花肥；同时影响植株营养、土壤NPK与盐分。"""
     if amount_ml<=0: return {"ok":False,"error":"用量必须大于零"}
+    if nutrient_item_id not in ("nutrient_balanced","nutrient_bloom"): return {"ok":False,"error":"不支持的肥料类型"}
     with connect() as c:
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p or not p["alive"]: return {"ok":False,"error":"植物不存在或已死亡"}
         simulate_plant(c,p)
-        p=c.execute("SELECT alive FROM plants WHERE id=?",(plant_id,)).fetchone()
-        if not p or not p["alive"]:
-            return {"ok":False,"error":"植物在离线模拟期间已死亡，不能施肥"}
-        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='nutrient_balanced'").fetchone()
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p or not p["alive"]: return {"ok":False,"error":"植物在离线模拟期间已死亡，不能施肥"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(nutrient_item_id,)).fetchone()
         available=(inv["quantity"] if inv else 0)*100
-        if available<amount_ml: return {"ok":False,"error":"营养液库存不足"}
-        c.execute("UPDATE inventory SET quantity=? WHERE item_id='nutrient_balanced'",((available-amount_ml)/100,))
-        p=c.execute("SELECT nutrients FROM plants WHERE id=?",(plant_id,)).fetchone()
-        c.execute("UPDATE plants SET nutrients=? WHERE id=?",(min(100,p["nutrients"]+amount_ml*.12),plant_id))
-        return {"ok":True,"plant_id":plant_id,"used_ml":amount_ml}
+        if available<amount_ml: return {"ok":False,"error":"对应营养液库存不足"}
+        pot=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
+        batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot and pot["soil_batch_id"] else None
+        dose=amount_ml/100.0
+        n,pv,k,plant_gain=(2.8,1.8,2.6,.12) if nutrient_item_id=="nutrient_balanced" else (1.2,3.2,3.8,.10)
+        if batch:
+            c.execute("""UPDATE soil_batches SET nitrogen=MIN(100,nitrogen+?),
+                phosphorus=MIN(100,phosphorus+?),potassium=MIN(100,potassium+?),
+                salinity=MIN(100,salinity+?) WHERE id=?""",
+                (n*dose,pv*dose,k*dose,.9*dose,batch["id"]))
+            c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,plant_id,crop_family,event_type,
+                volume_l,detail,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+                (p["pot_id"],batch["id"],plant_id,None,"fertilized",0,
+                 f"{nutrient_item_id} {amount_ml:g}ml；补充NPK并增加盐分",now_utc().isoformat()))
+        c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(amount_ml/100,nutrient_item_id))
+        new_nutrients=min(100,float(p["nutrients"])+amount_ml*plant_gain)
+        c.execute("UPDATE plants SET nutrients=? WHERE id=?",(new_nutrients,plant_id))
+        return {"ok":True,"plant_id":plant_id,"used_ml":amount_ml,"fertilizer":nutrient_item_id,
+                "plant_nutrients":round(new_nutrients,2),"soil_npk_updated":bool(batch),
+                "soil_salinity_increase":round(.9*dose,2) if batch else 0}
+
+@mcp.tool()
+def flush_soil(pot_id: int, water_l: float) -> dict:
+    """用清水淋洗花盆降低盐分，同时少量淋失氮钾；排水差时效果较弱。"""
+    if water_l<=0: return {"ok":False,"error":"淋洗水量必须大于零"}
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆没有土壤批次"}
+        batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
+        efficacy=max(.05,min(.65,float(batch["drainage"])/100*water_l/max(1,float(pot["soil_l"])*2)))
+        salt_drop=float(batch["salinity"])*efficacy
+        n_loss=float(batch["nitrogen"])*efficacy*.08
+        k_loss=float(batch["potassium"])*efficacy*.06
+        c.execute("""UPDATE soil_batches SET salinity=MAX(0,salinity-?),
+            nitrogen=MAX(0,nitrogen-?),potassium=MAX(0,potassium-?) WHERE id=?""",
+            (salt_drop,n_loss,k_loss,batch["id"]))
+        c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,event_type,volume_l,detail,created_at)
+            VALUES(?,?,'soil_flushed',?,?,?)""",
+            (pot_id,batch["id"],water_l,f"清水淋洗：盐分-{salt_drop:.2f}，氮-{n_loss:.2f}，钾-{k_loss:.2f}",now_utc().isoformat()))
+        fresh=c.execute("SELECT * FROM soil_batches WHERE id=?",(batch["id"],)).fetchone()
+        return {"ok":True,"pot_id":pot_id,"water_l":water_l,"salinity_reduced":round(salt_drop,2),
+                "nitrogen_lost":round(n_loss,2),"potassium_lost":round(k_loss,2),
+                "soil_condition":soil_condition(fresh)}
+
+@mcp.tool()
+def replace_soil(pot_id: int) -> dict:
+    """清理空花盆中的旧土壤批次；有植物时必须先拔除，旧土不返还库存。"""
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        if pot["occupied_by"] is not None: return {"ok":False,"error":"花盆仍有植物；请先拔除死亡植株"}
+        if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆没有可更换的土壤"}
+        old_batch=pot["soil_batch_id"]; old_volume=float(pot["soil_l"])
+        c.execute("UPDATE soil_batches SET volume_l=0 WHERE id=?",(old_batch,))
+        c.execute("UPDATE pots SET soil_l=0,soil_batch_id=NULL WHERE id=?",(pot_id,))
+        c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,event_type,volume_l,detail,created_at)
+            VALUES(?,?,'soil_replaced',?,'清理旧土壤；旧土不返还库存',?)""",
+            (pot_id,old_batch,old_volume,now_utc().isoformat()))
+        return {"ok":True,"pot_id":pot_id,"discarded_soil_l":old_volume,"ready_for_new_substrate":True}
 
 @mcp.tool()
 def inspect_plant(plant_id: int) -> dict:
@@ -455,20 +512,20 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
         return {"ok":True,"settings":balcony_settings(c)}
 
 @mcp.tool()
+@mcp.tool()
 def get_soil_status(pot_id: int) -> dict:
-    """查看花盆土壤体积、轮作历史和土壤质量记录。"""
+    """查看土壤体积、NPK、pH、盐分、轮作历史及当前植物适配度。"""
     with connect() as c:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
-        if not pot:
-            return {"ok":False,"error":"花盆不存在"}
-        history=[dict(x) for x in c.execute(
-            "SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        history=[dict(x) for x in c.execute("SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
-        batch_data=dict(batch) if batch else None
-        score=soil_condition(batch) if batch else None
-        return {"ok":True,"pot_id":pot_id,"soil_volume_l":pot["soil_l"],
-                "capacity_l":pot["capacity_l"],"soil_batch":batch_data,
-                "condition_score":score,"history":history}
+        data=dict(batch) if batch else None
+        plant=c.execute("SELECT species_id FROM plants WHERE id=?",(pot["occupied_by"],)).fetchone() if pot["occupied_by"] else None
+        suitability=soil_suitability(batch,plant["species_id"]) if batch and plant else None
+        return {"ok":True,"pot_id":pot_id,"soil_volume_l":pot["soil_l"],"capacity_l":pot["capacity_l"],
+                "soil_batch":data,"condition_score":soil_condition(batch) if batch else None,
+                "plant_soil_suitability":suitability,"history":history}
 
 @mcp.tool()
 def check_crop_rotation(pot_id: int, species_id: str) -> dict:
