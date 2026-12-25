@@ -271,6 +271,9 @@ def simulate_all():
     with connect() as conn:
         for plant in conn.execute("SELECT * FROM plants WHERE alive=1").fetchall():
             simulate_plant(conn, plant, now)
+        from .seedlings import advance_seedling
+        for seedling in conn.execute("SELECT * FROM seedlings WHERE status='active'").fetchall():
+            advance_seedling(conn, seedling, now)
 
 def harvest_score(species_id, health, damage=0.0, openness=85.0, form=85.0, color=85.0, size=80.0):
     weights = SPECIES[species_id]["score_weights"]
