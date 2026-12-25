@@ -85,3 +85,20 @@ def test_legacy_garden_rows_survive_additive_migrations(tmp_path, monkeypatch):
         assert plant["branch_count"] == 1
         bouquet_columns={row["name"] for row in conn.execute("PRAGMA table_info(bouquets)")}
         assert {"recipe_id","recipe_name"} <= bouquet_columns
+
+
+def test_frequent_status_polling_does_not_lose_subcent_rent():
+    conn=sqlite3.connect(":memory:")
+    conn.row_factory=sqlite3.Row
+    conn.execute("""CREATE TABLE facility_lease(
+        id INTEGER PRIMARY KEY, tier TEXT, active INTEGER, started_at TEXT,
+        last_accrued_at TEXT, rent_due REAL)""")
+    start=datetime(2026,1,1,tzinfo=timezone.utc)
+    conn.execute("INSERT INTO facility_lease VALUES(1,'small',1,?,?,0)",
+                 (start.isoformat(),start.isoformat()))
+    total=0.0
+    for minute in range(1,11):
+        total += accrue_facility_rent(conn,start+timedelta(minutes=minute))
+    status=facility_status(conn)
+    assert total == 0.03
+    assert status["rent_due"] == 0.03
