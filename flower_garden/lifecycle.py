@@ -23,11 +23,11 @@ def phase_for_age(species_id, age_days):
     sp = SPECIES[species_id]
     profile = lifecycle_profile(species_id)
     maturity = float(sp["days_to_maturity"])
-    if age_days < 2:
+    if age_days < min(2.0, maturity * .10):
         return "germination"
-    if age_days < 10:
+    if age_days < maturity * .25:
         return "seedling"
-    if age_days < maturity * .55:
+    if age_days < maturity * .75:
         return "vegetative"
     if age_days < maturity:
         return "bud"
