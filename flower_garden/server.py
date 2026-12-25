@@ -86,8 +86,15 @@ def fill_pot(pot_id: int, soil_l: float) -> dict:
         if pot["soil_l"]+soil_l>pot["capacity_l"]: return {"ok":False,"error":"超过花盆容量"}
         if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"土壤库存不足"}
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='soil_basic'",(soil_l,))
-        c.execute("UPDATE pots SET soil_l=soil_l+? WHERE id=?",(soil_l,pot_id))
-        return {"ok":True,"pot_id":pot_id,"soil_l":soil_l}
+        batch=c.execute("""INSERT INTO soil_batches(name,volume_l,ph,organic_matter,drainage,aeration,
+            nitrogen,phosphorus,potassium,salinity,disease_load,created_at)
+            VALUES('通用营养土',?,6.5,35,65,65,65,55,60,5,0,?)""",
+            (soil_l,now_utc().isoformat()))
+        c.execute("UPDATE pots SET soil_l=soil_l+?,soil_batch_id=? WHERE id=?",(soil_l,batch.lastrowid,pot_id))
+        c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,event_type,volume_l,detail,created_at)
+            VALUES(?,?,'soil_added',?,'添加通用营养土',?)""",
+            (pot_id,batch.lastrowid,soil_l,now_utc().isoformat()))
+        return {"ok":True,"pot_id":pot_id,"soil_l":soil_l,"soil_batch_id":batch.lastrowid}
 
 @mcp.tool()
 def plant_seed(species_id: str, pot_id: int) -> dict:
@@ -324,9 +331,12 @@ def get_soil_status(pot_id: int) -> dict:
             return {"ok":False,"error":"花盆不存在"}
         history=[dict(x) for x in c.execute(
             "SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
+        batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
+        batch_data=dict(batch) if batch else None
+        score=soil_condition(batch) if batch else None
         return {"ok":True,"pot_id":pot_id,"soil_volume_l":pot["soil_l"],
-                "capacity_l":pot["capacity_l"],"condition_score":None,
-                "history":history,"note":"当前土壤批次化学指标尚未与旧花盆库存完全绑定。"}
+                "capacity_l":pot["capacity_l"],"soil_batch":batch_data,
+                "condition_score":score,"history":history}
 
 @mcp.tool()
 def check_crop_rotation(pot_id: int, species_id: str) -> dict:
