@@ -160,7 +160,6 @@ def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict
         return {"ok":True,"pot_id":pot_id,"soil_l":total,"added_l":soil_l,
                 "soil_type":SOIL_PROFILES[soil_item_id]["name"],"soil_batch_id":batch_id}
 
-@mcp.tool()
 def _pot_root_space(c, pot_id: int) -> tuple[float, int]:
     """Return occupied mature-root allowance (70% of species root volume) and plant count."""
     rows=c.execute("SELECT species_id,root_volume_l FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchall()
