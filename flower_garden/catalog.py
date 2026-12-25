@@ -9,6 +9,9 @@ def species(name, growth, propagation, days, tmin, tmax, water, light, nutrient,
         "days_to_maturity":days, "optimal_temp_min":tmin, "optimal_temp_max":tmax,
         "water_need":water, "light_need":light, "nutrient_need":nutrient,
         "root_volume_l":root, "base_seed_price":seed_price, "base_flower_price":flower_price,
+        "flowering_days": 16 if growth == "annual" else (14 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 24),
+        "rebloom_interval_days": 45 if growth in ("perennial","perennial_subshrub","perennial_shrub") else 0,
+        "dormancy_days": 75 if growth in ("bulb_perennial","corm_perennial","tuber_perennial") else 0,
         "score_weights":score or weights()
     }
 
