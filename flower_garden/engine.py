@@ -95,6 +95,13 @@ def simulate_plant(conn, plant, now=None, weather=None):
     except (sqlite3.OperationalError, KeyError, TypeError, AttributeError):
         pass
     alive, reason = 1, None
+    support_item = None
+    try:
+        support_row=conn.execute("SELECT item_id FROM plant_equipment WHERE plant_id=? AND durability>0 LIMIT 1",
+                                 (plant["id"],)).fetchone()
+        support_item=support_row["item_id"] if support_row else None
+    except (sqlite3.OperationalError,KeyError,TypeError):
+        pass
     # Hourly deterministic environment means the same start/end state is reproducible.
     for hour_index in range(elapsed_hours):
         instant = last + timedelta(hours=hour_index + 1)
@@ -190,8 +197,10 @@ def simulate_plant(conn, plant, now=None, weather=None):
         growth = 0.0 if dormant else max(0.0, (suitability-.18) / .82)
         age_days = age / 24
         if age_days > 10 and not dormant:
-            height += sp.get("height_growth_cm_day", 0.18) * growth / 24
-            canopy += sp.get("canopy_growth_cm_day", 0.12) * growth / 24
+            vertical_factor=1.18 if support_item in ("trellis_small","trellis_large") else 1.0
+            horizontal_factor=.88 if support_item in ("trellis_small","trellis_large") else 1.0
+            height += sp.get("height_growth_cm_day", 0.18) * growth * vertical_factor / 24
+            canopy += sp.get("canopy_growth_cm_day", 0.12) * growth * horizontal_factor / 24
             if int(age) % 72 == 0 and growth > .35:
                 branches += 1
                 leaves += max(1, int(round(2*growth)))
