@@ -90,6 +90,120 @@ def get_pot_canopy_status(pot_id: int) -> dict:
 
 
 @mcp.tool()
+def install_pot_cover(pot_id: int, item_id: str) -> dict:
+    """为花盆安装遮阳网、防寒罩或防虫网，并影响盆内所有植株。"""
+    item=ITEMS.get(item_id)
+    if not item or item.get("kind")!="pot_cover":
+        return {"ok":False,"error":"该商品不是花盆防护罩"}
+    with connect() as c:
+        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+            return {"ok":False,"error":"花盆不存在"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        if not inv or float(inv["quantity"])<1:
+            return {"ok":False,"error":"防护用品库存不足"}
+        if c.execute("SELECT id FROM pot_equipment WHERE pot_id=? AND item_id=?",(pot_id,item_id)).fetchone():
+            return {"ok":False,"error":"该防护用品已经安装"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        c.execute("INSERT INTO pot_equipment(pot_id,item_id,durability,installed_at) VALUES(?,?,100,?)",
+                  (pot_id,item_id,now_utc().isoformat()))
+        return {"ok":True,"pot_id":pot_id,"item_id":item_id,"item":item["name"]}
+
+
+@mcp.tool()
+def install_plant_support(plant_id: int, item_id: str) -> dict:
+    """给指定植株安装攀爬架或支撑杆，引导株型并提供直立支撑。"""
+    item=ITEMS.get(item_id)
+    if not item or item.get("kind")!="plant_support":
+        return {"ok":False,"error":"该商品不是植株支架"}
+    with connect() as c:
+        plant=c.execute("SELECT id,alive FROM plants WHERE id=? AND uprooted=0",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"找不到存活的在盆植株"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        if not inv or float(inv["quantity"])<1:
+            return {"ok":False,"error":"支架库存不足"}
+        if c.execute("SELECT id FROM plant_equipment WHERE plant_id=?",(plant_id,)).fetchone():
+            return {"ok":False,"error":"该植株已经安装支架"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        c.execute("INSERT INTO plant_equipment(plant_id,item_id,durability,installed_at) VALUES(?,?,100,?)",
+                  (plant_id,item_id,now_utc().isoformat()))
+        return {"ok":True,"plant_id":plant_id,"item_id":item_id,"item":item["name"],
+                "supported_height_cm":item["height_cm"]}
+
+
+@mcp.tool()
+def apply_solid_fertilizer(pot_id: int, item_id: str, amount_g: float) -> dict:
+    """向整盆土壤施用颗粒肥；按克扣库存，补充NPK/微量元素并给盆内植株少量营养。"""
+    item=ITEMS.get(item_id)
+    if not item or item.get("kind")!="solid_fertilizer":
+        return {"ok":False,"error":"该商品不是颗粒肥"}
+    if amount_g<=0 or amount_g>float(item["grams"]):
+        return {"ok":False,"error":f"单次用量必须在0至{item['grams']}g之间"}
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆尚未装入土壤"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        available=(float(inv["quantity"] or 0)*float(item["grams"])) if inv else 0
+        if available+1e-9<amount_g: return {"ok":False,"error":"颗粒肥库存不足"}
+        batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
+        dose=amount_g/100.0
+        n,pv,k=item["npk"]
+        iron=float(item.get("iron",0))*dose
+        columns={row["name"] for row in c.execute("PRAGMA table_info(soil_batches)")}
+        if "iron" in columns:
+            c.execute("""UPDATE soil_batches SET nitrogen=MIN(100,nitrogen+?),
+                phosphorus=MIN(100,phosphorus+?),potassium=MIN(100,potassium+?),
+                iron=MIN(100,iron+?),salinity=MIN(100,salinity+?) WHERE id=?""",
+                (n*dose,pv*dose,k*dose,iron,float(item["salinity"])*dose,batch["id"]))
+        else:
+            c.execute("""UPDATE soil_batches SET nitrogen=MIN(100,nitrogen+?),
+                phosphorus=MIN(100,phosphorus+?),potassium=MIN(100,potassium+?),
+                salinity=MIN(100,salinity+?) WHERE id=?""",
+                (n*dose,pv*dose,k*dose,float(item["salinity"])*dose,batch["id"]))
+        c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(amount_g/float(item["grams"]),item_id))
+        plants=c.execute("SELECT id FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall()
+        gain=min(8.0,amount_g*.015)
+        for plant in plants:
+            c.execute("UPDATE plants SET nutrients=MIN(100,nutrients+?) WHERE id=?",(gain,plant["id"]))
+        c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,event_type,volume_l,detail,created_at)
+            VALUES(?,?,'solid_fertilized',0,?,?)""",
+            (pot_id,batch["id"],f"{item['name']} {amount_g:g}g；补充NPK/微量元素并增加盐分",now_utc().isoformat()))
+        fresh=c.execute("SELECT nitrogen,phosphorus,potassium,salinity FROM soil_batches WHERE id=?",(batch["id"],)).fetchone()
+        return {"ok":True,"pot_id":pot_id,"item":item["name"],"used_g":amount_g,
+                "plants_fed":len(plants),"per_plant_nutrient_gain":round(gain,2),"soil":dict(fresh)}
+
+
+@mcp.tool()
+def inspect_soil_with_meter(pot_id: int) -> dict:
+    """使用土壤检测仪读取盆土pH、NPK、盐分、有机质和排水状态。"""
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        meter=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_meter'").fetchone()
+        if not meter or float(meter["quantity"])<1:
+            return {"ok":False,"error":"需要先购买土壤检测仪"}
+        batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
+        if not batch: return {"ok":False,"error":"花盆没有土壤批次"}
+        plants=c.execute("SELECT id,water,nutrients FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall()
+        return {"ok":True,"pot_id":pot_id,"soil":{k:batch[k] for k in
+            ("ph","nitrogen","phosphorus","potassium","salinity","organic_matter","drainage","aeration","disease_load")},
+            "plants":[{"plant_id":p["id"],"water":p["water"],"nutrients":p["nutrients"]} for p in plants]}
+
+
+@mcp.tool()
+def get_pot_equipment(pot_id: int) -> dict:
+    """查看花盆已安装的防护用品。"""
+    with connect() as c:
+        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+            return {"ok":False,"error":"花盆不存在"}
+        rows=c.execute("SELECT item_id,durability,installed_at FROM pot_equipment WHERE pot_id=? ORDER BY id",(pot_id,)).fetchall()
+        return {"ok":True,"pot_id":pot_id,"equipment":[{"item_id":r["item_id"],
+            "name":ITEMS.get(r["item_id"],{}).get("name",r["item_id"]),
+            "durability":r["durability"],"installed_at":r["installed_at"]} for r in rows]}
+
+
+@mcp.tool()
 def get_species_catalog() -> list[dict]:
     """查看可种植品种及偏好参数。"""
     return [{"species_id":k,**v} for k,v in SPECIES.items()]
