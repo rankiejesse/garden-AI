@@ -99,3 +99,5 @@ def test_annual_plant_does_not_survive_past_its_lifecycle(tmp_path, monkeypatch)
         final = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
         assert final["alive"] == 0
         assert final["stage"] == "dead"
+
+# CI regression coverage for multi-year plant lifecycle stability.
