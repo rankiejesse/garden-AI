@@ -70,7 +70,7 @@ def get_garden_status() -> dict:
             item["root_space_used_l"]=round(used,2)
             item["root_space_remaining_l"]=round(max(0,float(item["soil_l"])-used),2)
             item["plants"]=[{"id":p["id"],"species_id":p["species_id"],"alive":bool(p["alive"])}
-                            for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? ORDER BY id",(item["id"],))]
+                            for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(item["id"],))]
             pots.append(item)
         return {"coins":balance(c),"facility":current_facility,
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
