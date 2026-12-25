@@ -56,7 +56,7 @@ def test_nutrient_is_not_spent_if_offline_simulation_kills_plant(tmp_path, monke
             height_cm,canopy_cm,branch_count,leaf_count,root_volume_l)
             VALUES(1,'marigold',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             ((now-timedelta(days=20)).isoformat(),(now-timedelta(days=4)).isoformat(),
-             24*20,'vegetative',1,0,10,95,1,0,50,5,3,1,2,1.5))
+             24*20,'vegetative',1,0,10,95,95,1,0,50,5,3,1,2,1.5))
         before=conn.execute("SELECT quantity FROM inventory WHERE item_id='nutrient_balanced'").fetchone()["quantity"]
     result=server.apply_nutrient(1,10)
     assert result["ok"] is False
