@@ -31,6 +31,8 @@ def test_seedling_tray_setup_sowing_and_reusable_dome(tmp_path, monkeypatch):
     assert server.fill_seedling_tray(tray_id, 1.5)["ok"]
     assert server.install_seedling_dome(tray_id)["ok"]
     assert server.remove_seedling_dome(tray_id)["ok"]
+    with db.connect() as conn:
+        assert conn.execute("SELECT quantity FROM inventory WHERE item_id='seedling_dome'").fetchone()[0] == 1
 
     seedling = server.sow_seedling(tray_id, "marigold", 1)
     assert seedling["ok"] and seedling["stage"] == "germinating"
