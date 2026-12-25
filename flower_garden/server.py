@@ -85,6 +85,38 @@ def get_garden_status() -> dict:
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
 
 @mcp.tool()
+def purchase_soil_analysis(pot_id: int) -> dict:
+    """支付15花币获得专业盆土检测报告，无需自备检测仪。"""
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot or not pot["soil_batch_id"]:
+            return {"ok":False,"error":"花盆不存在或尚未装土"}
+        batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
+        if not batch:
+            return {"ok":False,"error":"土壤记录不存在"}
+        if balance(c)<15:
+            return {"ok":False,"error":"花币不足","required":15}
+        ledger(c,"service","专业盆土检测", -15)
+        return {"ok":True,"cost":15,"balance":balance(c),"pot_id":pot_id,
+                "soil":dict(batch)}
+
+@mcp.tool()
+def purchase_soil_sanitation(pot_id: int) -> dict:
+    """支付花币处理空盆旧土，降低病原负荷；不能用于有活株的花盆。"""
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot or not pot["soil_batch_id"]:
+            return {"ok":False,"error":"花盆不存在或尚未装土"}
+        if c.execute("SELECT 1 FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchone():
+            return {"ok":False,"error":"请先清除盆内植株及残根"}
+        cost=round(10+2*float(pot["soil_l"]),2)
+        if balance(c)<cost:
+            return {"ok":False,"error":"花币不足","required":cost}
+        ledger(c,"service","空盆土壤消毒",-cost)
+        c.execute("UPDATE soil_batches SET disease_load=disease_load*0.2 WHERE id=?",(pot["soil_batch_id"],))
+        return {"ok":True,"cost":cost,"balance":balance(c),"pot_id":pot_id,"disease_reduction":0.8}
+
+@mcp.tool()
 def get_pot_canopy_status(pot_id: int) -> dict:
     """查看同盆植株的冠幅占地、拥挤程度和逐株遮阴影响。"""
     with connect() as c:
