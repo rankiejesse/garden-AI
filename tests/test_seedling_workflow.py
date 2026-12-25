@@ -116,3 +116,27 @@ def test_seedling_tray_cleaning_archives_history_and_reuses_cells(tmp_path, monk
                             (tray,)).fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM seedlings WHERE tray_id=?",
                             (tray,)).fetchone()[0] == 0
+
+
+
+def test_active_seedlings_advance_during_garden_offline_simulation(tmp_path, monkeypatch):
+    _db(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc)
+    with db.connect() as conn:
+        tray = conn.execute(
+            "INSERT INTO seedling_trays(cell_count,substrate_l,created_at) VALUES(72,1.5,?)",
+            (now.isoformat(),)
+        ).lastrowid
+        seedling = conn.execute(
+            """INSERT INTO seedlings(tray_id,cell_index,species_id,sown_at,last_simulated_at,
+               age_hours,stage,health,moisture,vigor)
+               VALUES(?,1,'marigold',?,?,48,'germinating',100,65,60)""",
+            (tray,(now-timedelta(days=1)).isoformat(),(now-timedelta(days=1)).isoformat())
+        ).lastrowid
+    from flower_garden.engine import simulate_all
+    simulate_all()
+    with db.connect() as conn:
+        row = conn.execute("SELECT age_hours,last_simulated_at FROM seedlings WHERE id=?",
+                           (seedling,)).fetchone()
+    assert row["age_hours"] > 48
+    assert datetime.fromisoformat(row["last_simulated_at"]) >= now
