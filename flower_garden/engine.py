@@ -98,7 +98,18 @@ def simulate_plant(conn, plant, now=None, weather=None):
     # Hourly deterministic environment means the same start/end state is reproducible.
     for hour_index in range(elapsed_hours):
         instant = last + timedelta(hours=hour_index + 1)
-        current_weather = weather or environment_at(instant, conn=conn)
+        current_weather = dict(weather or environment_at(instant, conn=conn))
+        # Pot-level covers alter the microclimate for every plant sharing that pot.
+        try:
+            covers=conn.execute("SELECT item_id FROM pot_equipment WHERE pot_id=? AND durability>0",
+                                (plant["pot_id"],)).fetchall() if "pot_id" in plant.keys() else []
+        except (sqlite3.OperationalError, KeyError, TypeError):
+            covers=[]
+        cover_ids={row["item_id"] for row in covers}
+        if "shade_cloth" in cover_ids and float(current_weather.get("light",0))>0.25:
+            current_weather["light"]*=0.78
+        if "frost_cover" in cover_ids and float(current_weather.get("temperature",22))<12:
+            current_weather["temperature"]+=3.0
         age += 1
         local_instant = instant + timedelta(hours=8)
         season = garden_season(local_instant, hemisphere)
