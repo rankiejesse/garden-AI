@@ -55,7 +55,7 @@ def soil_condition(soil):
     organic=float(soil["organic_matter"])
     salinity=float(soil["salinity"])
     disease=float(soil["disease_load"])
-    n_avg=(float(soil["nitrogen"])+float(soil["phosphorus"])+float(soil["potassium"]))/3
+    n_avg=(float(soil.get("nitrogen",50))+float(soil.get("phosphorus",50))+float(soil.get("potassium",50)))/3
     score=ph_score*.16+drainage*.14+aeration*.14+organic*.10
     score+=(100-salinity)*.14+(100-disease)*.14+n_avg*.18
     return round(max(0,min(100,score)),2)
