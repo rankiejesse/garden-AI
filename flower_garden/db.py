@@ -51,6 +51,19 @@ CREATE TABLE IF NOT EXISTS seedlings (
  UNIQUE(tray_id,cell_index)
 );
 CREATE INDEX IF NOT EXISTS idx_seedlings_tray_status ON seedlings(tray_id,status);
+CREATE TABLE IF NOT EXISTS seedling_history (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ tray_id INTEGER NOT NULL,
+ cell_index INTEGER NOT NULL,
+ species_id TEXT NOT NULL,
+ sown_at TEXT NOT NULL,
+ completed_at TEXT NOT NULL,
+ final_stage TEXT NOT NULL,
+ final_health REAL NOT NULL,
+ final_vigor REAL NOT NULL,
+ outcome TEXT NOT NULL,
+ label TEXT
+);
 CREATE TABLE IF NOT EXISTS pots (
  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, capacity_l REAL NOT NULL,
  soil_l REAL NOT NULL DEFAULT 0, durability REAL NOT NULL, footprint_cm2 REAL NOT NULL,
