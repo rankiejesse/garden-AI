@@ -187,7 +187,7 @@ def inspect_soil_with_meter(pot_id: int) -> dict:
         if not batch: return {"ok":False,"error":"花盆没有土壤批次"}
         plants=c.execute("SELECT id,water,nutrients FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall()
         return {"ok":True,"pot_id":pot_id,"soil":{k:batch[k] for k in
-            ("ph","nitrogen","phosphorus","potassium","salinity","organic_matter","drainage","aeration","disease_load")},
+            ("ph","nitrogen","phosphorus","potassium","iron","salinity","organic_matter","drainage","aeration","disease_load")},
             "plants":[{"plant_id":p["id"],"water":p["water"],"nutrients":p["nutrients"]} for p in plants]}
 
 
