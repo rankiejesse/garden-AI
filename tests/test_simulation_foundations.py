@@ -50,7 +50,7 @@ def test_offline_simulation_does_not_drop_time_after_30_days():
         "canopy_cm":8,"branch_count":2,"leaf_count":8
     }
     conn=RecordingConnection()
-    simulate_plant(conn,plant,now=end)
+    simulate_plant(conn,plant,now=end,weather={"temperature":22,"light":1.0,"rain_to_pot":0.6})
     sql,params=conn.calls[-1]
     assert params[0] == end.isoformat()
     assert params[1] == 24*65
