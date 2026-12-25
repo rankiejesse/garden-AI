@@ -68,6 +68,10 @@ CREATE TABLE IF NOT EXISTS soil_history (
  plant_id INTEGER, crop_family TEXT, event_type TEXT NOT NULL,
  volume_l REAL NOT NULL DEFAULT 0, detail TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS facility_lease (
+ id INTEGER PRIMARY KEY CHECK(id=1), tier TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ started_at TEXT NOT NULL, last_accrued_at TEXT NOT NULL, rent_due REAL NOT NULL DEFAULT 0
+);
 """
 
 def connect():
