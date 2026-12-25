@@ -37,6 +37,9 @@ def simulate_plant(conn, plant, now=None, weather=None):
     canopy = float(plant["canopy_cm"]) if "canopy_cm" in plant.keys() else 0.0
     branches = int(plant["branch_count"]) if "branch_count" in plant.keys() else 1
     leaves = int(plant["leaf_count"]) if "leaf_count" in plant.keys() else 2
+    recovery_progress = float(plant["recovery_progress"]) if "recovery_progress" in plant.keys() else 0.0
+    resilience = float(plant["resilience"]) if "resilience" in plant.keys() else 100.0
+    leaf_damage = float(plant["leaf_damage"]) if "leaf_damage" in plant.keys() else 0.0
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
     soil_state = None
@@ -99,6 +102,24 @@ def simulate_plant(conn, plant, now=None, weather=None):
             settings = balcony_settings(conn)
             health = advance_plant_health(conn, plant["id"], age, current_weather, water,
                                           soil_state, settings.get("ventilation", .7), health)
+            active_count = conn.execute(
+                "SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND status='active'",
+                (plant["id"],)).fetchone()["n"]
+            recovery_conditions = (active_count == 0 and suitability >= .65 and
+                                   water >= 35 and nutrients >= 25 and stress < 24)
+            if recovery_conditions:
+                recovery_gain = max(.35, suitability * (.65 + resilience / 100 * .85))
+                recovery_progress += recovery_gain
+                resilience = clamp(resilience + .12, 35, 100)
+                # Damaged foliage regrows gradually; one leaf per 20 recovery points.
+                while recovery_progress >= 20 and leaf_damage > 0 and leaves < 200:
+                    recovery_progress -= 20
+                    leaves += 1
+                    leaf_damage = max(0.0, leaf_damage - 20)
+                roots = clamp(roots + .025 * (resilience / 100))
+            elif active_count > 0:
+                resilience = clamp(resilience - .025 * active_count, 35, 100)
+                recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
         phase = phase_for_age(plant["species_id"], age_days)
         if phase == "flowering" and previous_phase != "flowering":
@@ -122,9 +143,11 @@ def simulate_plant(conn, plant, now=None, weather=None):
     conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
+      recovery_progress=?,resilience=?,leaf_damage=?,
       death_reason=COALESCE(?,death_reason) WHERE id=?""",
       (now.isoformat(), age, phase, health, water, nutrients, stress, severe, alive, flower_count,
-       roots, height, canopy, branches, leaves, reason, plant["id"]))
+       roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
+       reason, plant["id"]))
     if reason:
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "death", reason))
