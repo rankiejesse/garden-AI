@@ -146,3 +146,54 @@ def test_uncleared_pruning_debris_adds_nearby_risk_then_cleanup_removes_it(tmp_p
         assert _debris_pressure(conn,target,"aphids",day) > 0
         conn.execute("UPDATE plant_debris SET cleaned_at='2026-06-02T00:00:00+00:00' WHERE source_plant_id=?", (source,))
         assert _debris_pressure(conn,target,"aphids",day) == 0
+
+
+def test_recovery_regrows_foliage_and_restores_resilience(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from flower_garden import engine
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "recovery.sqlite3")
+    db.init_db()
+    start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(engine, "suitability_factors", lambda *args: {
+        "temperature": 1.0, "light": 1.0, "water": 1.0, "nutrients": 1.0, "combined": 1.0
+    })
+    monkeypatch.setattr(engine, "balcony_settings", lambda conn: {"ventilation": .7})
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("""UPDATE plants SET age_hours=24*12,recovery_progress=19,
+            resilience=80,leaf_damage=20,leaf_count=8 WHERE id=?""", (plant_id,))
+        plant = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+        engine.simulate_plant(conn, plant, now=start+timedelta(days=1),
+                              weather={"temperature":22,"humidity":50,"light":.8,"rain_to_pot":0})
+        after = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+        assert after["leaf_count"] == 9
+        assert after["leaf_damage"] == 0
+        assert after["recovery_progress"] < 20
+        assert after["resilience"] > 80
+    inspected = server.inspect_plant(plant_id)
+    assert inspected["recovery_status"]["resilience"] > 80
+    assert inspected["recovery_status"]["leaf_damage"] == 0
+
+
+def test_active_disease_slows_recovery_and_reduces_resilience(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from flower_garden import engine
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "illness_recovery.sqlite3")
+    db.init_db()
+    start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(engine, "suitability_factors", lambda *args: {
+        "temperature": 1.0, "light": 1.0, "water": 1.0, "nutrients": 1.0, "combined": 1.0
+    })
+    monkeypatch.setattr(engine, "balcony_settings", lambda conn: {"ventilation": .7})
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("UPDATE plants SET age_hours=24*12,resilience=80,recovery_progress=10 WHERE id=?",
+                     (plant_id,))
+        conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?, 'aphids','pest',20,'active',12,12)""", (plant_id,))
+        plant = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+        engine.simulate_plant(conn, plant, now=start+timedelta(days=1),
+                              weather={"temperature":22,"humidity":50,"light":.8,"rain_to_pot":0})
+        after = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+        assert after["resilience"] < 80
+        assert after["recovery_progress"] < 10
