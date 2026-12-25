@@ -45,7 +45,7 @@ def phase_for_age(species_id, age_days):
         position = elapsed % cycle
         if position < bloom:
             return "flowering"
-        if position < bloom + 12:
+        if position < bloom + 6:
             return "post_flowering"
         return "dormancy"
     # Perennials repeat flowering cycles after a vegetative recovery interval.
