@@ -76,6 +76,8 @@ def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False):
     expenses=sum(-float(x["amount"]) for x in transactions if float(x["amount"])<0)
     report={"species_id":species_id,"days_requested":days,"days_completed":day,
             "alive":bool(final["alive"]),"stage":final["stage"],"health":round(float(final["health"]),2),
+            "death_reason":final.get("death_reason"),"severe_stress_hours":round(float(final["severe_stress_hours"]),2),
+            "water":round(float(final["water"]),2),"nutrients":round(float(final["nutrients"]),2),
             "soil_npk":{"n":round(float(soil["nitrogen"]),2),"p":round(float(soil["phosphorus"]),2),
                         "k":round(float(soil["potassium"]),2)},
             "soil_condition":server.get_soil_status(pot_id)["condition_score"],
