@@ -100,7 +100,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
         support_row=conn.execute("SELECT item_id FROM plant_equipment WHERE plant_id=? AND durability>0 LIMIT 1",
                                  (plant["id"],)).fetchone()
         support_item=support_row["item_id"] if support_row else None
-    except (sqlite3.OperationalError,KeyError,TypeError):
+    except (sqlite3.OperationalError,KeyError,TypeError,AttributeError):
         pass
     # Hourly deterministic environment means the same start/end state is reproducible.
     for hour_index in range(elapsed_hours):
