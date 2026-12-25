@@ -38,13 +38,15 @@ def simulate_plant(conn, plant, now=None, weather=None):
     leaves = int(plant["leaf_count"]) if "leaf_count" in plant.keys() else 2
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
-    soil_factor = 1.0
+    soil_state = None
+    soil_batch_id = None
     try:
         pot_row = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
         if pot_row and pot_row["soil_batch_id"]:
             soil_row = conn.execute("SELECT * FROM soil_batches WHERE id=?", (pot_row["soil_batch_id"],)).fetchone()
             if soil_row:
-                soil_factor = 0.55 + 0.45 * soil_suitability(soil_row, plant["species_id"])
+                soil_state = dict(soil_row)
+                soil_batch_id = pot_row["soil_batch_id"]
     except (sqlite3.OperationalError, KeyError, TypeError, AttributeError):
         pass
     alive, reason = 1, None
@@ -56,7 +58,20 @@ def simulate_plant(conn, plant, now=None, weather=None):
         water = clamp(water - (0.22 + sp["water_need"] * 0.42) + float(current_weather.get("rain_to_pot", 0)))
         nutrients = clamp(nutrients - (0.012 + sp["nutrient_need"] * 0.018))
         factors = suitability_factors(sp, current_weather, water, nutrients)
+        # Darkness is normal at night, not a stress event; score light only in daylight.
+        if float(current_weather.get("light", 0)) < 0.05:
+            factors["light"] = 1.0
+            factors["combined"] = factors["temperature"] * factors["water"] * factors["nutrients"]
+        soil_factor = 1.0
+        if soil_state:
+            soil_factor = 0.55 + 0.45 * soil_suitability(soil_state, plant["species_id"])
         suitability = factors["combined"] * soil_factor
+        if soil_state:
+            demand = float(sp["nutrient_need"])
+            soil_state["nitrogen"] = max(0.0,soil_state["nitrogen"]-demand*.13/24)
+            soil_state["phosphorus"] = max(0.0,soil_state["phosphorus"]-demand*.075/24)
+            soil_state["potassium"] = max(0.0,soil_state["potassium"]-demand*.15/24)
+            soil_state["organic_matter"] = max(0.0,soil_state["organic_matter"]-(.008+demand*.012)/24)
         if suitability < .55:
             stress += 1
             health -= .035 + (.55-suitability)*.28
@@ -90,23 +105,15 @@ def simulate_plant(conn, plant, now=None, weather=None):
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
             break
-    # Soil fertility is a persistent shared resource attached to the pot.
-    try:
-        pot = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
-        if pot and pot["soil_batch_id"]:
-            days = elapsed_hours / 24.0
-            demand = float(sp["nutrient_need"])
-            n_use = days * demand * 0.13
-            p_use = days * demand * 0.075
-            k_use = days * demand * 0.15
-            organic_use = days * (0.008 + demand * 0.012)
-            conn.execute("""UPDATE soil_batches SET nitrogen=MAX(0,nitrogen-?),
-                phosphorus=MAX(0,phosphorus-?),potassium=MAX(0,potassium-?),
-                organic_matter=MAX(0,organic_matter-?) WHERE id=?""",
-                (n_use,p_use,k_use,organic_use,pot["soil_batch_id"]))
-    except (sqlite3.OperationalError, KeyError, TypeError):
-        # Keep older in-memory test fixtures and pre-migration databases readable.
-        pass
+    # Persist hourly chemistry changes once the elapsed interval is complete.
+    if soil_state and soil_batch_id:
+        try:
+            conn.execute("""UPDATE soil_batches SET nitrogen=?,phosphorus=?,potassium=?,
+                organic_matter=? WHERE id=?""",
+                (soil_state["nitrogen"],soil_state["phosphorus"],soil_state["potassium"],
+                 soil_state["organic_matter"],soil_batch_id))
+        except (sqlite3.OperationalError, KeyError, TypeError):
+            pass
     conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
