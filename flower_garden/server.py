@@ -649,7 +649,8 @@ def get_soil_status(pot_id: int) -> dict:
                 "root_space_used_l":round(used,2),
                 "root_space_remaining_l":round(max(0,float(pot["soil_l"])-used),2),
                 "soil_batch":data,"condition_score":soil_condition(batch) if batch else None,
-                "plant_soil_suitability":suitability,"history":history}
+                "plant_soil_suitability":(suitability[0]["suitability"] if suitability else None),
+                "plant_soil_suitabilities":suitability,"history":history}
 
 @mcp.tool()
 def check_crop_rotation(pot_id: int, species_id: str) -> dict:
