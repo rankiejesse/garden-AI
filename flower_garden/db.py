@@ -52,6 +52,12 @@ def init_db():
     from datetime import datetime, timezone
     with connect() as conn:
         conn.executescript(SCHEMA)
+        # Safe additive migration for databases created by earlier V1 commits.
+        bouquet_columns = {row['name'] for row in conn.execute('PRAGMA table_info(bouquets)').fetchall()}
+        if 'recipe_id' not in bouquet_columns:
+            conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")
+        if 'recipe_name' not in bouquet_columns:
+            conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_name TEXT NOT NULL DEFAULT '花园混合款'")
         if conn.execute("SELECT id FROM account WHERE id=1").fetchone() is None:
             now = datetime.now(timezone.utc).isoformat()
             conn.execute("INSERT INTO account VALUES(1, ?, ?)", (STARTING_COINS, now))
