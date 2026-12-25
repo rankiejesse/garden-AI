@@ -136,6 +136,11 @@ def init_db():
         for column, definition in plant_additions.items():
             if column not in plant_columns:
                 conn.execute(f"ALTER TABLE plants ADD COLUMN {column} {definition}")
+        # Backfill mature root-volume metadata for plants created before multi-plant pots.
+        from .catalog import SPECIES
+        for species_id, species_data in SPECIES.items():
+            conn.execute("UPDATE plants SET root_volume_l=? WHERE species_id=? AND (root_volume_l IS NULL OR root_volume_l<=0.1)",
+                         (species_data["root_volume_l"], species_id))
         pot_columns = {row["name"] for row in conn.execute("PRAGMA table_info(pots)").fetchall()}
         for column, definition in {
             "soil_batch_id": "INTEGER", "x_cm": "REAL NOT NULL DEFAULT 0",
