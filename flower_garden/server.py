@@ -268,6 +268,9 @@ def uproot_plant(plant_id: int) -> dict:
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
         c.execute("UPDATE pots SET occupied_by=NULL,soil_l=? WHERE id=?",(remaining,p["pot_id"]))
+        if pot["soil_batch_id"]:
+            c.execute("UPDATE soil_batches SET volume_l=MAX(0,volume_l-?) WHERE id=?",
+                      (lost,pot["soil_batch_id"]))
         from .soil import family_for
         c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,plant_id,crop_family,event_type,
             volume_l,detail,created_at) VALUES(?,?,?,?,?,?,?,?)""",
