@@ -43,7 +43,7 @@ def shared_pot_canopy_status(conn, pot_id: int):
             if height_gap>3.0:
                 overlap=min(1.0,areas[other["id"]]/own_area)
                 taller_overlap+=overlap*min(.18,height_gap/60*.12)
-        crowding=max(0.0,min(.25,(cover-.72)*.32))
+        crowding=max(0.0,min(.25,(cover-.72)*.32)) if len(rows)>1 else 0.0
         shade=max(0.0,min(.48,crowding+taller_overlap))
         factor=max(.52,1.0-shade)
         result.append({"plant_id":row["id"],"species_id":row["species_id"],
@@ -53,7 +53,7 @@ def shared_pot_canopy_status(conn, pot_id: int):
                        "light_factor":round(factor,3),"shade_pressure":round(1-factor,3)})
     return {"plant_count":len(rows),"canopy_area_cm2":round(sum(areas.values()),2),
             "footprint_cm2":round(footprint,2),"canopy_cover_ratio":round(cover,3),
-            "overcrowded":cover>1.0,"plants":result}
+            "overcrowded":len(rows)>1 and cover>1.0,"plants":result}
 
 
 def simulate_plant(conn, plant, now=None, weather=None):
