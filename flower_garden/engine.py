@@ -1,7 +1,7 @@
 from datetime import datetime, timezone, timedelta
 import sqlite3
 from .catalog import SPECIES
-from .lifecycle import phase_for_age
+from .lifecycle import phase_for_age, garden_season, seasonal_profile
 from .environment import environment_at, suitability_factors, balcony_settings
 from .plant_health import advance_plant_health
 from .soil import soil_condition, soil_suitability
@@ -40,6 +40,13 @@ def simulate_plant(conn, plant, now=None, weather=None):
     recovery_progress = float(plant["recovery_progress"]) if "recovery_progress" in plant.keys() else 0.0
     resilience = float(plant["resilience"]) if "resilience" in plant.keys() else 100.0
     leaf_damage = float(plant["leaf_damage"]) if "leaf_damage" in plant.keys() else 0.0
+    season_state = plant["season_state"] if "season_state" in plant.keys() else "active"
+    dormancy_hours = float(plant["dormancy_hours"]) if "dormancy_hours" in plant.keys() else 0.0
+    winter_damage = float(plant["winter_damage"]) if "winter_damage" in plant.keys() else 0.0
+    last_season_year = int(plant["last_season_year"]) if "last_season_year" in plant.keys() else 0
+    seasonal = seasonal_profile(plant["species_id"])
+    settings = balcony_settings(conn)
+    hemisphere = str(settings.get("hemisphere", "north"))
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
     soil_state = None
@@ -59,8 +66,38 @@ def simulate_plant(conn, plant, now=None, weather=None):
         instant = last + timedelta(hours=hour_index + 1)
         current_weather = weather or environment_at(instant, conn=conn)
         age += 1
-        water = clamp(water - (0.22 + sp["water_need"] * 0.42) + float(current_weather.get("rain_to_pot", 0)))
-        nutrients = clamp(nutrients - (0.012 + sp["nutrient_need"] * 0.018))
+        local_instant = instant + timedelta(hours=8)
+        season = garden_season(local_instant, hemisphere)
+        winter_month = season == "winter"
+        if seasonal["deciduous"] and seasonal["perennial"] and season_state != "dormant" and winter_month:
+            season_state = "dormant"
+            dormancy_hours = 0.0
+            leaves = max(1, int(round(leaves * .25)))
+            conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                         (instant.isoformat(), plant["id"], "dormancy", "进入冬季休眠，落叶并降低生长与资源消耗"))
+        if season_state == "dormant":
+            dormancy_hours += 1
+            if season == "spring" and dormancy_hours >= 20*24 and float(current_weather["temperature"]) >= sp["optimal_temp_min"] + 2:
+                season_state = "active"
+                dormancy_hours = 0.0
+                last_season_year = local_instant.year
+                leaves = max(leaves, 2)
+                conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                             (instant.isoformat(), plant["id"], "spring_wakeup", "春季气温回升，结束休眠并开始萌芽"))
+        temp_now = float(current_weather["temperature"])
+        cold_limit = float(seasonal["cold_tolerance_c"])
+        if temp_now < cold_limit:
+            cold_excess = cold_limit - temp_now
+            winter_damage = clamp(winter_damage + min(.08, cold_excess*.003), 0, 100)
+            health -= min(.012, cold_excess*.0005)
+            roots -= min(.008, cold_excess*.0003)
+        elif season in ("spring", "summer") and winter_damage > 0:
+            winter_damage = max(0.0, winter_damage - .006)
+        dormant = season_state == "dormant"
+        water_use = (0.22 + sp["water_need"] * 0.42) * (.32 if dormant else 1.0)
+        nutrient_use = (0.012 + sp["nutrient_need"] * 0.018) * (.25 if dormant else 1.0)
+        water = clamp(water - water_use + float(current_weather.get("rain_to_pot", 0)))
+        nutrients = clamp(nutrients - nutrient_use)
         factors = suitability_factors(sp, current_weather, water, nutrients)
         # Darkness is normal at night, not a stress event; score light only in daylight.
         if float(current_weather.get("light", 0)) < 0.05:
@@ -76,30 +113,35 @@ def simulate_plant(conn, plant, now=None, weather=None):
             soil_state["phosphorus"] = max(0.0,soil_state["phosphorus"]-demand*.075/24)
             soil_state["potassium"] = max(0.0,soil_state["potassium"]-demand*.15/24)
             soil_state["organic_matter"] = max(0.0,soil_state["organic_matter"]-(.008+demand*.012)/24)
-        if suitability < .55:
-            stress += 1
-            health -= .035 + (.55-suitability)*.28
+        if dormant:
+            # Dormancy is a normal seasonal state, not environmental stress.
+            stress = max(0, stress-.15)
+            severe = max(0, severe-.10)
+            health += .001
         else:
-            stress = max(0, stress-.5)
-            health += min(.025, (suitability-.55)*.035)
-        if suitability < .20:
-            severe += 1
-            health -= .12
-            roots -= .08
-        else:
-            severe = max(0, severe-.25)
-            roots += .008
+            if suitability < .55:
+                stress += 1
+                health -= .035 + (.55-suitability)*.28
+            else:
+                stress = max(0, stress-.5)
+                health += min(.025, (suitability-.55)*.035)
+            if suitability < .20:
+                severe += 1
+                health -= .12
+                roots -= .08
+            else:
+                severe = max(0, severe-.25)
+                roots += .008
         # Gradual organ development; poor conditions slow rather than instantly stop growth.
-        growth = max(0.0, (suitability-.18) / .82)
+        growth = 0.0 if dormant else max(0.0, (suitability-.18) / .82)
         age_days = age / 24
-        if age_days > 10:
+        if age_days > 10 and not dormant:
             height += sp.get("height_growth_cm_day", 0.18) * growth / 24
             canopy += sp.get("canopy_growth_cm_day", 0.12) * growth / 24
             if int(age) % 72 == 0 and growth > .35:
                 branches += 1
                 leaves += max(1, int(round(2*growth)))
-        if age % 24 == 0:
-            settings = balcony_settings(conn)
+        if age % 24 == 0 and not dormant:
             health = advance_plant_health(conn, plant["id"], age, current_weather, water,
                                           soil_state, settings.get("ventilation", .7), health)
             try:
@@ -125,7 +167,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
                 resilience = clamp(resilience - .025 * active_count, 35, 100)
                 recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
-        phase = phase_for_age(plant["species_id"], age_days)
+        phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], age_days)
         if phase == "flowering" and previous_phase != "flowering":
             flower_count += max(1, int(round(health / 35)))
         previous_phase = phase
@@ -147,11 +189,12 @@ def simulate_plant(conn, plant, now=None, weather=None):
     conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
-      recovery_progress=?,resilience=?,leaf_damage=?,
+      recovery_progress=?,resilience=?,leaf_damage=?,season_state=?,dormancy_hours=?,
+      winter_damage=?,last_season_year=?,
       death_reason=COALESCE(?,death_reason) WHERE id=?""",
       (now.isoformat(), age, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
-       reason, plant["id"]))
+       season_state, dormancy_hours, winter_damage, last_season_year, reason, plant["id"]))
     if reason:
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "death", reason))
