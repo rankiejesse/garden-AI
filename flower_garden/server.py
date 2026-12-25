@@ -391,7 +391,9 @@ def remove_seedling_dome(tray_id: int) -> dict:
         if not tray: return {"ok":False,"error":"育苗盘不存在"}
         if not tray["dome_installed"]: return {"ok":False,"error":"育苗盘尚未安装保湿罩"}
         c.execute("UPDATE seedling_trays SET dome_installed=0 WHERE id=?",(tray_id,))
-        return {"ok":True,"tray_id":tray_id,"dome_installed":False}
+        c.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES('seedling_dome',0)")
+        c.execute("UPDATE inventory SET quantity=quantity+1 WHERE item_id='seedling_dome'")
+        return {"ok":True,"tray_id":tray_id,"dome_installed":False,"returned_to_inventory":True}
 
 
 @mcp.tool()
