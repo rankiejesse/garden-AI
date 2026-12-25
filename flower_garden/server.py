@@ -503,6 +503,14 @@ def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
         seedling=advance_seedling(c,seedling)
         if seedling["stage"] not in ("ready_to_harden","hardening"):
             return {"ok":False,"error":"幼苗尚未长出足够真叶或尚未达到炼苗阶段","stage":seedling["stage"]}
+        tray=c.execute("SELECT dome_installed FROM seedling_trays WHERE id=?",(seedling["tray_id"],)).fetchone()
+        if tray and tray["dome_installed"]:
+            return {"ok":False,"error":"炼苗前请先移除保湿罩，逐步增加通风"}
+        weather=environment_at(now_utc(),conn=c)
+        temp=float(weather["temperature"])
+        sp=SPECIES[seedling["species_id"]]
+        if temp<float(sp["optimal_temp_min"])-3 or temp>float(sp["optimal_temp_max"])+4:
+            return {"ok":False,"error":"当前户外温度过冷或过热，今天不适合炼苗","temperature":temp}
         today=(now_utc()+timedelta(hours=8)).date().isoformat()
         if seedling["last_hardening_date"]==today:
             return {"ok":False,"error":"今天已经完成过炼苗训练，请隔天再进行"}
