@@ -61,7 +61,7 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
 
 @mcp.tool()
-def create_pot(item_id: str) -> dict:
+def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
     """将库存花盆部署到阳台。"""
     item=ITEMS.get(item_id)
     if not item or item["kind"]!="pot":
@@ -70,9 +70,23 @@ def create_pot(item_id: str) -> dict:
         row=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         if not row or row["quantity"]<1:
             return {"ok":False,"error":"花盆库存不足"}
+        settings=balcony_settings(c)
+        side=(float(settings["floor_area_m2"])*10000)**0.5
+        width=item["footprint_cm2"]**0.5
+        if x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
+            return {"ok":False,"error":"花盆超出阳台可用边界"}
+        overlap=c.execute("""SELECT id FROM pots WHERE
+            NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
+            (width,x_cm,x_cm,width,width,y_cm,y_cm,width)).fetchone()
+        if overlap:
+            return {"ok":False,"error":f"与现有花盆 #{overlap['id']} 空间重叠"}
+        load=c.execute("SELECT COALESCE(SUM(weight_kg+soil_l*1.3),0) total FROM pots").fetchone()["total"]
+        if load+item["capacity_l"]*1.3>float(settings["load_limit_kg"]):
+            return {"ok":False,"error":"预计湿土承重将超过阳台上限"}
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
-        cur=c.execute("INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2) VALUES(?,?,?,?,?)",
-          (item_id,item["capacity_l"],0,item["durability"],item["footprint_cm2"]))
+        cur=c.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm)
+            VALUES(?,?,?,?,?,?,?)""",
+          (item_id,item["capacity_l"],0,item["durability"],item["footprint_cm2"],x_cm,y_cm))
         return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"]}
 
 @mcp.tool()
@@ -83,7 +97,8 @@ def fill_pot(pot_id: int, soil_l: float) -> dict:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_basic'").fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
-        if pot["soil_l"]+soil_l>pot["capacity_l"]: return {"ok":False,"error":"超过花盆容量"}
+        if pot["soil_l"]>0: return {"ok":False,"error":"该花盆已有土壤批次；请先清理或换盆，避免混合批次数据丢失"}
+        if soil_l>pot["capacity_l"]: return {"ok":False,"error":"超过花盆容量"}
         if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"土壤库存不足"}
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='soil_basic'",(soil_l,))
         batch=c.execute("""INSERT INTO soil_batches(name,volume_l,ph,organic_matter,drainage,aeration,
