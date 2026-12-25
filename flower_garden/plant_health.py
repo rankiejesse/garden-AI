@@ -86,6 +86,31 @@ def _transmission_pressure(conn, plant_id, issue_id, day, isolated):
     except (AttributeError, TypeError, KeyError):
         return 0.0
 
+def _debris_pressure(conn, plant_id, issue_id, day):
+    """Uncleared contaminated pruning debris creates a small nearby reinfection risk."""
+    try:
+        target=conn.execute("""SELECT p.x_cm,p.y_cm FROM plants pl JOIN pots p ON p.id=pl.pot_id
+            WHERE pl.id=?""",(plant_id,)).fetchone()
+        if not target:
+            return 0.0
+        debris=conn.execute("""SELECT d.severity,d.id,p.x_cm,p.y_cm FROM plant_debris d
+            JOIN plants pl ON pl.id=d.source_plant_id JOIN pots p ON p.id=pl.pot_id
+            WHERE d.issue_id=? AND d.cleaned_at IS NULL AND pl.alive=1 AND pl.id<>?""",
+            (issue_id,plant_id)).fetchall()
+        pressure=0.0
+        for item in debris:
+            distance=((float(item["x_cm"])-float(target["x_cm"]))**2+
+                      (float(item["y_cm"])-float(target["y_cm"]))**2)**.5
+            if distance>120:
+                continue
+            roll=(plant_id*19+int(item["id"])*23+day*11+sum(map(ord,issue_id)))%100
+            if roll<35:
+                pressure+=min(12.0,float(item["severity"])*.12)*(1-distance/150)
+        return min(18.0,pressure)
+    except (AttributeError, TypeError, KeyError):
+        return 0.0
+
+
 def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, ventilation, health):
     """Daily deterministic progression, recurrence, prevention and nearby transmission."""
     day=int(age_hours//24)
@@ -117,6 +142,7 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
                                (plant_id,issue_id)).fetchone()["n"]
         risk*=1+min(.6,int(previous)*.2)
         risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
+        risk+=_debris_pressure(conn,plant_id,issue_id,day)
         protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
         risk*=1-min(.85,protection)
         if isolated:
