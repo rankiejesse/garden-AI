@@ -198,3 +198,69 @@ def test_active_disease_slows_recovery_and_reduces_resilience(tmp_path, monkeypa
         after = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
         assert after["resilience"] < 80
         assert after["recovery_progress"] < 10
+
+
+def test_deciduous_perennial_enters_winter_dormancy_and_reduces_consumption(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from flower_garden import engine
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "seasonal.sqlite3")
+    db.init_db()
+    monkeypatch.setattr(engine, "balcony_settings", lambda conn: {"ventilation": .7, "hemisphere":"north"})
+    monkeypatch.setattr(engine, "environment_at", lambda when, conn=None: {
+        "temperature":8,"humidity":55,"light":.1,"rain_to_pot":0
+    })
+    monkeypatch.setattr(engine, "suitability_factors", lambda *args: {
+        "temperature":.7,"light":.5,"water":1.0,"nutrients":1.0,"combined":.8
+    })
+    monkeypatch.setattr(engine, "advance_plant_health", lambda conn, plant_id, age, weather, water, soil, ventilation, health: health)
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("""UPDATE plants SET last_simulated_at=?,age_hours=24*30,
+            water=60,nutrients=60,leaf_count=8 WHERE id=?""",(start.isoformat(),plant_id))
+        plant = conn.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        engine.simulate_plant(conn,plant,now=start+timedelta(days=1))
+        after = conn.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        assert after["season_state"] == "dormant"
+        assert after["stage"] == "dormancy"
+        assert after["dormancy_hours"] >= 24
+        assert after["leaf_count"] == 2
+        assert after["water"] > 56
+        assert after["health"] >= 99
+
+
+def test_dormant_perennial_wakes_after_spring_warming(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from flower_garden import engine
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "spring.sqlite3")
+    db.init_db()
+    monkeypatch.setattr(engine, "balcony_settings", lambda conn: {"ventilation": .7, "hemisphere":"north"})
+    monkeypatch.setattr(engine, "environment_at", lambda when, conn=None: {
+        "temperature":21,"humidity":55,"light":.7,"rain_to_pot":0
+    })
+    monkeypatch.setattr(engine, "suitability_factors", lambda *args: {
+        "temperature":1.0,"light":1.0,"water":1.0,"nutrients":1.0,"combined":1.0
+    })
+    monkeypatch.setattr(engine, "advance_plant_health", lambda conn, plant_id, age, weather, water, soil, ventilation, health: health)
+    start = datetime(2027, 2, 28, tzinfo=timezone.utc)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("""UPDATE plants SET last_simulated_at=?,age_hours=24*60,
+            season_state='dormant',dormancy_hours=480,leaf_count=1 WHERE id=?""",(start.isoformat(),plant_id))
+        plant = conn.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        engine.simulate_plant(conn,plant,now=start+timedelta(days=1))
+        after = conn.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        assert after["season_state"] == "active"
+        assert after["dormancy_hours"] == 0
+        assert after["last_season_year"] == 2027
+        assert after["leaf_count"] >= 2
+
+
+def test_seasons_respect_hemisphere():
+    from flower_garden.lifecycle import garden_season
+    summer = datetime(2026, 7, 15, tzinfo=timezone.utc)
+    winter = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    assert garden_season(summer, "north") == "summer"
+    assert garden_season(summer, "south") == "winter"
+    assert garden_season(winter, "north") == "winter"
+    assert garden_season(winter, "south") == "summer"
