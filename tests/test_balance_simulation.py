@@ -82,7 +82,8 @@ def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False):
                         "k":round(float(soil["potassium"]),2)},
             "soil_condition":server.get_soil_status(pot_id)["condition_score"],
             "harvests":harvests,"revenue":round(revenue,2),"cash_expenses":round(expenses,2),
-            "cash_net":round(revenue-expenses,2),"balance":round(balance,2),
+            "cash_net":round(revenue-expenses,2),"economic_net":round(revenue-expenses-rent_due,2),
+            "balance":round(balance,2),
             "rent_due":round(rent_due,2),"fertilizer_purchases":fertilizer_purchases}
     return report
 
@@ -105,3 +106,13 @@ def test_90_day_mini_rose_rebloom_and_rent_cashflow(tmp_path,monkeypatch):
     assert report["revenue"]>0
     assert report["cash_expenses"]>0
     assert report["soil_condition"]>0
+
+
+def test_90_day_mini_rose_free_balcony_baseline(tmp_path,monkeypatch):
+    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90,lease=False)
+    print("P3_90_DAY_FREE_BALCONY_REPORT="+json.dumps(report,ensure_ascii=False,sort_keys=True))
+    assert report["alive"],report
+    assert len(report["harvests"])==3,report
+    assert report["rent_due"]==0
+    assert report["revenue"]>0
+    assert report["economic_net"]<0
