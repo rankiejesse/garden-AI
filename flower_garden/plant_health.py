@@ -118,7 +118,7 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         return health
     timestamp=weather.get("timestamp") or datetime.now(timezone.utc).isoformat()
     try:
-        plant=conn.execute("SELECT species_id,COALESCE(is_isolated,0) AS isolated,COALESCE(resilience,100) AS resilience FROM plants WHERE id=?",(plant_id,)).fetchone()
+        plant=conn.execute("SELECT species_id,pot_id,COALESCE(is_isolated,0) AS isolated,COALESCE(resilience,100) AS resilience FROM plants WHERE id=?",(plant_id,)).fetchone()
         active=conn.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()
     except (AttributeError, TypeError):
         return health
@@ -138,6 +138,14 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         if issue_id in active_ids:
             continue
         risk=issue_risk(issue_id,weather,water,ventilation,soil_state,age_hours)
+        if ISSUES[issue_id]["type"]=="pest":
+            try:
+                net=conn.execute("SELECT 1 FROM pot_equipment WHERE pot_id=? AND item_id='insect_net' AND durability>0",
+                                 (plant["pot_id"],)).fetchone()
+                if net:
+                    risk*=.55
+            except (sqlite3.OperationalError,TypeError,KeyError):
+                pass
         risk*=susceptibility_multiplier(species_id,issue_id)
         risk*=1+max(0.0,100-resilience)*.0035
         previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
