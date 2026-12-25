@@ -94,11 +94,16 @@ def simulate_plant(conn, plant, now=None, weather=None):
     try:
         pot = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
         if pot and pot["soil_batch_id"]:
-            depletion = min(8.0, elapsed_hours * sp["nutrient_need"] * 0.004)
+            days = elapsed_hours / 24.0
+            demand = float(sp["nutrient_need"])
+            n_use = days * demand * 0.13
+            p_use = days * demand * 0.075
+            k_use = days * demand * 0.15
+            organic_use = days * (0.008 + demand * 0.012)
             conn.execute("""UPDATE soil_batches SET nitrogen=MAX(0,nitrogen-?),
                 phosphorus=MAX(0,phosphorus-?),potassium=MAX(0,potassium-?),
                 organic_matter=MAX(0,organic_matter-?) WHERE id=?""",
-                (depletion*.45,depletion*.25,depletion*.30,elapsed_hours*.0008,pot["soil_batch_id"]))
+                (n_use,p_use,k_use,organic_use,pot["soil_batch_id"]))
     except (sqlite3.OperationalError, KeyError, TypeError):
         # Keep older in-memory test fixtures and pre-migration databases readable.
         pass
