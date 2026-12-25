@@ -1,0 +1,213 @@
+from mcp.server.fastmcp import FastMCP
+from .db import init_db, connect
+from .catalog import SPECIES, ITEMS
+from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price
+
+mcp = FastMCP("Flower Garden")
+
+def balance(conn):
+    return float(conn.execute("SELECT coins FROM account WHERE id=1").fetchone()["coins"])
+
+def ledger(conn, kind, description, amount):
+    current = balance(conn)+amount
+    conn.execute("UPDATE account SET coins=? WHERE id=1", (current,))
+    conn.execute("INSERT INTO transactions(created_at,kind,description,amount,balance_after) VALUES(?,?,?,?,?)",
+                 (now_utc().isoformat(),kind,description,amount,current))
+    return current
+
+@mcp.tool()
+def get_garden_status() -> dict:
+    """查看资金、库存、花盆和植物；先补算离线生长。"""
+    simulate_all()
+    with connect() as c:
+        return {"coins":balance(c),
+          "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
+          "pots":[dict(x) for x in c.execute("SELECT * FROM pots ORDER BY id")],
+          "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
+
+@mcp.tool()
+def get_species_catalog() -> list[dict]:
+    """查看可种植品种及偏好参数。"""
+    return [{"species_id":k,**v} for k,v in SPECIES.items()]
+
+@mcp.tool()
+def get_shop_catalog() -> list[dict]:
+    """查看商店商品、价格和单位。"""
+    return [{"item_id":k,**v} for k,v in ITEMS.items()]
+
+@mcp.tool()
+def get_inventory() -> list[dict]:
+    """查看库存。"""
+    with connect() as c:
+        return [dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]
+
+@mcp.tool()
+def buy_item(item_id: str, quantity: float=1) -> dict:
+    """购买种子、花盆、土壤或营养液。土壤按升购买。"""
+    if item_id not in ITEMS or quantity<=0:
+        return {"ok":False,"error":"商品不存在或数量无效"}
+    item=ITEMS[item_id]
+    cost=round(float(item["price"])*quantity,2)
+    with connect() as c:
+        if balance(c)<cost:
+            return {"ok":False,"error":"花币不足","required":cost,"balance":balance(c)}
+        ledger(c,"purchase",f"购买 {item['name']} × {quantity:g}",-cost)
+        c.execute("UPDATE inventory SET quantity=quantity+? WHERE item_id=?",(quantity,item_id))
+        return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
+
+@mcp.tool()
+def create_pot(item_id: str) -> dict:
+    """将库存花盆部署到阳台。"""
+    item=ITEMS.get(item_id)
+    if not item or item["kind"]!="pot":
+        return {"ok":False,"error":"指定商品不是花盆"}
+    with connect() as c:
+        row=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        if not row or row["quantity"]<1:
+            return {"ok":False,"error":"花盆库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        cur=c.execute("INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2) VALUES(?,?,?,?,?)",
+          (item_id,item["capacity_l"],0,item["durability"],item["footprint_cm2"]))
+        return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"]}
+
+@mcp.tool()
+def fill_pot(pot_id: int, soil_l: float) -> dict:
+    """向花盆装土，按升扣库存。"""
+    if soil_l<=0: return {"ok":False,"error":"土壤量必须大于零"}
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_basic'").fetchone()
+        if not pot: return {"ok":False,"error":"花盆不存在"}
+        if pot["soil_l"]+soil_l>pot["capacity_l"]: return {"ok":False,"error":"超过花盆容量"}
+        if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"土壤库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='soil_basic'",(soil_l,))
+        c.execute("UPDATE pots SET soil_l=soil_l+? WHERE id=?",(soil_l,pot_id))
+        return {"ok":True,"pot_id":pot_id,"soil_l":soil_l}
+
+@mcp.tool()
+def plant_seed(species_id: str, pot_id: int) -> dict:
+    """在已装土的空花盆播种；V1 每盆一株。"""
+    if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
+    sp=SPECIES[species_id]
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot or pot["occupied_by"] is not None: return {"ok":False,"error":"花盆不存在或已占用"}
+        if pot["soil_l"]<sp["root_volume_l"]*.7: return {"ok":False,"error":"土壤量不足"}
+        seed=f"seed_{species_id}"
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(seed,)).fetchone()
+        if not inv or inv["quantity"]<1: return {"ok":False,"error":"种子库存不足"}
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(seed,))
+        now=now_utc().isoformat()
+        cur=c.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at) VALUES(?,?,?,?)",
+                      (species_id,pot_id,now,now))
+        c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(cur.lastrowid,pot_id))
+        return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed"}
+
+@mcp.tool()
+def water_plant(plant_id: int, amount_ml: float) -> dict:
+    """浇水；水免费，但不能无限提高土壤水分。"""
+    if amount_ml<=0: return {"ok":False,"error":"浇水量必须大于零"}
+    with connect() as c:
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p: return {"ok":False,"error":"植物不存在"}
+        simulate_plant(c,p)
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p["alive"]: return {"ok":False,"error":"植物已死亡"}
+        value=min(100,float(p["water"])+amount_ml*.08)
+        c.execute("UPDATE plants SET water=? WHERE id=?",(value,plant_id))
+        return {"ok":True,"plant_id":plant_id,"water":round(value,2)}
+
+@mcp.tool()
+def apply_nutrient(plant_id: int, amount_ml: float) -> dict:
+    """使用营养液；按毫升扣减库存。"""
+    if amount_ml<=0: return {"ok":False,"error":"用量必须大于零"}
+    with connect() as c:
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p or not p["alive"]: return {"ok":False,"error":"植物不存在或已死亡"}
+        simulate_plant(c,p)
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id='nutrient_balanced'").fetchone()
+        available=(inv["quantity"] if inv else 0)*100
+        if available<amount_ml: return {"ok":False,"error":"营养液库存不足"}
+        c.execute("UPDATE inventory SET quantity=? WHERE item_id='nutrient_balanced'",((available-amount_ml)/100,))
+        p=c.execute("SELECT nutrients FROM plants WHERE id=?",(plant_id,)).fetchone()
+        c.execute("UPDATE plants SET nutrients=? WHERE id=?",(min(100,p["nutrients"]+amount_ml*.12),plant_id))
+        return {"ok":True,"plant_id":plant_id,"used_ml":amount_ml}
+
+@mcp.tool()
+def inspect_plant(plant_id: int) -> dict:
+    """查询植物状态并补算离线生长。"""
+    with connect() as c:
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p: return {"ok":False,"error":"植物不存在"}
+        simulate_plant(c,p)
+        return dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
+
+@mcp.tool()
+def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
+    """收获花朵，每朵独立评分并永久保存评分。"""
+    if flower_count<1 or flower_count>20: return {"ok":False,"error":"数量须在1到20之间"}
+    with connect() as c:
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p: return {"ok":False,"error":"植物不存在"}
+        simulate_plant(c,p)
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not p["alive"] or p["stage"]!="flowering": return {"ok":False,"error":"尚未进入花期或植物已死亡"}
+        if p["flower_count"]<flower_count: return {"ok":False,"error":"可采收花朵不足"}
+        scores=[]
+        for i in range(flower_count):
+            variation=((plant_id*17+i*13)%15)-7
+            score=harvest_score(p["species_id"],p["health"],damage=max(0,8-variation),
+              openness=82+variation,form=84+variation,color=86+variation,size=80+variation)
+            scores.append(score)
+            c.execute("INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,?)",
+                      (plant_id,p["species_id"],now_utc().isoformat(),score))
+        c.execute("UPDATE plants SET flower_count=flower_count-? WHERE id=?",(flower_count,plant_id))
+        c.execute("UPDATE pots SET soil_l=MAX(0,soil_l-?) WHERE id=?",(min(.15,flower_count*.025),p["pot_id"]))
+        return {"ok":True,"plant_id":plant_id,"flowers_harvested":flower_count,"individual_scores":scores}
+
+@mcp.tool()
+def make_bouquet(flower_ids: list[int]) -> dict:
+    """制作花束；评分为花束内每朵花评分的算术平均值，售价=市场价×1.2×评分/100。"""
+    if not flower_ids or len(flower_ids)>30 or len(set(flower_ids))!=len(flower_ids):
+        return {"ok":False,"error":"需提供1到30个不重复花朵ID"}
+    with connect() as c:
+        marks=",".join("?" for _ in flower_ids)
+        rows=c.execute(f"SELECT * FROM flowers WHERE id IN ({marks})",flower_ids).fetchall()
+        if len(rows)!=len(flower_ids) or any(x["status"]!="inventory" for x in rows):
+            return {"ok":False,"error":"花朵不存在或已使用"}
+        score=round(sum(float(x["score"]) for x in rows)/len(rows),2)
+        prices=[market_price(x["species_id"],c) for x in rows]
+        market=round(sum(prices)/len(prices),2)
+        actual=round(market*1.2*score/100,2)
+        cur=c.execute("INSERT INTO bouquets(created_at,score,market_price,actual_price) VALUES(?,?,?,?)",
+          (now_utc().isoformat(),score,market,actual))
+        bid=cur.lastrowid
+        for fid in flower_ids:
+            c.execute("INSERT INTO bouquet_flowers(bouquet_id,flower_id) VALUES(?,?)",(bid,fid))
+            c.execute("UPDATE flowers SET status='in_bouquet',bouquet_id=? WHERE id=?",(bid,fid))
+        return {"ok":True,"bouquet_id":bid,"flower_count":len(rows),"score":score,"market_price":market,"actual_price":actual}
+
+@mcp.tool()
+def sell_bouquet(bouquet_id: int) -> dict:
+    """出售库存花束并入账。"""
+    with connect() as c:
+        b=c.execute("SELECT * FROM bouquets WHERE id=? AND status='inventory'",(bouquet_id,)).fetchone()
+        if not b: return {"ok":False,"error":"花束不存在或已售出"}
+        revenue=float(b["actual_price"])
+        new_balance=ledger(c,"sale",f"出售花束 #{bouquet_id}",revenue)
+        c.execute("UPDATE bouquets SET status='sold' WHERE id=?",(bouquet_id,))
+        return {"ok":True,"bouquet_id":bouquet_id,"revenue":revenue,"balance":new_balance}
+
+@mcp.tool()
+def get_transactions(limit: int=20) -> list[dict]:
+    """查看最近经营流水。"""
+    limit=max(1,min(100,limit))
+    with connect() as c:
+        return [dict(x) for x in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?",(limit,))]
+
+def main():
+    init_db()
+    mcp.run()
+
+if __name__=="__main__":
+    main()
