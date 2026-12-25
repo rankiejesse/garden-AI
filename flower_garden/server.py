@@ -146,7 +146,8 @@ def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(soil_item_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
-        if pot["occupied_by"] is not None: return {"ok":False,"error":"花盆已有植物，请勿直接更换根区土壤"}
+        # Adding a small top-dressing layer is allowed around established plants;
+        # replacing/removing the root-zone batch remains a separate empty-pot operation.
         if soil_l>pot["capacity_l"]-pot["soil_l"]+1e-9: return {"ok":False,"error":"超过花盆剩余容量"}
         if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"该类基质库存不足"}
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(soil_l,soil_item_id))
@@ -341,7 +342,8 @@ def replace_soil(pot_id: int) -> dict:
     with connect() as c:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
-        if pot["occupied_by"] is not None: return {"ok":False,"error":"花盆仍有植物；请先拔除死亡植株"}
+        plant_count=c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=?",(pot_id,)).fetchone()["n"]
+        if plant_count: return {"ok":False,"error":"花盆仍有植物；请先逐株拔除，不能清空仍在生长的根区"}
         if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆没有可更换的土壤"}
         old_batch=pot["soil_batch_id"]; old_volume=float(pot["soil_l"])
         c.execute("UPDATE soil_batches SET volume_l=0 WHERE id=?",(old_batch,))
@@ -465,7 +467,7 @@ def uproot_plant(plant_id: int) -> dict:
         pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
-        other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? ORDER BY id LIMIT 1",
+        other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? AND alive=1 ORDER BY id LIMIT 1",
                          (p["pot_id"],plant_id)).fetchone()
         c.execute("UPDATE pots SET occupied_by=?,soil_l=? WHERE id=?",
                   (other["id"] if other else None,remaining,p["pot_id"]))
@@ -625,9 +627,15 @@ def get_soil_status(pot_id: int) -> dict:
         history=[dict(x) for x in c.execute("SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
         data=dict(batch) if batch else None
-        plant=c.execute("SELECT species_id FROM plants WHERE id=?",(pot["occupied_by"],)).fetchone() if pot["occupied_by"] else None
-        suitability=soil_suitability(batch,plant["species_id"]) if batch and plant else None
+        plants=c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? ORDER BY id",(pot_id,)).fetchall()
+        suitability=[{"plant_id":p["id"],"species_id":p["species_id"],
+                       "suitability":soil_suitability(batch,p["species_id"]) if batch else None}
+                      for p in plants]
+        used,count=_pot_root_space(c,pot_id)
         return {"ok":True,"pot_id":pot_id,"soil_volume_l":pot["soil_l"],"capacity_l":pot["capacity_l"],
+                "plant_count":count,"plants":suitability,
+                "root_space_used_l":round(used,2),
+                "root_space_remaining_l":round(max(0,float(pot["soil_l"])-used),2),
                 "soil_batch":data,"condition_score":soil_condition(batch) if batch else None,
                 "plant_soil_suitability":suitability,"history":history}
 
