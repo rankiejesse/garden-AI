@@ -378,6 +378,17 @@ def install_seedling_dome(tray_id: int) -> dict:
 
 
 @mcp.tool()
+def remove_seedling_dome(tray_id: int) -> dict:
+    """移除育苗盘透明保湿罩；幼苗出土后应逐步增加通风。"""
+    with connect() as c:
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        if not tray: return {"ok":False,"error":"育苗盘不存在"}
+        if not tray["dome_installed"]: return {"ok":False,"error":"育苗盘尚未安装保湿罩"}
+        c.execute("UPDATE seedling_trays SET dome_installed=0 WHERE id=?",(tray_id,))
+        return {"ok":True,"tray_id":tray_id,"dome_installed":False}
+
+
+@mcp.tool()
 def sow_seedling(tray_id: int, species_id: str, cell_index: int) -> dict:
     """在育苗盘指定穴位播种一粒种子；每穴独立记录品种、时间和幼苗状态。"""
     if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
@@ -486,7 +497,7 @@ def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
         seedling=advance_seedling(c,seedling)
         if seedling["stage"] not in ("ready_to_harden","hardening"):
             return {"ok":False,"error":"幼苗尚未长出足够真叶或尚未达到炼苗阶段","stage":seedling["stage"]}
-        today=now_utc().date().isoformat()
+        today=(now_utc()+timedelta(hours=8)).date().isoformat()
         if seedling["last_hardening_date"]==today:
             return {"ok":False,"error":"今天已经完成过炼苗训练，请隔天再进行"}
         sessions=int(seedling["hardening_sessions"])+1
@@ -523,7 +534,7 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
         now=now_utc().isoformat()
         cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,age_hours,
             stage,health,water,nutrients,root_volume_l)
-            VALUES(?,?,?,?,?,'seedling',?,?,?,?,?)""",
+            VALUES(?,?,?,?,?,'seedling',?,?,?,?)""",
             (species_id,destination_pot_id,seedling["sown_at"],now,seedling["age_hours"],
              seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"]))
         plant_id=cur.lastrowid
