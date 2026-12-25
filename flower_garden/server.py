@@ -4,6 +4,8 @@ from .catalog import SPECIES, ITEMS
 from .bouquet_catalog import BOUQUETS
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
+from .environment import environment_at, balcony_settings
+from .soil import soil_condition, rotation_advice, record_soil_event
 
 mcp = FastMCP("Flower Garden")
 
@@ -104,7 +106,9 @@ def plant_seed(species_id: str, pot_id: int) -> dict:
         cur=c.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at) VALUES(?,?,?,?)",
                       (species_id,pot_id,now,now))
         c.execute("UPDATE pots SET occupied_by=? WHERE id=?",(cur.lastrowid,pot_id))
-        return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed"}
+        advice=rotation_advice(c,pot_id,species_id)
+        record_soil_event(c,pot_id,cur.lastrowid,species_id,"crop_planted",f"种植{sp['name']}")
+        return {"ok":True,"plant_id":cur.lastrowid,"species":sp["name"],"stage":"seed","rotation":advice}
 
 @mcp.tool()
 def get_propagation_status(plant_id: int) -> dict:
@@ -285,6 +289,54 @@ def get_transactions(limit: int=20) -> list[dict]:
     limit=max(1,min(100,limit))
     with connect() as c:
         return [dict(x) for x in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?",(limit,))]
+
+
+@mcp.tool()
+def get_balcony_environment() -> dict:
+    """查看当前阳台微气候、朝向、遮挡与场地参数。"""
+    with connect() as c:
+        return {"settings":balcony_settings(c),"current":environment_at(now_utc(),c)}
+
+@mcp.tool()
+def configure_balcony(orientation: str="south", shade_factor: float=0.15,
+                      ventilation: float=0.7, rain_exposure: float=0.65,
+                      floor_area_m2: float=4.0, height_m: float=2.6,
+                      load_limit_kg: float=180.0) -> dict:
+    """设置阳台朝向、遮挡、通风、雨水暴露、面积、高度和承重。"""
+    if orientation not in ("north","south","east","west"):
+        return {"ok":False,"error":"朝向必须为 north/south/east/west"}
+    if not 0<=shade_factor<=0.9 or not 0<=ventilation<=1 or not 0<=rain_exposure<=1:
+        return {"ok":False,"error":"遮挡、通风和雨水暴露参数超出范围"}
+    if min(floor_area_m2,height_m,load_limit_kg)<=0:
+        return {"ok":False,"error":"场地尺寸和承重必须大于零"}
+    with connect() as c:
+        c.execute("""UPDATE garden_settings SET orientation=?,shade_factor=?,ventilation=?,
+            rain_exposure=?,floor_area_m2=?,height_m=?,load_limit_kg=? WHERE id=1""",
+            (orientation,shade_factor,ventilation,rain_exposure,floor_area_m2,height_m,load_limit_kg))
+        return {"ok":True,"settings":balcony_settings(c)}
+
+@mcp.tool()
+def get_soil_status(pot_id: int) -> dict:
+    """查看花盆土壤体积、轮作历史和土壤质量记录。"""
+    with connect() as c:
+        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False,"error":"花盆不存在"}
+        history=[dict(x) for x in c.execute(
+            "SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
+        return {"ok":True,"pot_id":pot_id,"soil_volume_l":pot["soil_l"],
+                "capacity_l":pot["capacity_l"],"condition_score":None,
+                "history":history,"note":"当前土壤批次化学指标尚未与旧花盆库存完全绑定。"}
+
+@mcp.tool()
+def check_crop_rotation(pot_id: int, species_id: str) -> dict:
+    """根据最近种植科属检查轮作风险；建议不等于强制禁止。"""
+    if species_id not in SPECIES:
+        return {"ok":False,"error":"未知品种"}
+    with connect() as c:
+        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+            return {"ok":False,"error":"花盆不存在"}
+        return {"ok":True,**rotation_advice(c,pot_id,species_id)}
 
 def main():
     init_db()
