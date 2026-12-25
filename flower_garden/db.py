@@ -22,6 +22,35 @@ CREATE TABLE IF NOT EXISTS plant_equipment (
  installed_at TEXT NOT NULL,
  UNIQUE(plant_id,item_id)
 );
+CREATE TABLE IF NOT EXISTS seedling_trays (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ cell_count INTEGER NOT NULL DEFAULT 72,
+ substrate_l REAL NOT NULL DEFAULT 0,
+ dome_installed INTEGER NOT NULL DEFAULT 0,
+ labels_remaining INTEGER NOT NULL DEFAULT 0,
+ created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS seedlings (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ tray_id INTEGER NOT NULL REFERENCES seedling_trays(id),
+ cell_index INTEGER NOT NULL,
+ species_id TEXT NOT NULL,
+ sown_at TEXT NOT NULL,
+ last_simulated_at TEXT NOT NULL,
+ age_hours REAL NOT NULL DEFAULT 0,
+ stage TEXT NOT NULL DEFAULT 'germinating',
+ health REAL NOT NULL DEFAULT 100,
+ moisture REAL NOT NULL DEFAULT 65,
+ vigor REAL NOT NULL DEFAULT 60,
+ hardening_sessions INTEGER NOT NULL DEFAULT 0,
+ hardening_hours REAL NOT NULL DEFAULT 0,
+ last_hardening_date TEXT,
+ label TEXT,
+ status TEXT NOT NULL DEFAULT 'active',
+ transplanted_plant_id INTEGER REFERENCES plants(id),
+ UNIQUE(tray_id,cell_index)
+);
+CREATE INDEX IF NOT EXISTS idx_seedlings_tray_status ON seedlings(tray_id,status);
 CREATE TABLE IF NOT EXISTS pots (
  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, capacity_l REAL NOT NULL,
  soil_l REAL NOT NULL DEFAULT 0, durability REAL NOT NULL, footprint_cm2 REAL NOT NULL,
