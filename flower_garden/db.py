@@ -1,4 +1,25 @@
-import sqlite3
+im
+CREATE TABLE IF NOT EXISTS garden_settings (
+ id INTEGER PRIMARY KEY CHECK(id=1), latitude REAL NOT NULL DEFAULT 34.2,
+ longitude REAL NOT NULL DEFAULT 108.9, hemisphere TEXT NOT NULL DEFAULT 'north',
+ orientation TEXT NOT NULL DEFAULT 'south', shade_factor REAL NOT NULL DEFAULT 0.15,
+ ventilation REAL NOT NULL DEFAULT 0.7, rain_exposure REAL NOT NULL DEFAULT 0.65,
+ floor_area_m2 REAL NOT NULL DEFAULT 4.0, height_m REAL NOT NULL DEFAULT 2.6,
+ load_limit_kg REAL NOT NULL DEFAULT 180.0
+);
+CREATE TABLE IF NOT EXISTS soil_batches (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, volume_l REAL NOT NULL,
+ ph REAL NOT NULL DEFAULT 6.5, organic_matter REAL NOT NULL DEFAULT 35,
+ drainage REAL NOT NULL DEFAULT 60, aeration REAL NOT NULL DEFAULT 60,
+ nitrogen REAL NOT NULL DEFAULT 60, phosphorus REAL NOT NULL DEFAULT 60,
+ potassium REAL NOT NULL DEFAULT 60, salinity REAL NOT NULL DEFAULT 5,
+ disease_load REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS soil_history (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, pot_id INTEGER, soil_batch_id INTEGER,
+ plant_id INTEGER, crop_family TEXT, event_type TEXT NOT NULL,
+ volume_l REAL NOT NULL DEFAULT 0, detail TEXT NOT NULL, created_at TEXT NOT NULL
+);port sqlite3
 from .config import DB_PATH, STARTING_COINS
 from .catalog import ITEMS
 
@@ -59,6 +80,29 @@ def init_db():
             conn.execute('ALTER TABLE plants ADD COLUMN last_propagated_at TEXT')
         if 'propagation_count' not in plant_columns:
             conn.execute('ALTER TABLE plants ADD COLUMN propagation_count INTEGER NOT NULL DEFAULT 0')
+
+        plant_additions = {
+            'root_health': 'REAL NOT NULL DEFAULT 100',
+            'height_cm': 'REAL NOT NULL DEFAULT 0',
+            'canopy_cm': 'REAL NOT NULL DEFAULT 0',
+            'branch_count': 'INTEGER NOT NULL DEFAULT 1',
+            'leaf_count': 'INTEGER NOT NULL DEFAULT 2',
+            'root_volume_l': 'REAL NOT NULL DEFAULT 0.1'
+        }
+        for column, definition in plant_additions.items():
+            if column not in plant_columns:
+                conn.execute(f'ALTER TABLE plants ADD COLUMN {column} {definition}')
+        pot_columns = {row['name'] for row in conn.execute('PRAGMA table_info(pots)').fetchall()}
+        for column, definition in {
+            'x_cm': 'REAL NOT NULL DEFAULT 0', 'y_cm': 'REAL NOT NULL DEFAULT 0',
+            'height_cm': 'REAL NOT NULL DEFAULT 20', 'weight_kg': 'REAL NOT NULL DEFAULT 0'
+        }.items():
+            if column not in pot_columns:
+                conn.execute(f'ALTER TABLE pots ADD COLUMN {column} {definition}')
+        conn.execute("""INSERT OR IGNORE INTO garden_settings
+            (id,latitude,longitude,orientation,shade_factor,ventilation,rain_exposure,
+             floor_area_m2,height_m,load_limit_kg)
+            VALUES(1,34.2,108.9,'south',0.15,0.7,0.65,4.0,2.6,180.0)""")
         bouquet_columns = {row['name'] for row in conn.execute('PRAGMA table_info(bouquets)').fetchall()}
         if 'recipe_id' not in bouquet_columns:
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")
