@@ -40,11 +40,11 @@ pytest
 ## 重要 MCP 工具
 
 - 花园：`get_garden_status`、`get_balcony_environment`、`configure_balcony`
-- 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`
+- 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`、`install_pot_cover`、`install_plant_support`、`get_pot_equipment`
 - 种植与养护：`get_species_catalog`、`plant_seed`、`water_plant`、`apply_nutrient`、`inspect_plant`
 - 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`、`prune_plant`、`clean_pruning_debris`；`inspect_plant` 同时返回活动病虫害、隔离状态、有效预防护理和恢复状态。
 - 繁殖：`get_propagation_status`、`propagate_plant`
-- 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`
+- 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`、`apply_solid_fertilizer`、`inspect_soil_with_meter`
 - 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`、`preserve_flower`、`get_dried_flower_album`
 
 ## P3 长周期经营基线（2026-06-01 起算）
