@@ -607,6 +607,62 @@ def apply_preventive_care(plant_id: int, item_id: str) -> dict:
 
 
 @mcp.tool()
+def prune_plant(plant_id: int) -> dict:
+    """剪除病株的部分受害叶片/嫩梢；需要持有园艺剪。剪下的病残体会暂时留在花园，需另行清理。"""
+    foliar_issues={"powdery_mildew","gray_mold","leaf_spot","aphids","spider_mites","whiteflies","thrips"}
+    with connect() as c:
+        plant=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"植物不存在或已死亡"}
+        simulate_plant(c,plant)
+        plant=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"植物在离线模拟期间已死亡"}
+        shears=c.execute("SELECT quantity FROM inventory WHERE item_id='shears'").fetchone()
+        if not shears or float(shears["quantity"])<1:
+            return {"ok":False,"error":"需要先购买园艺剪"}
+        active=c.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY severity DESC",
+                         (plant_id,)).fetchall()
+        affected=[row for row in active if row["issue_id"] in foliar_issues]
+        if not affected:
+            return {"ok":False,"error":"没有适合通过修剪处理的叶部病害或嫩梢虫害；根腐病等需采用其他措施"}
+        now=now_utc().isoformat()
+        removed=[]
+        for issue in affected:
+            before=float(issue["severity"])
+            reduction=min(before, max(8.0,before*.25))
+            c.execute("""INSERT INTO plant_debris(source_plant_id,issue_id,severity,created_at)
+                VALUES(?,?,?,?)""",(plant_id,issue["issue_id"],reduction,now))
+            after=max(0.0,before-reduction)
+            resolved=after<=0
+            c.execute("""UPDATE plant_issues SET severity=?,status=?,
+                resolved_at=CASE WHEN ? THEN ? ELSE resolved_at END WHERE id=?""",
+                (after,"resolved" if resolved else "active",int(resolved),now,issue["id"]))
+            removed.append({"issue_id":issue["issue_id"],"severity_reduced":round(reduction,1),
+                            "remaining_severity":round(after,1)})
+        leaves=max(0,int(plant["leaf_count"])-max(1,int(round(max(1,int(plant["leaf_count"]))*0.08))))
+        c.execute("UPDATE plants SET leaf_count=? WHERE id=?",(leaves,plant_id))
+        c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                  (now,plant_id,"pruning",f"修剪受害叶片/嫩梢，处理{len(removed)}类问题；剪下的病残体待清理"))
+        return {"ok":True,"plant_id":plant_id,"treated_issues":removed,
+                "leaf_count_after":leaves,"debris_created":len(removed),
+                "next_step":"使用 clean_pruning_debris 清理剪下的病残体，避免形成附近再感染压力"}
+
+
+@mcp.tool()
+def clean_pruning_debris() -> dict:
+    """清理花园内所有未处理的修剪病残体，降低其造成的邻株再感染风险。"""
+    with connect() as c:
+        rows=c.execute("SELECT COUNT(*) AS n FROM plant_debris WHERE cleaned_at IS NULL").fetchone()
+        count=int(rows["n"])
+        if count:
+            c.execute("UPDATE plant_debris SET cleaned_at=? WHERE cleaned_at IS NULL",(now_utc().isoformat(),))
+            c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                      (now_utc().isoformat(),None,"debris_cleanup",f"清理修剪病残体 {count} 份"))
+        return {"ok":True,"cleaned_count":count,"message":"病残体已清理" if count else "没有待清理的病残体"}
+
+
+@mcp.tool()
 def diagnose_plant(plant_id: int) -> dict:
     """诊断植物当前已触发的病害或虫害，返回症状、严重度和推荐药剂。"""
     result=inspect_plant(plant_id)
