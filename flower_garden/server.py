@@ -1,5 +1,5 @@
 from mcp.server.fastmcp import FastMCP
-from datetime import datetime
+from datetime import datetime, timedelta
 from .facilities import FLOWERHOUSE_TIERS
 from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
@@ -330,6 +330,10 @@ def inspect_plant(plant_id: int) -> dict:
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
+        result["is_isolated"]=bool(result.get("is_isolated",0))
+        result["active_preventions"]=[dict(row) for row in c.execute(
+            "SELECT issue_id,strength,applied_at,expires_at FROM plant_preventions WHERE plant_id=? AND expires_at>? ORDER BY expires_at",
+            (plant_id,now_utc().isoformat())).fetchall()]
         result["active_issues"]=[{
             "issue_id":row["issue_id"],"name":ISSUES[row["issue_id"]]["name"],
             "type":row["issue_type"],"severity":round(float(row["severity"]),1),
@@ -554,6 +558,52 @@ def main():
 
 if __name__=="__main__":
     main()
+
+
+@mcp.tool()
+def isolate_plant(plant_id: int, isolated: bool=True) -> dict:
+    """将植物标记为隔离或解除隔离；隔离会降低其向邻株传播及自身受传染的风险。"""
+    with connect() as c:
+        plant=c.execute("SELECT id,alive FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant:
+            return {"ok":False,"error":"植物不存在"}
+        if not plant["alive"]:
+            return {"ok":False,"error":"已死亡植物无需隔离"}
+        c.execute("UPDATE plants SET is_isolated=? WHERE id=?",(1 if isolated else 0,plant_id))
+        detail="已隔离，降低邻株传播风险" if isolated else "已解除隔离"
+        c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                  (now_utc().isoformat(),plant_id,"isolation",detail))
+        return {"ok":True,"plant_id":plant_id,"is_isolated":bool(isolated),"message":detail}
+
+
+@mcp.tool()
+def apply_preventive_care(plant_id: int, item_id: str) -> dict:
+    """使用预防护理商品，为其覆盖的病虫害提供限时风险降低；需先购买。"""
+    item=ITEMS.get(item_id)
+    if not item or item.get("kind")!="prevention":
+        return {"ok":False,"error":"该商品不是预防护理用品"}
+    with connect() as c:
+        plant=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"植物不存在或已死亡"}
+        simulate_plant(c,plant)
+        plant=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        if not plant or not plant["alive"]:
+            return {"ok":False,"error":"植物在离线补算期间已死亡"}
+        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+        if not inv or float(inv["quantity"])<1:
+            return {"ok":False,"error":"预防用品库存不足，请先到商店购买"}
+        now=now_utc()
+        expires=now+timedelta(days=float(item["duration_days"]))
+        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        for issue_id in item["prevents"]:
+            c.execute("""INSERT INTO plant_preventions(plant_id,issue_id,strength,applied_at,expires_at)
+                VALUES(?,?,?,?,?)""",(plant_id,issue_id,float(item["prevention_strength"]),now.isoformat(),expires.isoformat()))
+        c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
+                  (now.isoformat(),plant_id,"prevention",f"使用{item['name']}；覆盖{len(item['prevents'])}类风险，持续{item['duration_days']}天"))
+        return {"ok":True,"plant_id":plant_id,"item":item["name"],
+                "protected_issues":item["prevents"],"duration_days":item["duration_days"],
+                "expires_at":expires.isoformat(),"inventory_remaining":float(inv["quantity"])-1}
 
 
 @mcp.tool()
