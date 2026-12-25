@@ -89,12 +89,14 @@ def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, m
     with db.connect() as conn:
         seedling = conn.execute("SELECT status,transplanted_plant_id FROM seedlings WHERE id=?",
                                 (seedling_id,)).fetchone()
-        plant = conn.execute("SELECT species_id,age_hours,stage FROM plants WHERE id=?",
+        plant = conn.execute("SELECT species_id,age_hours,seedling_age_hours,seeded_at,stage FROM plants WHERE id=?",
                              (planted["plant_id"],)).fetchone()
     assert seedling["status"] == "transplanted"
     assert seedling["transplanted_plant_id"] == planted["plant_id"]
     assert plant["species_id"] == "marigold"
-    assert plant["age_hours"] >= 24 * 10
+    assert plant["age_hours"] == 0
+    assert plant["seedling_age_hours"] >= 24 * 10
+    assert plant["seeded_at"] == now.isoformat()
     assert plant["stage"] == "seedling"
 
 
