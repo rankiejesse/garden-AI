@@ -54,3 +54,12 @@ def test_offline_simulation_does_not_drop_time_after_30_days():
     sql,params=conn.calls[-1]
     assert params[0] == end.isoformat()
     assert params[1] == 24*65
+
+
+def test_combined_suitability_is_weighted_not_multiplicative():
+    factors = suitability_factors(SPECIES["mini_rose"],
+        {"temperature":24,"light":0.65}, water=50, nutrients=50)
+    expected=(factors["temperature"]*.35 + factors["light"]*.25 +
+              factors["water"]*.20 + factors["nutrients"]*.20)
+    assert factors["combined"] == round(expected,4)
+    assert factors["combined"] > factors["temperature"]*factors["light"]*factors["water"]*factors["nutrients"]
