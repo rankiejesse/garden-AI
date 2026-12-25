@@ -61,7 +61,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
         # Darkness is normal at night, not a stress event; score light only in daylight.
         if float(current_weather.get("light", 0)) < 0.05:
             factors["light"] = 1.0
-            factors["combined"] = factors["temperature"] * factors["water"] * factors["nutrients"]
+            factors["combined"] = (factors["temperature"]*.35 + factors["light"]*.25 + factors["water"]*.20 + factors["nutrients"]*.20)
         soil_factor = 1.0
         if soil_state:
             soil_factor = 0.55 + 0.45 * soil_suitability(soil_state, plant["species_id"])
