@@ -76,5 +76,9 @@ def suitability_factors(species, weather, water, nutrients):
     lf=max(0.0,min(1.0,float(weather["light"])/light_need))
     wf=max(0.0,min(1.0,float(water)/65))
     nf=max(0.0,min(1.0,float(nutrients)/65))
+    # Weighted suitability avoids multiplying several mild imperfections
+    # into an unrealistically catastrophic score. Multiple poor factors still
+    # compound through the weighted average and sustained-stress accumulator.
+    combined = tf*.35 + lf*.25 + wf*.20 + nf*.20
     return {"temperature":tf,"light":lf,"water":wf,"nutrients":nf,
-            "combined":tf*lf*wf*nf}
+            "combined":round(max(0.0,min(1.0,combined)),4)}
