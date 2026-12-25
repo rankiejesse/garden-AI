@@ -1,4 +1,5 @@
-"""Common ornamental-plant diseases and pests: deterministic game rules, not diagnosis advice."""
+"""Deterministic game model for common ornamental-plant diseases and pests."""
+from datetime import datetime, timezone
 
 ISSUES = {
     "powdery_mildew": {"name":"白粉病","type":"disease","symptoms":["叶片出现白色粉状斑","叶片卷曲、光合能力下降"],"risk":"闷热、通风差、昼夜温差明显","treatment":"fungicide_sulfur","progress":2.2,"health_loss":0.035},
@@ -11,16 +12,6 @@ ISSUES = {
     "whiteflies": {"name":"白粉虱","type":"pest","symptoms":["触碰植株时有白色小虫飞起","叶背有若虫并伴随蜜露"],"risk":"温暖、植株密集、通风差","treatment":"insecticidal_soap","progress":2.8,"health_loss":0.03},
     "thrips": {"name":"蓟马","type":"pest","symptoms":["花瓣出现褪色擦伤状斑纹","嫩叶畸形、花苞受损"],"risk":"温暖干燥、花苞密集","treatment":"insecticidal_soap","progress":2.6,"health_loss":0.035},
     "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"sticky_traps","progress":2.2,"health_loss":0.025},
-}
-
-TREATMENTS = {
-    "fungicide_sulfur":"杀菌剂：硫制剂（白粉病）",
-    "fungicide_bio":"生物杀菌剂（灰霉病）",
-    "fungicide_copper":"广谱杀菌剂（叶斑病）",
-    "biofungicide_trichoderma":"木霉菌生防制剂（根腐病/猝倒病）",
-    "insecticidal_soap":"园艺杀虫皂（蚜虫/白粉虱/蓟马）",
-    "miticide_soap":"叶螨防治剂（红蜘蛛）",
-    "sticky_traps":"黄色粘虫板（白粉虱/蕈蚊监测与诱捕）",
 }
 
 def issue_risk(issue_id, weather, water, ventilation, soil_state, age_hours):
@@ -43,27 +34,94 @@ def issue_risk(issue_id, weather, water, ventilation, soil_state, age_hours):
     if issue_id=="fungus_gnats": return min(55,max(0,wet*24+(humidity-60)*.3+disease_load*.12))
     return 0.0
 
+def susceptibility_multiplier(species_id, issue_id):
+    """Species/family susceptibility is a gameplay modifier, not a botanical diagnosis."""
+    from .soil import family_for
+    family=family_for(species_id)
+    values={
+        "rosaceae":{"powdery_mildew":1.35,"leaf_spot":1.35,"aphids":1.2,"spider_mites":1.2},
+        "asteraceae":{"gray_mold":1.15,"leaf_spot":1.1,"aphids":.9},
+        "solanaceae":{"whiteflies":1.25,"spider_mites":1.15},
+        "geraniaceae":{"gray_mold":1.15,"whiteflies":1.1},
+        "balsaminaceae":{"gray_mold":1.25,"damping_off":1.2},
+        "hydrangeaceae":{"gray_mold":1.2,"leaf_spot":1.15},
+        "oleaceae":{"spider_mites":1.15},
+        "lamiaceae":{"root_rot":.85,"spider_mites":1.1},
+    }
+    return float(values.get(family,{}).get(issue_id,1.0))
+
+def _prevention_strength(conn, plant_id, issue_id, timestamp):
+    try:
+        row=conn.execute("""SELECT MAX(strength) AS strength FROM plant_preventions
+            WHERE plant_id=? AND issue_id=? AND expires_at>?""",(plant_id,issue_id,timestamp)).fetchone()
+        return float(row["strength"] or 0) if row else 0.0
+    except (AttributeError, TypeError):
+        return 0.0
+
+def _transmission_pressure(conn, plant_id, issue_id, day, isolated):
+    """Nearby active cases add deterministic exposure; isolation blocks most contact spread."""
+    try:
+        target=conn.execute("""SELECT p.x_cm,p.y_cm FROM plants pl JOIN pots p ON p.id=pl.pot_id
+            WHERE pl.id=?""",(plant_id,)).fetchone()
+        if not target:
+            return 0.0
+        sources=conn.execute("""SELECT i.severity,pl.id,p.x_cm,p.y_cm,COALESCE(pl.is_isolated,0) AS isolated
+            FROM plant_issues i JOIN plants pl ON pl.id=i.plant_id
+            JOIN pots p ON p.id=pl.pot_id
+            WHERE i.issue_id=? AND i.status='active' AND pl.alive=1 AND pl.id<>?""",
+            (issue_id,plant_id)).fetchall()
+        pressure=0.0
+        for source in sources:
+            if source["isolated"]:
+                continue
+            dx=float(source["x_cm"])-float(target["x_cm"])
+            dy=float(source["y_cm"])-float(target["y_cm"])
+            distance=(dx*dx+dy*dy)**.5
+            if distance>120:
+                continue
+            roll=(plant_id*31+int(source["id"])*17+day*13+sum(map(ord,issue_id)))%100
+            if roll<55:
+                pressure+=min(18.0,float(source["severity"])*.22)*(1-distance/180)
+        return min(35.0,pressure*(.3 if isolated else 1.0))
+    except (AttributeError, TypeError, KeyError):
+        return 0.0
+
 def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, ventilation, health):
-    """Daily deterministic outbreak/progression tick. Returns updated health."""
+    """Daily deterministic progression, recurrence, prevention and nearby transmission."""
     day=int(age_hours//24)
     if day<=0 or age_hours%24!=0:
         return health
+    timestamp=weather.get("timestamp") or datetime.now(timezone.utc).isoformat()
     try:
+        plant=conn.execute("SELECT species_id,COALESCE(is_isolated,0) AS isolated FROM plants WHERE id=?",(plant_id,)).fetchone()
         active=conn.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()
     except (AttributeError, TypeError):
-        # Lightweight test/dry-run connections may not expose the issue table API.
         return health
-    if active:
-        for row in active:
-            definition=ISSUES[row["issue_id"]]
-            severity=min(100.0,float(row["severity"])+definition["progress"])
-            health=max(0.0,health-definition["health_loss"]*(severity/40))
-            conn.execute("UPDATE plant_issues SET severity=?,last_progress_day=? WHERE id=?",(severity,day,row["id"]))
+    species_id=plant["species_id"] if plant else ""
+    isolated=bool(plant["isolated"]) if plant else False
+    active_ids={row["issue_id"] for row in active}
+    for row in active:
+        definition=ISSUES[row["issue_id"]]
+        severity=min(100.0,float(row["severity"])+definition["progress"])
+        health=max(0.0,health-definition["health_loss"]*(severity/40))
+        conn.execute("UPDATE plant_issues SET severity=?,last_progress_day=? WHERE id=?",(severity,day,row["id"]))
+    if len(active)>=2:
         return health
-    # A single deterministic roll per plant/day keeps offline replay reproducible.
     candidates=[]
-    for issue_id,definition in ISSUES.items():
+    for issue_id in ISSUES:
+        if issue_id in active_ids:
+            continue
         risk=issue_risk(issue_id,weather,water,ventilation,soil_state,age_hours)
+        risk*=susceptibility_multiplier(species_id,issue_id)
+        previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
+                               (plant_id,issue_id)).fetchone()["n"]
+        risk*=1+min(.6,int(previous)*.2)
+        risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
+        protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
+        risk*=1-min(.85,protection)
+        if isolated:
+            risk*=.75
+        risk=min(90.0,max(0.0,risk))
         roll=((plant_id*37+day*53+sum(ord(ch) for ch in issue_id)*7)%100)
         if risk>=18 and roll<risk:
             candidates.append((risk-roll,issue_id))
@@ -72,5 +130,5 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
             VALUES(?,?,?,18,'active',?,?)""",(plant_id,issue_id,ISSUES[issue_id]["type"],day,day))
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
-            (weather.get("timestamp",""),plant_id,"health_issue",f"发现{ISSUES[issue_id]['name']}；请检查症状并及时处理"))
+            (timestamp,plant_id,"health_issue",f"发现{ISSUES[issue_id]['name']}；请检查症状并及时处理"))
     return health
