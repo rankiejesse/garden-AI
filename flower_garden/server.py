@@ -164,7 +164,7 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
                   (now,mother_plant_id,"propagation",f"繁殖成功，后代植株 #{child_id}；母株进入{PROPAGATION_COOLDOWN_DAYS}天冷却期"))
         return {"ok":True,"mother_plant_id":mother_plant_id,"offspring_plant_id":child_id,
                 "species":sp["name"],"method":method,"mother_score":score,
-                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,"next_available_at":now_utc().isoformat()}
+                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,"next_available_at":(now_utc()+__import__("datetime").timedelta(days=PROPAGATION_COOLDOWN_DAYS)).isoformat()}
 
 @mcp.tool()
 def water_plant(plant_id: int, amount_ml: float) -> dict:
