@@ -82,5 +82,7 @@ ITEMS.update({
     "insecticidal_soap": {"name":"园艺杀虫皂","kind":"treatment","price":13,"unit":"瓶","treats":["aphids","whiteflies","thrips"],"effectiveness":62},
     "miticide_soap": {"name":"叶螨防治剂","kind":"treatment","price":17,"unit":"瓶","treats":["spider_mites"],"effectiveness":65},
     "sticky_traps": {"name":"黄色粘虫板（10片）","kind":"treatment","price":8,"unit":"包","treats":["fungus_gnats"],"effectiveness":38},
+    "preventive_horticultural_oil": {"name":"园艺矿物油（预防护理）","kind":"prevention","price":16,"unit":"瓶","prevents":["aphids","spider_mites","whiteflies","thrips"],"duration_days":7,"prevention_strength":0.45},
+    "preventive_soil_bio": {"name":"土壤生防菌剂（预防护理）","kind":"prevention","price":19,"unit":"包","prevents":["root_rot","damping_off","fungus_gnats"],"duration_days":10,"prevention_strength":0.5},
     "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把"},
 })
