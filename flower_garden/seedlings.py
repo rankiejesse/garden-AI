@@ -1,5 +1,5 @@
 """Seedling-tray lifecycle and hardening simulation."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .catalog import SPECIES
 from .environment import environment_at
@@ -41,8 +41,7 @@ def advance_seedling(conn, seedling, now=None):
     tray=conn.execute("SELECT dome_installed FROM seedling_trays WHERE id=?",(seedling["tray_id"],)).fetchone()
     dome=bool(tray["dome_installed"]) if tray else False
     for hour in range(elapsed):
-        instant=last.replace(minute=0,second=0,microsecond=0)
-        instant=instant.replace() + __import__("datetime").timedelta(hours=hour+1)
+        instant=last.replace(minute=0,second=0,microsecond=0) + timedelta(hours=hour+1)
         weather=environment_at(instant,conn=conn)
         temp=float(weather["temperature"])
         low=float(sp["optimal_temp_min"])
