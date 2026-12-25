@@ -32,12 +32,13 @@ def accrue_facility_rent(conn, now=None):
         last = last.replace(tzinfo=now.tzinfo)
     elapsed_days = max(0.0, (now-last).total_seconds()/86400)
     tier = FLOWERHOUSE_TIERS[lease["tier"]]
-    accrued = round(elapsed_days*tier["rent_per_day"], 2)
-    if accrued:
-        conn.execute("UPDATE facility_lease SET rent_due=rent_due+?,last_accrued_at=? WHERE id=1",
-                     (accrued,now.isoformat()))
-    # Do not advance the accrual cursor when the rounded amount is zero.
-    # Otherwise frequent status polling discards sub-cent elapsed rent forever.
+    fractional = float(lease["rent_fraction"]) if "rent_fraction" in lease.keys() else 0.0
+    total = elapsed_days*tier["rent_per_day"] + fractional
+    accrued = round(total, 2)
+    remainder = total - accrued
+    conn.execute("""UPDATE facility_lease
+        SET rent_due=rent_due+?,rent_fraction=?,last_accrued_at=? WHERE id=1""",
+        (accrued,remainder,now.isoformat()))
     return accrued
 
 def facility_status(conn):
