@@ -45,7 +45,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
             soil_row = conn.execute("SELECT * FROM soil_batches WHERE id=?", (pot_row["soil_batch_id"],)).fetchone()
             if soil_row:
                 soil_factor = 0.85 + 0.15 * soil_condition(soil_row) / 100
-    except (sqlite3.OperationalError, KeyError, TypeError):
+    except (sqlite3.OperationalError, KeyError, TypeError, AttributeError):
         pass
     alive, reason = 1, None
     # Hourly deterministic environment means the same start/end state is reproducible.
