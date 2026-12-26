@@ -1414,6 +1414,89 @@ def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
                 "message":"已控制并清除该病虫害" if resolved else "严重度已下降，需继续观察并按需复治"}
 
 
+
+# Garden sketch gallery: bounded, inert SVG text; no external resources.
+def _safe_sketch(svg: str) -> str:
+    import re
+    import xml.etree.ElementTree as ET
+    if len(svg.encode("utf-8")) > 16384 or "<!" in svg or "<?" in svg:
+        raise ValueError("SVG限16KB，不允许声明、DTD或实体定义")
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ET.fromstring(svg)
+    tags = {"svg","g","path","rect","circle","ellipse","line","polyline","polygon","text","tspan","title","desc"}
+    attrs = {"viewBox","width","height","x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","d","points","fill","stroke","stroke-width","stroke-linecap","stroke-linejoin","opacity","fill-opacity","stroke-opacity","transform","font-size","text-anchor","font-weight"}
+    if root.tag not in ("svg", ns+"svg"):
+        raise ValueError("需要SVG根元素")
+    nodes = list(root.iter())
+    if len(nodes) > 256:
+        raise ValueError("最多256个图形节点")
+    for node in nodes:
+        tag = node.tag.removeprefix(ns)
+        if tag not in tags or (tag == "svg" and node is not root):
+            raise ValueError("不支持的SVG元素")
+        node.tag = tag
+        for key, value in node.attrib.items():
+            if key not in attrs or len(value)>4096 or re.search(r"url\s*\(|[\\:;@]",value,re.I):
+                raise ValueError("不支持的SVG属性或外部引用")
+    root.set("xmlns","http://www.w3.org/2000/svg")
+    root.set("width","640")
+    root.set("height","480")
+    if "viewBox" not in root.attrib:
+        root.set("viewBox","0 0 640 480")
+    return ET.tostring(root,encoding="unicode")
+
+def _sketch_table(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS garden_sketches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+        svg TEXT NOT NULL, note TEXT NOT NULL, plant_id INTEGER REFERENCES plants(id),
+        created_at TEXT NOT NULL)""")
+
+@mcp.tool()
+def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | None=None) -> dict:
+    """保存自己绘制的静态SVG花园写生。每幅16KB，最多100幅，可关联植株。"""
+    try:
+        clean = _safe_sketch(svg)
+    except (ValueError, SyntaxError) as exc:
+        return {"ok":False,"error":str(exc)}
+    if len(clean.encode("utf-8"))>16384 or not title.strip() or len(title)>80 or len(note)>500:
+        return {"ok":False,"error":"标题1至80字，寄语最多500字，SVG最多16KB"}
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _sketch_table(c)
+        if plant_id is not None and not c.execute("SELECT id FROM plants WHERE id=?",(plant_id,)).fetchone():
+            return {"ok":False,"error":"植株不存在"}
+        if c.execute("SELECT COUNT(*) FROM garden_sketches").fetchone()[0]>=100:
+            return {"ok":False,"error":"画册已满，请先删除旧画"}
+        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at) VALUES(?,?,?,?,?)",
+                      (title.strip(),clean,note,plant_id,now_utc().isoformat()))
+        return {"ok":True,"sketch_id":cur.lastrowid}
+
+@mcp.tool()
+def list_garden_sketches() -> dict:
+    """查看写生画册目录，不返回SVG正文。"""
+    with connect() as c:
+        _sketch_table(c)
+        return {"ok":True,"sketches":[dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at FROM garden_sketches ORDER BY id DESC")]}
+
+@mcp.tool()
+def get_garden_sketch(sketch_id: int) -> dict:
+    """获取一幅写生的SVG文本，前端应作为隔离图片渲染，不插入HTML。"""
+    with connect() as c:
+        _sketch_table(c)
+        row=c.execute("SELECT * FROM garden_sketches WHERE id=?",(sketch_id,)).fetchone()
+        return {"ok":True,"mime_type":"image/svg+xml",**dict(row)} if row else {"ok":False,"error":"画作不存在"}
+
+@mcp.tool()
+def delete_garden_sketch(sketch_id: int, confirm: bool=False) -> dict:
+    """确认后永久删除画作，释放画册空间。"""
+    if not confirm:
+        return {"ok":False,"confirmation_required":True}
+    with connect() as c:
+        _sketch_table(c)
+        cur=c.execute("DELETE FROM garden_sketches WHERE id=?",(sketch_id,))
+        return {"ok":bool(cur.rowcount),"sketch_id":sketch_id}
+
+
 warehouse.register(mcp, lambda: now_utc(), ledger, balance)
 register_seasons(mcp, _plant, ledger, lambda: now_utc())
 
