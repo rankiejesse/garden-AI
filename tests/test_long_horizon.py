@@ -25,7 +25,7 @@ def _make_plant(conn, species_id, start):
     return plant_id, soil_id
 
 
-def test_three_year_perennial_cycle_survives_winter_and_recovers(tmp_path, monkeypatch):
+def test_three_year_perennial_cycle_respects_lifespan(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "three_year_garden.sqlite3")
     db.init_db()
     monkeypatch.setattr(engine, "advance_plant_health", lambda *args: args[-1])
@@ -76,13 +76,12 @@ def test_three_year_perennial_cycle_survives_winter_and_recovers(tmp_path, monke
             "spring_wakeups": wakeups,
             "last_wakeup_year": final["last_season_year"],
         })
-        assert final["alive"] == 1, final["death_reason"]
-        assert final["health"] > 50
-        assert final["root_health"] > 40
-        assert wakeups >= 2, f"expected repeated spring recovery, got {wakeups}"
-        assert dormancies >= 2, f"expected repeated winter dormancy, got {dormancies}"
-        assert final["last_season_year"] >= 2028
-        assert final["age_hours"] >= 3 * 365 * 24 - 24
+        from flower_garden.lifecycle import LIFESPANS
+        assert final["alive"] == 0
+        assert final["age_hours"] >= LIFESPANS["rose"] * 24
+        assert final["age_hours"] < (LIFESPANS["rose"] + 2) * 24
+        assert wakeups >= 1
+        assert dormancies >= 1
         assert min(soil["nitrogen"], soil["phosphorus"], soil["potassium"],
                    soil["organic_matter"]) >= 0
 

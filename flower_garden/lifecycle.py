@@ -5,6 +5,14 @@ approximations and must not be used as real horticultural advice.
 """
 from .catalog import SPECIES
 
+# Total real-time days from planting, including recovery and time holding blooms.
+LIFESPANS = {
+    "daisy":180, "geranium":240, "begonia":210, "african_daisy":180,
+    "chrysanthemum":240, "lavender":360, "rose":540, "mini_rose":420,
+    "hydrangea":480, "jasmine":540, "gardenia":600, "tulip":150,
+    "hyacinth":180, "narcissus":240, "freesia":180, "cyclamen":300,
+}
+
 def lifecycle_profile(species_id):
     sp = SPECIES[species_id]
     growth = sp["growth_type"]
@@ -21,6 +29,8 @@ def lifecycle_profile(species_id):
 
 def phase_for_age(species_id, age_days):
     sp = SPECIES[species_id]
+    if species_id in LIFESPANS and age_days >= LIFESPANS[species_id]:
+        return "dead"
     profile = lifecycle_profile(species_id)
     maturity = float(sp["days_to_maturity"])
     if age_days < min(2.0, maturity * .10):
@@ -90,3 +100,4 @@ def seasonal_profile(species_id):
         "geophyte": growth in ("bulb_perennial", "corm_perennial", "tuber_perennial"),
         "cold_tolerance_c": COLD_TOLERANCE_C.get(species_id, -3.0),
     }
+

@@ -1,3 +1,6 @@
+from . import storage as warehouse
+from .lifecycle import LIFESPANS
+from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
@@ -60,6 +63,8 @@ def facility_status(conn):
 def get_garden_status() -> dict:
     """查看资金、库存、花盆和植物；先补算离线生长。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        warehouse.settle(c,now_utc(),ledger)
         accrue_facility_rent(c)
         current_facility=facility_status(c)
     simulate_all()
@@ -74,7 +79,7 @@ def get_garden_status() -> dict:
             item["plants"]=[{"id":p["id"],"species_id":p["species_id"],"alive":bool(p["alive"])}
                             for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(item["id"],))]
             pots.append(item)
-        return {"coins":balance(c),"facility":current_facility,
+        return {"coins":balance(c),"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
           "pots":pots,
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
@@ -111,6 +116,7 @@ def purchase_garden_extra(kind: str, name: str, target_id: int=0) -> dict:
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         _economy_table(c)
+        warehouse.settle(c,now_utc(),ledger)
         if kind=="packaging" and not c.execute("SELECT 1 FROM bouquets WHERE id=? AND status='inventory'",(target_id,)).fetchone():
             return {"ok":False,"error":"需要未出售的花束"}
         if kind=="memorial" and not c.execute("SELECT 1 FROM dried_flowers WHERE id=?",(target_id,)).fetchone():
@@ -150,6 +156,7 @@ def enter_flower_exhibition(flower_id: int) -> dict:
         if not f: return {"ok":False,"error":"需要库存鲜花"}
         if c.execute("SELECT 1 FROM economy_assets WHERE kind='exhibition' AND target_id=?",(flower_id,)).fetchone():
             return {"ok":False,"error":"已参展"}
+        f=fresh(f,now_utc())
         if balance(c)<20: return {"ok":False,"error":"花币不足"}
         grade="金奖" if f["score"]>=95 else ("银奖" if f["score"]>=85 else ("铜奖" if f["score"]>=75 else "参展纪念"))
         c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,20,?)",(grade,flower_id,now_utc().isoformat()))
@@ -782,8 +789,11 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
                          VALUES(?,?,?,?,?,?,?,?,?)""",
                       (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0,sp["root_volume_l"]))
         child_id=cur.lastrowid
-        c.execute("INSERT INTO cultivars SELECT ?,name,color,form,scent,resistance,?,NULL FROM cultivars WHERE plant_id=?",
+        copied=c.execute("INSERT INTO cultivars SELECT ?,name,color,form,scent,resistance,?,NULL FROM cultivars WHERE plant_id=?",
                   (child_id,mother_plant_id,mother_plant_id))
+        if not copied.rowcount:
+            c.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,?,NULL)",
+                      (child_id,sp["name"],*genes(c,mother_plant_id),mother_plant_id))
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(child_id,destination_pot_id))
         # Successful propagation costs the mother a little condition and starts a long recovery period.
         c.execute("UPDATE plants SET last_propagated_at=?,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
@@ -891,6 +901,9 @@ def inspect_plant(plant_id: int) -> dict:
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
+        result["color"]=genes(c,plant_id)[0]
+        result["lifespan_days"]=LIFESPANS.get(result["species_id"])
+        result["holding_flowers"]=bool(result["alive"] and result["flower_count"])
         result["is_isolated"]=bool(result.get("is_isolated",0))
         result["recovery_status"]={
             "recovery_progress":round(float(result.get("recovery_progress",0)),2),
@@ -931,6 +944,8 @@ def preserve_flower(flower_id: int, dedication: str, image_url: str = None) -> d
         if not image_url:
             image_url=None
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        warehouse.settle(c,now_utc(),ledger)
         flower=c.execute("SELECT * FROM flowers WHERE id=?",(flower_id,)).fetchone()
         if not flower:
             return {"ok":False,"error":"找不到这朵花"}
@@ -966,16 +981,21 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
     """收获花朵，每朵独立评分并永久保存评分。"""
     if flower_count<1 or flower_count>20: return {"ok":False,"error":"数量须在1到20之间"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        warehouse.settle(c,now_utc(),ledger)
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p["alive"] or p["stage"]!="flowering": return {"ok":False,"error":"尚未进入花期或植物已死亡"}
         if p["flower_count"]<flower_count: return {"ok":False,"error":"可采收花朵不足"}
+        room = warehouse.storage(c,now_utc())
+        if flower_count > room["available"]:
+            return dict(ok=False,error="仓库空间不足，花仍留在植株上",warehouse=room)
         scores=[]
         flower_ids=[]
         for i in range(flower_count):
-            variation=((plant_id*17+i*13)%15)-7
+            variation=((plant_id*17+(p["flower_count"]-1-i)*13)%15)-7
             score=harvest_score(p["species_id"],p["health"],damage=max(0,8-variation),
               openness=82+variation,form=84+variation,color=86+variation,size=80+variation)
             scores.append(score)
@@ -1047,6 +1067,10 @@ def _assemble(flower_ids, recipe_id, commit):
         rows=c.execute(f"SELECT * FROM flowers WHERE id IN ({marks})",flower_ids).fetchall()
         if len(rows)!=len(flower_ids) or any(x["status"]!="inventory" for x in rows):
             return {"ok":False,"error":"花朵不存在或已使用"}
+        now = now_utc()
+        rows = [fresh(r,now) for r in rows]
+        if any(r["score"]<=0 for r in rows):
+            return dict(ok=False,error="花材已枯萎")
         prices = {key:market_price(key,c) for key in {r["species_id"] for r in rows}}
         colors = [genes(c,r["plant_id"])[0] for r in rows] if recipe["colors"] else []
         quote = bouquet_quote(rows, recipe, prices, colors)
@@ -1071,24 +1095,21 @@ def _assemble(flower_ids, recipe_id, commit):
 
 @mcp.tool()
 def sell_bouquet(bouquet_id: int) -> dict:
-    """出售库存花束并入账。"""
+    """寄售鲜花束，随机1至3天后成交。用 get_warehouse 查询和结算。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        b=c.execute("SELECT * FROM bouquets WHERE id=? AND status='inventory'",(bouquet_id,)).fetchone()
-        if not b: return {"ok":False,"error":"花束不存在或已售出"}
+        now = now_utc()
+        warehouse.settle(c,now,ledger)
         _economy_table(c)
-        wraps = c.execute("SELECT name FROM economy_assets WHERE kind='packaging' AND target_id=?", (bouquet_id,))
-        bonus = max((WRAPS.get(row["name"], 0) for row in wraps), default=0)
-        revenue = round(float(b["actual_price"]) * (1 + bonus), 2)
-        new_balance=ledger(c,"sale",f"出售花束 #{bouquet_id}",revenue)
-        c.execute("UPDATE bouquets SET status='sold',actual_price=? WHERE id=?",(revenue,bouquet_id))
-        return {"ok":True,"bouquet_id":bouquet_id,"revenue":revenue,"packaging_bonus":bonus,"balance":new_balance}
+        return warehouse.consign(c,bouquet_id,now)
 
 @mcp.tool()
 def get_transactions(limit: int=20) -> list[dict]:
     """查看最近经营流水。"""
     limit=max(1,min(100,limit))
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        warehouse.settle(c,now_utc(),ledger)
         return [dict(x) for x in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?",(limit,))]
 
 
@@ -1370,6 +1391,7 @@ def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
                 "message":"已控制并清除该病虫害" if resolved else "严重度已下降，需继续观察并按需复治"}
 
 
+warehouse.register(mcp, lambda: now_utc(), ledger, balance)
 register_seasons(mcp, _plant, ledger, lambda: now_utc())
 
 if __name__ == "__main__":

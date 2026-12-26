@@ -3,6 +3,7 @@ from datetime import timedelta, timezone
 from random import Random
 
 from .db import connect
+from .fair import PALETTES, draw_color, fresh, premiums, qualifies, rush_orders, shows
 from .catalog import SPECIES
 from .lifecycle import garden_season
 
@@ -29,7 +30,8 @@ def calendar(now):
             orders.append({"id":"fest-"+date.isoformat(), "title":title,
                            "min_score":75, "bonus":18})
     return {"season":season, "name":name, "species_id":species, "traits":traits,
-            "seed_item":"seed_"+species, "orders":orders}
+            "seed_item":"seed_"+species, "orders":orders,
+            "rush_orders":rush_orders(now), "shows":shows(now), "premiums":premiums(now)}
 
 
 def genes(c, plant_id):
@@ -37,9 +39,10 @@ def genes(c, plant_id):
                     (plant_id,)).fetchone()
     if row:
         return list(row)
-    rng = Random(plant_id)
-    return [rng.choice(values) for values in (
-        ["金黄","粉红","白色","橘红"], ["单瓣","半重瓣","重瓣"],
+    plant = c.execute("SELECT species_id,planted_at FROM plants WHERE id=?",(plant_id,)).fetchone()
+    rng = Random(f"{plant_id}:{plant['planted_at']}")
+    color = draw_color(plant["species_id"],rng)
+    return [color]+[rng.choice(values) for values in ( ["单瓣","半重瓣","重瓣"],
         ["淡香","无香","清甜"], [0,2,4,6])]
 
 
@@ -47,13 +50,17 @@ def register_seasons(mcp, plant, ledger, clock):
     @mcp.tool()
     def get_season_board() -> dict:
         """查看当季限定、订单、可用鲜花和已培育品种。"""
-        board = calendar(clock())
+        now = clock()
+        board = calendar(now)
         with connect() as c:
-            for order in board["orders"]:
+            for show in board["shows"]:
+                show["entered"] = bool(c.execute("SELECT 1 FROM fair_results WHERE event=?", (show["id"],)).fetchone())
+            board["results"] = [dict(r) for r in c.execute("SELECT * FROM fair_results ORDER BY entered DESC LIMIT 10")]
+            for order in board["orders"]+board["rush_orders"]:
                 order["fulfilled"] = bool(c.execute(
                     "SELECT 1 FROM fulfilled_orders WHERE order_id=?", (order["id"],)).fetchone())
-            board["flowers"] = [dict(r) for r in c.execute(
-                "SELECT id,plant_id,species_id,score FROM flowers WHERE status='inventory'")]
+            board["flowers"] = [fresh(r,now) for r in c.execute(
+                "SELECT id,plant_id,species_id,score,harvested_at FROM flowers WHERE status='inventory'")]
             for flower in board["flowers"]:
                 flower["color"] = genes(c,flower["plant_id"])[0]
             board["cultivars"] = [dict(r) for r in c.execute("SELECT * FROM cultivars")]
@@ -85,19 +92,22 @@ def register_seasons(mcp, plant, ledger, clock):
             if (len(rows)!=2 or rows[0]["species_id"]!=rows[1]["species_id"]
                     or rows[0]["plant_id"]==rows[1]["plant_id"]):
                 return {"ok":False, "error":"需要同种、不同株的两朵库存花"}
+            if any(fresh(r,clock())["score"]<=0 for r in rows):
+                return dict(ok=False,error="枯萎花材不能杂交")
             parents = [r["plant_id"] for r in rows]
             rng = Random(f"{rows[0]['id']}:{rows[1]['id']}")
             a,b = [genes(c,p) for p in parents]
             traits = [rng.choice(pair) for pair in zip(a[:3], b[:3])]
-            if rng.random() < .1:
-                traits[0] = "双色渐变"
+            mutated = rng.random() < .1
+            if mutated:
+                traits[0] = draw_color(rows[0]["species_id"],rng,(a[0],b[0]))
             resistance = min(20, max(0, round((a[3]+b[3])/2)+rng.randint(-2,3)))
             result = plant(c, rows[0]["species_id"], pot_id, False)
             if result["ok"]:
                 c.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,?,?)",
                           (result["plant_id"], name, *traits, resistance, *parents))
                 c.execute("UPDATE flowers SET status='bred' WHERE id IN (?,?)", (first_id,second_id))
-                result.update(cultivar=name, traits=traits, resistance=resistance, parents=parents)
+                result.update(mutated=mutated,cultivar=name, traits=traits, resistance=resistance, parents=parents)
             return result
 
     @mcp.tool()
@@ -110,9 +120,84 @@ def register_seasons(mcp, plant, ledger, clock):
             if not order or c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?", (order_id,)).fetchone():
                 return {"ok":False, "error":"订单已完成或不在有效期"}
             f = c.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'", (flower_id,)).fetchone()
+            f = fresh(f,now) if f else None
             if not f or f["score"] < order["min_score"]:
                 return {"ok":False, "error":"需要符合评分要求的库存花"}
             reward = round(SPECIES[f["species_id"]]["base_flower_price"]*f["score"]/100 + order["bonus"], 2)
             c.execute("INSERT INTO fulfilled_orders VALUES(?,?,?,?)",(order_id,flower_id,reward,now.isoformat()))
             c.execute("UPDATE flowers SET status='delivered' WHERE id=?", (flower_id,))
             return {"ok":True, "reward":reward, "balance":ledger(c,"sale",order["title"],reward)}
+
+    @mcp.tool()
+    def color_guide(species_id: str = "") -> dict:
+        """查看各品种普通植株花色百分比。杂交有10%概率从双亲以外花色按权重抽取。"""
+        if species_id and species_id not in PALETTES:
+            return dict(ok=False,error="未知品种")
+        return {k:dict(name=SPECIES[k]["name"],percent=v) for k,v in PALETTES.items()
+                if not species_id or k==species_id}
+
+    def select(c, ids, count, now):
+        if len(ids)!=count or len(set(ids))!=count:
+            return []
+        flowers = []
+        for key in ids:
+            row = c.execute("""SELECT f.*,v.parent_b AS bred FROM flowers f
+                LEFT JOIN cultivars v ON v.plant_id=f.plant_id
+                WHERE f.id=? AND f.status='inventory'""",(key,)).fetchone()
+            if not row:
+                return []
+            f = fresh(row,now)
+            f["color"] = genes(c,f["plant_id"])[0]
+            flowers.append(f)
+        return flowers
+
+    @mcp.tool()
+    def fulfill_rush_order(order_id: str, flower_ids: list[int]) -> dict:
+        """按季节板急单一次交齐指定散花，每朵单独验分，立即结算。"""
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            now = clock()
+            order = next((o for o in rush_orders(now) if o["id"]==order_id),None)
+            if not order or c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?",(order_id,)).fetchone():
+                return dict(ok=False,error="急单已过期或已完成")
+            flowers = select(c,flower_ids,order["count"],now)
+            if not flowers or any(f["species_id"]!=order["species_id"] or
+                    f["score"]<order["min_score"] for f in flowers):
+                return dict(ok=False,error="数量、品种或新鲜度不符合要求")
+            colors = {f["color"] for f in flowers}
+            if (order["same_color"] and len(colors)!=1) or (order["color"] and colors!={order["color"]}):
+                return dict(ok=False,error="花色不符合要求")
+            base = SPECIES[order["species_id"]]["base_flower_price"]
+            reward = round(base*sum(f["score"] for f in flowers)/100+order["bonus"],2)
+            c.execute("INSERT INTO fulfilled_orders VALUES(?,?,?,?)",(order_id,flower_ids[0],reward,now.isoformat()))
+            c.executemany("UPDATE flowers SET status='delivered' WHERE id=?",[(i,) for i in flower_ids])
+            return dict(ok=True,reward=reward,balance=ledger(c,"sale",order["title"],reward))
+
+    @mcp.tool()
+    def enter_weekly_show(event_id: str, flower_ids: list[int]) -> dict:
+        """周赛按平均鲜度品质即时评奖。每场限一次，每朵限一次周赛，赛后可售。"""
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            now = clock()
+            event = next((s for s in shows(now) if s["id"]==event_id),None)
+            if not event or c.execute("SELECT 1 FROM fair_results WHERE event=?",(event_id,)).fetchone():
+                return dict(ok=False,error="比赛已结束或已报名")
+            flowers = select(c,flower_ids,event["count"],now)
+            if not flowers or not qualifies(event["theme"],flowers):
+                return dict(ok=False,error=event["rule"])
+            if any(f["score"]<=0 or c.execute("SELECT 1 FROM fair_entries WHERE flower_id=?",
+                    (f["id"],)).fetchone() for f in flowers):
+                return dict(ok=False,error="花材已枯萎或已参加花展")
+            if c.execute("SELECT coins FROM account WHERE id=1").fetchone()[0]<event["fee"]:
+                return dict(ok=False,error="报名费不足")
+            score = round(sum(f["score"] for f in flowers)/len(flowers),2)
+            rank = sum(score<line for line in event["thresholds"])
+            grade = ["金奖","银奖","铜奖","参展纪念"][rank]
+            prize = (event["prizes"]+[0])[rank]
+            c.execute("INSERT INTO fair_results VALUES(?,?,?,?,?,?)",
+                      (event_id,event["title"],grade,score,prize,now.isoformat()))
+            c.executemany("INSERT INTO fair_entries VALUES(?,?)",[(i,event_id) for i in flower_ids])
+            balance = ledger(c,"exhibition",event["title"],-event["fee"])
+            if prize:
+                balance = ledger(c,"prize",grade,prize)
+            return dict(ok=True,grade=grade,prize=prize,score=score,balance=balance,fee=event["fee"])

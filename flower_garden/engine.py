@@ -1,7 +1,8 @@
 from datetime import datetime, timezone, timedelta
 import sqlite3
 from .catalog import SPECIES
-from .lifecycle import phase_for_age, garden_season, seasonal_profile
+from .fair import premiums
+from .lifecycle import LIFESPANS, phase_for_age, garden_season, seasonal_profile
 from .environment import environment_at, suitability_factors, balcony_settings
 from .plant_health import advance_plant_health
 from .soil import soil_condition, soil_suitability
@@ -83,6 +84,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
     hemisphere = str(settings.get("hemisphere", "north"))
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
+    held = int(plant["held_hours"]) if "held_hours" in plant.keys() else 0
     soil_state = None
     soil_batch_id = None
     try:
@@ -118,6 +120,10 @@ def simulate_plant(conn, plant, now=None, weather=None):
         if "frost_cover" in cover_ids and float(current_weather.get("temperature",22))<12:
             current_weather["temperature"]+=3.0
         age += 1
+        # Freeze the reproductive clock only. Weather, water and health keep advancing.
+        if sp["growth_type"] != "annual" and flower_count and previous_phase == "flowering":
+            held += 1
+        bloom_age = (age-held)/24
         local_instant = instant + timedelta(hours=8)
         season = garden_season(local_instant, hemisphere)
         winter_month = season == "winter"
@@ -145,7 +151,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
             roots -= min(.008, cold_excess*.0003)
         elif season in ("spring", "summer") and winter_damage > 0:
             winter_damage = max(0.0, winter_damage - .006)
-        lifecycle_dormant = seasonal["geophyte"] and phase_for_age(plant["species_id"], age/24) == "dormancy"
+        lifecycle_dormant = seasonal["geophyte"] and phase_for_age(plant["species_id"], bloom_age) == "dormancy"
         dormant = season_state == "dormant" or lifecycle_dormant
         water_use = (0.22 + sp["water_need"] * 0.42) * (.32 if dormant else 1.0)
         nutrient_use = (0.012 + sp["nutrient_need"] * 0.018) * (.25 if dormant else 1.0)
@@ -230,12 +236,19 @@ def simulate_plant(conn, plant, now=None, weather=None):
                 resilience = clamp(resilience - .025 * active_count, 35, 100)
                 recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
-        phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], age_days)
-        if phase == "flowering" and previous_phase != "flowering":
+        phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], bloom_age)
+        if plant["species_id"] in LIFESPANS and age/24 >= LIFESPANS[plant["species_id"]]:
+            phase = "dead"
+            flower_count = 0
+        elif sp["growth_type"] == "annual" and phase in ("senescence", "dead"):
+            flower_count = 0
+        elif flower_count and season_state != "dormant":
+            phase = "flowering"
+        if phase == "flowering" and previous_phase != "flowering" and not flower_count:
             flower_count += max(1, int(round(health / 35)))
         previous_phase = phase
         if phase == "dead":
-            alive, reason = 0, "一年生植物完成花期并自然衰老"
+            alive, reason = 0, "植物达到寿命并自然衰老"
             break
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
@@ -249,13 +262,13 @@ def simulate_plant(conn, plant, now=None, weather=None):
                  soil_state["organic_matter"],soil_batch_id))
         except (sqlite3.OperationalError, KeyError, TypeError):
             pass
-    conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, stage=?, health=?, water=?,
+    conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, held_hours=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
       recovery_progress=?,resilience=?,leaf_damage=?,season_state=?,dormancy_hours=?,
       winter_damage=?,last_season_year=?,
       death_reason=COALESCE(?,death_reason) WHERE id=?""",
-      (now.isoformat(), age, phase, health, water, nutrients, stress, severe, alive, flower_count,
+      (now.isoformat(), age, held, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
        season_state, dormancy_hours, winter_damage, last_season_year, reason, plant["id"]))
     if reason:
@@ -286,4 +299,4 @@ def market_price(species_id, conn):
     since = (now_utc()-timedelta(days=7)).isoformat()
     count = conn.execute("SELECT COUNT(*) n FROM flowers WHERE species_id=? AND harvested_at>=?",
                          (species_id, since)).fetchone()["n"]
-    return round(base*max(.55, 1-count*.025), 2)
+    return round(base*premiums(now_utc()).get(species_id,1)*max(.55, 1-count*.025), 2)

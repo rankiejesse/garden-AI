@@ -6,6 +6,8 @@ from flower_garden import db, server, engine
 
 def _prepare_scenario(tmp_path, monkeypatch, species_id, days, lease=False):
     monkeypatch.setattr(db,"DB_PATH",tmp_path/f"{species_id}-{days}.sqlite3")
+    from flower_garden import storage
+    monkeypatch.setattr(storage,"randint",lambda a,b:2)
     db.init_db()
     clock=[datetime(2026,6,1,tzinfo=timezone.utc)]
     monkeypatch.setattr(server,"now_utc",lambda:clock[0])
@@ -56,7 +58,7 @@ def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False):
             assert bouquet["ok"],bouquet
             sold=server.sell_bouquet(bouquet["bouquet_id"])
             assert sold["ok"],sold
-            harvests.append({"day":day,"flowers":count,"revenue":sold["revenue"],"score":bouquet["score"]})
+            harvests.append({"day":day,"flowers":count,"id":bouquet["bouquet_id"],"score":bouquet["score"]})
         if float(plant["nutrients"])<34:
             inventory={row["item_id"]:row["quantity"] for row in server.get_inventory()}
             if inventory.get("nutrient_balanced",0)<1:
@@ -64,6 +66,10 @@ def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False):
                 fertilizer_purchases+=1
             assert server.apply_nutrient(plant_id,100,"nutrient_balanced")["ok"]
         assert server.water_plant(plant_id,150)["ok"]
+    server.get_transactions()
+    with db.connect() as c:
+        for item in harvests:
+            item["revenue"]=c.execute("SELECT revenue FROM consignments WHERE bouquet_id=?",(item["id"],)).fetchone()[0] or 0
     final=server.inspect_plant(plant_id)
     with db.connect() as conn:
         balance=float(conn.execute("SELECT coins FROM account WHERE id=1").fetchone()["coins"])
