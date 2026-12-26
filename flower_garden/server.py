@@ -1,4 +1,5 @@
 from . import storage as warehouse
+from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
@@ -154,6 +155,7 @@ def enter_flower_exhibition(flower_id: int) -> dict:
         if not f: return {"ok":False,"error":"需要库存鲜花"}
         if c.execute("SELECT 1 FROM economy_assets WHERE kind='exhibition' AND target_id=?",(flower_id,)).fetchone():
             return {"ok":False,"error":"已参展"}
+        f=fresh(f,now_utc())
         if balance(c)<20: return {"ok":False,"error":"花币不足"}
         grade="金奖" if f["score"]>=95 else ("银奖" if f["score"]>=85 else ("铜奖" if f["score"]>=75 else "参展纪念"))
         c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,20,?)",(grade,flower_id,now_utc().isoformat()))
@@ -786,8 +788,11 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
                          VALUES(?,?,?,?,?,?,?,?,?)""",
                       (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0,sp["root_volume_l"]))
         child_id=cur.lastrowid
-        c.execute("INSERT INTO cultivars SELECT ?,name,color,form,scent,resistance,?,NULL FROM cultivars WHERE plant_id=?",
+        copied=c.execute("INSERT INTO cultivars SELECT ?,name,color,form,scent,resistance,?,NULL FROM cultivars WHERE plant_id=?",
                   (child_id,mother_plant_id,mother_plant_id))
+        if not copied.rowcount:
+            c.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,?,NULL)",
+                      (child_id,sp["name"],*genes(c,mother_plant_id),mother_plant_id))
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(child_id,destination_pot_id))
         # Successful propagation costs the mother a little condition and starts a long recovery period.
         c.execute("UPDATE plants SET last_propagated_at=?,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
@@ -895,6 +900,8 @@ def inspect_plant(plant_id: int) -> dict:
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
+        result["color"]=genes(c,plant_id)[0]
+        result["holding_flowers"]=bool(result["alive"] and result["flower_count"])
         result["is_isolated"]=bool(result.get("is_isolated",0))
         result["recovery_status"]={
             "recovery_progress":round(float(result.get("recovery_progress",0)),2),
@@ -986,7 +993,7 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
         scores=[]
         flower_ids=[]
         for i in range(flower_count):
-            variation=((plant_id*17+i*13)%15)-7
+            variation=((plant_id*17+(p["flower_count"]-1-i)*13)%15)-7
             score=harvest_score(p["species_id"],p["health"],damage=max(0,8-variation),
               openness=82+variation,form=84+variation,color=86+variation,size=80+variation)
             scores.append(score)
@@ -1058,6 +1065,10 @@ def _assemble(flower_ids, recipe_id, commit):
         rows=c.execute(f"SELECT * FROM flowers WHERE id IN ({marks})",flower_ids).fetchall()
         if len(rows)!=len(flower_ids) or any(x["status"]!="inventory" for x in rows):
             return {"ok":False,"error":"花朵不存在或已使用"}
+        now = now_utc()
+        rows = [fresh(r,now) for r in rows]
+        if any(r["score"]<=0 for r in rows):
+            return dict(ok=False,error="花材已枯萎")
         prices = {key:market_price(key,c) for key in {r["species_id"] for r in rows}}
         colors = [genes(c,r["plant_id"])[0] for r in rows] if recipe["colors"] else []
         quote = bouquet_quote(rows, recipe, prices, colors)

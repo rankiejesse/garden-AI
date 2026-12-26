@@ -110,6 +110,13 @@ CREATE TABLE IF NOT EXISTS cultivars (
  color TEXT NOT NULL, form TEXT NOT NULL, scent TEXT NOT NULL,
  resistance INTEGER NOT NULL, parent_a INTEGER, parent_b INTEGER
 );
+CREATE TABLE IF NOT EXISTS fair_results (
+ event TEXT PRIMARY KEY, title TEXT NOT NULL, grade TEXT NOT NULL, score REAL NOT NULL,
+ prize INTEGER NOT NULL, entered TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fair_entries (
+ flower_id INTEGER PRIMARY KEY REFERENCES flowers(id), event TEXT REFERENCES fair_results(event)
+);
 CREATE TABLE IF NOT EXISTS fulfilled_orders (
  order_id TEXT PRIMARY KEY, flower_id INTEGER UNIQUE REFERENCES flowers(id),
  reward REAL NOT NULL, fulfilled_at TEXT NOT NULL
@@ -186,6 +193,7 @@ def init_db():
         # Additive migrations preserve existing gardens and their history.
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
         plant_additions = {
+            "held_hours": "INTEGER NOT NULL DEFAULT 0",
             "last_propagated_at": "TEXT",
             "seeded_at": "TEXT",
             "seedling_age_hours": "REAL NOT NULL DEFAULT 0",

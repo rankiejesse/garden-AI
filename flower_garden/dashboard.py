@@ -8,7 +8,8 @@ from .catalog import SPECIES
 from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
-from .seasons import calendar
+from .seasons import calendar, genes
+from .fair import fresh
 
 STYLE = """
 *{box-sizing:border-box}body{background:#faf8f1;color:#254639;font:16px/1.65 system-ui;margin:0}
@@ -59,6 +60,10 @@ def render(c):
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
             stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
             parts.append(f'<p><b>{name}</b>　{stage}</p>')
+            if p["alive"]:
+                tone = escape(genes(c,p["id"])[0])
+                held = f' · 留花 {p["flower_count"]} 朵，采完恢复花期进度' if p["flower_count"] else ""
+                parts.append(f'<small>{tone}{held}</small>')
             if p["name"]:
                 parts.append(f'<small>{escape(p["color"])} · {escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')
             for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
@@ -67,6 +72,9 @@ def render(c):
     now = now_utc()
     room = storage(c,now)
     parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
+    for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):
+        f = fresh(row,now)
+        parts.append(f'<p>#{f["id"]} {SPECIES[f["species_id"]]["name"]} · {escape(genes(c,f["plant_id"])[0])} · {f["score"]:g} 分</p>')
     for b in c.execute("""SELECT b.*,s.due FROM bouquets b LEFT JOIN consignments s
                            ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
         state = "待售" if not b["due"] else "寄售 · "+escape(b["due"][:10])+" UTC 到期"
@@ -80,6 +88,19 @@ def render(c):
         done = c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?", (o["id"],)).fetchone()
         state = "已交付" if done else f'单花 ≥ {o["min_score"]} 分 · 奖金 {o["bonus"]}'
         parts.append(f'<p>{o["title"]}　{state}</p>')
+    if board["premiums"]:
+        parts.append("<h2>节日行情</h2>"+ "　".join(f'{SPECIES[k]["name"]} ×{v}' for k,v in board["premiums"].items()))
+    parts.append("<h2>限时委托</h2><small>北京时间 · 散花每满一天减 3 分</small><section>")
+    for o in board["rush_orders"]:
+        done = c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?",(o["id"],)).fetchone()
+        state = "已交付" if done else o["deadline"][5:16].replace("T"," ")+" 截止"
+        parts.append(f'<article><b>{o["title"]}</b><p>{o["requirement"]}</p>每朵 ≥ {o["min_score"]} 分 · 另奖 {o["bonus"]}<p>{state}</p></article>')
+    parts.append("</section><h2>本周花展</h2><section>")
+    for show in board["shows"]:
+        result = c.execute("SELECT grade FROM fair_results WHERE event=?",(show["id"],)).fetchone()
+        state = result[0] if result else f'报名 {show["fee"]} · 金奖 {show["prizes"][0]} 花币'
+        parts.append(f'<article><b>{show["title"]}</b><p>{show["rule"]} · {show["count"]} 朵</p>{state}</article>')
+    parts.append("</section><small>周一零点换赛 · 平均分 88 / 83 / 76 获金 / 银 / 铜奖</small>")
     parts.append('<details><summary>干花与纪念</summary>')
     for d in c.execute("SELECT id,dedication FROM dried_flowers ORDER BY id DESC"):
         frames = [a["name"] for a in assets if a["kind"]=="memorial" and a["target_id"]==d["id"]]

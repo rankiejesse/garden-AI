@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from random import randint
 
 from .db import connect
+from .fair import fresh
 from .seasons import WRAPS
 
 RENT = {60: 20, 150: 45, 400: 100}
@@ -74,6 +75,17 @@ def settle(c, now, ledger):
 
 
 def register(mcp, clock, ledger, balance):
+    @mcp.tool()
+    def clear_wilted_flowers() -> dict:
+        """清理全部零分散花，释放仓位。想留纪念的请先制成干花。"""
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            now = clock()
+            ids = [f["id"] for f in c.execute("SELECT * FROM flowers WHERE status='inventory'")
+                   if fresh(f,now)["score"]<=0]
+            c.executemany("UPDATE flowers SET status='spoiled' WHERE id=?",[(i,) for i in ids])
+            return dict(ok=True,cleared=ids,warehouse=storage(c,now))
+
     @mcp.tool()
     def get_warehouse() -> dict:
         """结算到期寄售，查询仓位、花束评分、月租、小屋与永久收藏。"""
