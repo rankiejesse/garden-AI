@@ -62,7 +62,7 @@ class Fair(TestCase):
         from flower_garden.fair import rush_orders
         for hour in range(120*30):
             self.now=datetime(2026,6,1,tzinfo=timezone.utc)+timedelta(hours=hour)
-            if rush_orders(self.now) and rush_orders(self.now)[0]["hours"]==4:
+            if rush_orders(self.now) and rush_orders(self.now)[0]["hours"]==24:
                 break
         else:
             self.skipTest("no collector window in this interval")
@@ -77,9 +77,9 @@ class Fair(TestCase):
         with db.connect() as c:
             c.execute("UPDATE cultivars SET color=?",(o["color"],))
         self.assertFalse(deliver([1,1,2]))
-        self.now+=timedelta(hours=4)
+        self.now+=timedelta(hours=24)
         self.assertFalse(deliver([1,2,3]))
-        self.now-=timedelta(hours=4)
+        self.now-=timedelta(hours=24)
         self.assertTrue(deliver([1,2,3]))
         self.assertFalse(deliver([1,2,3]))
         self.assertFalse(self.tool("get_season_board")["flowers"])

@@ -96,3 +96,16 @@ def illustration(p,color):
             parts.append(f'<circle cx="70" cy="{top:g}" r="6" fill="#d39b38"/>')
     parts.append('</svg>')
     return ''.join(parts)
+
+
+def organ_limits(species):
+    """Maximum branches, leaves and minimum days between growth increments."""
+    if species in ("lavender","hyacinth","freesia"):
+        return 16, 96, 10
+    if species in ("rose","mini_rose","gardenia","jasmine","hydrangea"):
+        return 24, 160, 12
+    if species in ("tulip","narcissus","sunflower_dwarf"):
+        return 4, 32, 10
+    if SPECIES[species]["growth_type"]=="annual":
+        return 8, 48, 5
+    return 12, 80, 8

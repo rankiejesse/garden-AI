@@ -1,5 +1,5 @@
 """Seasonal cultivars, inheritance and direct flower orders."""
-from datetime import timedelta, timezone
+from datetime import date as calendar_date, timedelta, timezone
 from random import Random
 
 from .db import connect
@@ -22,7 +22,10 @@ def calendar(now):
     day = now.astimezone(timezone(timedelta(hours=8))).date()
     season = garden_season(day)
     name, species, *traits = LIMITED[season]
-    orders = [{"id": day.isoformat(), "title":"每日花店", "min_score":60, "bonus":4}]
+    period = (day - calendar_date(2026,1,1)).days // 25
+    start = calendar_date(2026,1,1) + timedelta(days=25*period)
+    orders = [{"id":f"regular-{period}","title":"常驻花店","min_score":60,"bonus":4,
+               "deadline":(start+timedelta(days=25)).isoformat()}]
     for offset in range(-3, 4):
         date = day + timedelta(days=offset)
         title = FESTIVALS.get(date.strftime("%m-%d"))
