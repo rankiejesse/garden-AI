@@ -10,6 +10,7 @@ from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar, genes
 from .fair import fresh
+from .growth import describe as growth_description, illustration
 
 STYLE = """
 *{box-sizing:border-box}body{background:#faf8f1;color:#254639;font:16px/1.65 system-ui;margin:0}
@@ -20,6 +21,7 @@ small{color:#526a5d}section{display:grid;grid-template-columns:repeat(auto-fit,m
 article,details{background:#fffef9;border:1px solid #e2e4d8;border-radius:18px;padding:20px;overflow-wrap:anywhere}
 details{margin:14px 0}summary{cursor:pointer}summary:after{content:'＋'}details[open] summary:after{content:'−'}
 meter{width:70%;accent-color:#598457}p{margin:8px 0}.bed{border-radius:12px;background:linear-gradient(#d9e9e6,#f7edd4);text-align:center;padding:15px;overflow:hidden;margin-bottom:12px}
+ .bed svg{width:112px;height:125px;vertical-align:bottom}
 .pot{width:82px;height:40px;background:#c67a56;border-top:8px solid #a8563c;clip-path:polygon(0 0,100% 0,87% 100%,13% 100%);margin:auto}
 .stem{display:inline-block;width:4px;background:#477554;position:relative;margin:30px 15px 0;vertical-align:bottom}
 .stem:after{content:'';position:absolute;right:2px;bottom:5px;background:#638853;width:17px;height:10px;border-radius:0 100%}
@@ -51,23 +53,19 @@ def render(c):
         rows = [p for p in plants if p["pot_id"]==pot["id"]]
         parts.append('<article><div class="bed">')
         for p in rows:
-            color = "#d47157" if p["alive"] and p["stage"]=="flowering" else "transparent"
-            height = max(15,min(80,int(p["height_cm"])))
-            parts.append(f'<i class="stem" style="height:{height}px;--c:{color}"></i>')
-        parts.append('<div class="pot"></div></div>')
+            parts.append(illustration(p,genes(c,p["id"])[0]))
+        parts.append('</div>')
         parts.append(f'<small>花盆 #{pot["id"]} · 土量 {pot["soil_l"]:g} L</small>')
         for p in rows:
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
             stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
             parts.append(f'<p><b>{name}</b>　{stage}</p>')
-            if p["alive"]:
-                tone = escape(genes(c,p["id"])[0])
-                held = f' · 留花 {p["flower_count"]} 朵' if p["flower_count"] else ""
-                if held:
-                    held += "，花期结束凋谢" if SPECIES[p["species_id"]]["growth_type"]=="annual" else "，采完恢复花期进度"
-                parts.append(f'<small>{tone}{held}</small>')
+            view=growth_description(p,genes(c,p["id"])[0])
+            parts.append(f'<small>{escape(view["description"])} · {escape(view["color"])} · {view["height_cm"]:g} cm · {view["leaves"]} 片叶 · {view["flowers"]} 朵留花</small>')
+            if view["symptoms"]:
+                parts.append('<p>'+escape(" · ".join(view["symptoms"]))+'</p>')
             if p["name"]:
-                parts.append(f'<small>{escape(p["color"])} · {escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')
+                parts.append(f'<small>{escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')
             for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
                 parts.append(f'<div>{label} <meter max="100" value="{p[k]}"></meter> {p[k]:.0f}</div>')
         parts.append('</article>')

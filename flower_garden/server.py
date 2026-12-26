@@ -1,5 +1,6 @@
 from . import storage as warehouse
 from .lifecycle import LIFESPANS
+from .growth import snapshot as growth_snapshot
 from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
 from mcp.server.fastmcp import FastMCP
@@ -902,6 +903,7 @@ def inspect_plant(plant_id: int) -> dict:
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
         result["color"]=genes(c,plant_id)[0]
+        result["growth_feedback"]=growth_snapshot(c,result,result["color"],now_utc())
         result["lifespan_days"]=LIFESPANS.get(result["species_id"])
         result["holding_flowers"]=bool(result["alive"] and result["flower_count"])
         result["is_isolated"]=bool(result.get("is_isolated",0))
