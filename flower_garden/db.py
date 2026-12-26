@@ -181,7 +181,8 @@ def connect():
 def init_db():
     from datetime import datetime, timezone
     with connect() as conn:
-        conn.executescript(SCHEMA)
+        from .storage import SCHEMA as storage_schema
+        conn.executescript(SCHEMA + storage_schema)
         # Additive migrations preserve existing gardens and their history.
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
         plant_additions = {
