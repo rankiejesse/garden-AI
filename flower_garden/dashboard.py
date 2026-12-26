@@ -1,0 +1,105 @@
+"""Local snapshot viewer. Run python -m flower_garden.dashboard."""
+from contextlib import closing
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import sqlite3
+
+from .catalog import SPECIES
+from .config import DB_PATH
+from .engine import now_utc
+from .seasons import calendar
+
+STYLE = """
+*{box-sizing:border-box}body{background:#faf8f1;color:#254639;font:16px/1.65 system-ui;margin:0}
+main{max-width:1040px;margin:auto;padding:5vw}header,summary{display:flex;align-items:center;justify-content:space-between}
+header{border-bottom:1px solid #bac9b9;padding-bottom:15px}a{color:inherit}
+h1,h2{font-family:serif;font-weight:500}h1{font-size:clamp(32px,6vw,64px);margin:28px 0 0}
+small{color:#526a5d}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:16px}
+article,details{background:#fffef9;border:1px solid #e2e4d8;border-radius:18px;padding:20px;overflow-wrap:anywhere}
+details{margin:14px 0}summary{cursor:pointer}summary:after{content:'＋'}details[open] summary:after{content:'−'}
+meter{width:70%;accent-color:#598457}p{margin:8px 0}.bed{border-radius:12px;background:linear-gradient(#d9e9e6,#f7edd4);text-align:center;padding:15px;overflow:hidden;margin-bottom:12px}
+.pot{width:82px;height:40px;background:#c67a56;border-top:8px solid #a8563c;clip-path:polygon(0 0,100% 0,87% 100%,13% 100%);margin:auto}
+.stem{display:inline-block;width:4px;background:#477554;position:relative;margin:30px 15px 0;vertical-align:bottom}
+.stem:after{content:'';position:absolute;right:2px;bottom:5px;background:#638853;width:17px;height:10px;border-radius:0 100%}
+.stem:before{content:'✿';color:var(--c);position:absolute;top:-30px;left:-14px;font:34px/1 serif}
+"""
+STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative":"生长",
+          "flowering":"开花","dormancy":"休眠","budding":"花苞","senescence":"衰老"}
+
+
+def render(c):
+    c.row_factory = sqlite3.Row
+    board = calendar(now_utc())
+    coins = c.execute("SELECT coins FROM account").fetchone()[0]
+    assets = []
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='economy_assets'").fetchone():
+        assets = list(c.execute("SELECT * FROM economy_assets ORDER BY id DESC"))
+    plants = list(c.execute("""SELECT p.*,v.name,v.color,v.form,v.scent,v.resistance
+                               FROM plants p LEFT JOIN cultivars v ON p.id=v.plant_id
+                               WHERE p.uprooted=0 ORDER BY p.id"""))
+    pots = list(c.execute("SELECT * FROM pots ORDER BY id"))
+    parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
+    <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="/">刷新存档</a></header>
+    <h1>阳台花事</h1><small>{len(pots)} 盆 · {sum(p['alive'] for p in plants)} 株存活　 当季限定 · {board['name']}</small>
+    <p>{'　'.join(escape(x['name']) for x in assets if x['kind']=='decoration')}</p><section>"""]
+    if not pots:
+        parts.append("<article>阳台还是空的。用 create_pot 放下第一个花盆吧。</article>")
+    for pot in pots:
+        rows = [p for p in plants if p["pot_id"]==pot["id"]]
+        parts.append('<article><div class="bed">')
+        for p in rows:
+            color = "#d47157" if p["alive"] and p["stage"]=="flowering" else "transparent"
+            height = max(15,min(80,int(p["height_cm"])))
+            parts.append(f'<i class="stem" style="height:{height}px;--c:{color}"></i>')
+        parts.append('<div class="pot"></div></div>')
+        parts.append(f'<small>花盆 #{pot["id"]} · 土量 {pot["soil_l"]:g} L</small>')
+        for p in rows:
+            name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
+            stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
+            parts.append(f'<p><b>{name}</b>　{stage}</p>')
+            if p["name"]:
+                parts.append(f'<small>{escape(p["color"])} · {escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')
+            for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
+                parts.append(f'<div>{label} <meter max="100" value="{p[k]}"></meter> {p[k]:.0f}</div>')
+        parts.append('</article>')
+    parts.append('</section><h2>花店订单</h2>')
+    for o in board["orders"]:
+        done = c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?", (o["id"],)).fetchone()
+        state = "已交付" if done else f'单花 ≥ {o["min_score"]} 分 · 奖金 {o["bonus"]}'
+        parts.append(f'<p>{o["title"]}　{state}</p>')
+    parts.append('<details><summary>干花与纪念</summary>')
+    for d in c.execute("SELECT id,dedication FROM dried_flowers ORDER BY id DESC"):
+        frames = [a["name"] for a in assets if a["kind"]=="memorial" and a["target_id"]==d["id"]]
+        parts.append(f'<p>#{d["id"]} {escape(" ".join(frames))}　{escape(d["dedication"])}</p>')
+    for a in assets:
+        if a["kind"] in ("exhibition","packaging"):
+            target = "花束" if a["kind"]=="packaging" else "鲜花"
+            parts.append(f'<p>{target} #{a["target_id"]} · {escape(a["name"])}</p>')
+    parts.append('</details><details><summary>最近 20 笔流水</summary>')
+    for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
+        parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
+    return "".join(parts)+'</details><small>读档快照 · 离线生长请在 MCP 内更新</small></main></html>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/":
+            return self.send_error(404)
+        try:
+            with closing(sqlite3.connect(DB_PATH.resolve().as_uri()+"?mode=ro", uri=True)) as c:
+                c.execute("BEGIN")
+                body = render(c).encode()
+        except sqlite3.OperationalError:
+            return self.send_error(503, "Start flower-garden first or retry later")
+        self.send_response(200)
+        self.send_header("Content-Type","text/html; charset=utf-8")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Content-Length",str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__=="__main__":
+    with ThreadingHTTPServer(("127.0.0.1",8765),Handler) as server:
+        server.serve_forever()
