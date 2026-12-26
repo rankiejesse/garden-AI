@@ -82,7 +82,45 @@ class Garden(unittest.TestCase):
         self.assertEqual(s.sell_bouquet(1)["revenue"],round(b["actual_price"]*1.05,2))
         self.assertFalse(s.sell_bouquet(1)["ok"])
 
+    def test_pricing(self):
+        s.create_pot("pot_small")
+        s.fill_pot(1,2)
+        s.plant_seed("marigold",1)
+        with db.connect() as c:
+            c.execute("UPDATE plants SET stage='flowering', flower_count=6")
+            c.execute("INSERT INTO cultivars VALUES(1,'桃','淡粉','单瓣','淡香',5,NULL,NULL)")
+        s.harvest_flowers(1,6)
+        with db.connect() as c:
+            c.execute("UPDATE flowers SET species_id='mini_rose',score=100")
+            before=s.balance(c)
+        single=s.quote_bouquet([1],"single_statement")
+        group=s.quote_bouquet([1,2,3],"single_statement")
+        self.assertAlmostEqual(single["actual_price"]*3,group["actual_price"])
+        self.assertTrue(s.quote_bouquet([1,2,3],"rose_classic")["ok"])
+        self.assertTrue(s.quote_bouquet([1,2,3],"pink_cloud")["ok"])
+        with db.connect() as c:
+            c.execute("UPDATE cultivars SET color='乳白'")
+            self.assertEqual(s.balance(c),before)
+        self.assertFalse(s.make_bouquet([1,2,3],"pink_cloud")["ok"])
+        with db.connect() as c:
+            c.execute("UPDATE flowers SET species_id='daisy',score=60 WHERE id=3")
+        mixed=s.quote_bouquet([1,2,3],"rose_classic")
+        self.assertEqual(mixed["diversity_bonus"],.03)
+        self.assertEqual(mixed["actual_price"],round((2*24.5+9.75*.6)*1.25*1.03,2))
+        b=s.make_bouquet([1,2,3],"rose_classic")
+        self.assertEqual(b["balance"],before-4)
+        self.assertEqual(s.sell_bouquet(b["bouquet_id"])["revenue"],mixed["actual_price"])
+        with db.connect() as c:
+            c.execute("UPDATE account SET coins=0")
+        self.assertFalse(s.make_bouquet([4,5,6],"rose_classic")["ok"])
+        self.assertTrue(s.quote_bouquet([4,5,6],"rose_classic")["ok"])
+
     def test_90_days(self):
+        self.assertGreater(self.simulate_sales(True),self.simulate_sales(False))
+
+    def simulate_sales(self, grouped):
+        self.enterContext(patch.object(db, "DB_PATH", db.DB_PATH.with_name(str(grouped)+".db")))
+        db.init_db()
         self.now=datetime(2026,6,1,tzinfo=timezone.utc)
         for i in range(4):
             if i:
@@ -106,11 +144,14 @@ class Garden(unittest.TestCase):
                     continue
                 s.water_plant(p["id"],150)
                 if p["stage"]=="flowering" and p["flower_count"]:
-                    for fid in s.harvest_flowers(p["id"],p["flower_count"])["flower_ids"]:
-                        b=s.make_bouquet([fid],"single_statement")
+                    ids=s.harvest_flowers(p["id"],p["flower_count"])["flower_ids"]
+                    for batch in ([ids] if grouped else [[fid] for fid in ids]):
+                        b=s.make_bouquet(batch,"single_statement")
+                        self.assertTrue(b["ok"],b)
                         sold+=s.sell_bouquet(b["bouquet_id"])["revenue"]
         with db.connect() as c:
             net=c.execute("SELECT SUM(amount) FROM transactions").fetchone()[0]
             self.assertAlmostEqual(s.balance(c),200+net)
             self.assertGreater(sold,0)
-            print("90d 4 pots",round(sold,2),round(net,2))
+            print("90d 4 pots",grouped,round(sold,2),round(net,2))
+            return net
