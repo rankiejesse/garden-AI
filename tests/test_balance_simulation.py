@@ -115,4 +115,6 @@ def test_90_day_mini_rose_free_balcony_baseline(tmp_path,monkeypatch):
     assert len(report["harvests"])==3,report
     assert report["rent_due"]==0
     assert report["revenue"]>0
-    assert report["economic_net"]<0
+    assert report["economic_net"]>0
+    assert report["economic_net"]==round(report["revenue"]-report["cash_expenses"],2)
+
