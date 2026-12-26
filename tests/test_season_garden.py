@@ -12,6 +12,7 @@ class Garden(unittest.TestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(db, "DB_PATH", Path(tmp)/"test.db"))
+        self.enterContext(patch("flower_garden.storage.randint",return_value=2))
         self.now = datetime(2026, 12, 25, tzinfo=timezone.utc)
         for mod in [s, engine]:
             self.enterContext(patch.object(mod, "now_utc", lambda:self.now))
@@ -79,7 +80,11 @@ class Garden(unittest.TestCase):
         b=s.make_bouquet([2],"single_statement")
         self.assertTrue(s.purchase_garden_extra("packaging","丝带",1)["ok"])
         self.assertFalse(s.purchase_garden_extra("packaging","丝带",1)["ok"])
-        self.assertEqual(s.sell_bouquet(1)["revenue"],round(b["actual_price"]*1.05,2))
+        self.assertIsNone(s.sell_bouquet(1)["revenue"])
+        self.now+=timedelta(days=5)
+        sale=self.tool("get_warehouse")["sales"][0]
+        self.assertEqual(sale["revenue"],round(b["actual_price"]*(b["score"]-6)/b["score"]*1.05,2))
+        self.assertEqual(self.tool("get_warehouse")["sales"],[])
         self.assertFalse(s.sell_bouquet(1)["ok"])
 
     def test_pricing(self):
@@ -109,7 +114,9 @@ class Garden(unittest.TestCase):
         self.assertEqual(mixed["actual_price"],round((2*24.5+9.75*.6)*1.25*1.03,2))
         b=s.make_bouquet([1,2,3],"rose_classic")
         self.assertEqual(b["balance"],before-4)
-        self.assertEqual(s.sell_bouquet(b["bouquet_id"])["revenue"],mixed["actual_price"])
+        self.assertTrue(s.sell_bouquet(b["bouquet_id"])["ok"])
+        self.now+=timedelta(days=2)
+        self.assertEqual(self.tool("get_warehouse")["sales"][0]["score"],round(mixed["score"]-6,2))
         with db.connect() as c:
             c.execute("UPDATE account SET coins=0")
         self.assertFalse(s.make_bouquet([4,5,6],"rose_classic")["ok"])
@@ -148,10 +155,57 @@ class Garden(unittest.TestCase):
                     for batch in ([ids] if grouped else [[fid] for fid in ids]):
                         b=s.make_bouquet(batch,"single_statement")
                         self.assertTrue(b["ok"],b)
-                        sold+=s.sell_bouquet(b["bouquet_id"])["revenue"]
+                        self.assertTrue(s.sell_bouquet(b["bouquet_id"])["ok"])
         with db.connect() as c:
+            sold=c.execute("SELECT SUM(revenue) FROM consignments").fetchone()[0]
             net=c.execute("SELECT SUM(amount) FROM transactions").fetchone()[0]
             self.assertAlmostEqual(s.balance(c),200+net)
             self.assertGreater(sold,0)
             print("90d 4 pots",grouped,round(sold,2),round(net,2))
             return net
+    def test_capacity_and_cottage(self):
+        s.create_pot("pot_small")
+        s.fill_pot(1,2)
+        s.plant_seed("marigold",1)
+        with db.connect() as c:
+            c.execute("UPDATE plants SET stage='flowering',flower_count=23")
+        self.assertTrue(s.harvest_flowers(1,20)["ok"])
+        self.assertFalse(s.harvest_flowers(1,3)["ok"])
+        self.assertEqual(self.tool("rent_warehouse",capacity=60)["cost"],20)
+        self.assertTrue(s.harvest_flowers(1,3)["ok"])
+        self.now+=timedelta(days=30)
+        w=self.tool("get_warehouse")
+        self.assertEqual((w["used"],w["capacity"],w["available"]),(23,20,0))
+        self.assertFalse(self.tool("buy_cottage")["ok"])
+        for i in [1,2]:
+            self.assertTrue(s.preserve_flower(i,"小院")["ok"])
+        k=self.tool("make_dried_bouquet",dried_ids=[1,2],name="春天")
+        self.assertFalse(self.tool("make_dried_bouquet",dried_ids=[1,2],name="重用")["ok"])
+        self.assertFalse(self.tool("display_keepsake",keepsake_id=k["keepsake_id"])["ok"])
+        with db.connect() as c:
+            c.execute("UPDATE account SET coins=3500")
+        self.assertTrue(self.tool("buy_cottage")["ok"])
+        self.assertFalse(self.tool("buy_cottage")["ok"])
+        self.assertTrue(self.tool("display_keepsake",keepsake_id=k["keepsake_id"])["ok"])
+        self.now+=timedelta(days=3650)
+        db.init_db()
+        w=self.tool("get_warehouse")
+        self.assertEqual(w["capacity"],50)
+        self.assertEqual(w["gallery"][0]["stems"][0]["dedication"],"小院")
+        self.assertEqual(w["balance"],500)
+
+    def test_spoilage(self):
+        with db.connect() as c:
+            for score in [5,100]:
+                c.execute("INSERT INTO bouquets(created_at,score,market_price,actual_price) VALUES(?,?,10,10)",
+                          (self.now.isoformat(),score))
+        self.assertTrue(s.sell_bouquet(1)["ok"])
+        self.now+=timedelta(hours=23)
+        self.assertEqual(self.tool("get_warehouse")["bouquets"][1]["score"],100)
+        self.now+=timedelta(hours=25)
+        w=self.tool("get_warehouse")
+        self.assertEqual((w["balance"],w["used"],w["bouquets"][0]["score"]),(200,1,94))
+        self.now+=timedelta(days=33)
+        self.assertEqual(self.tool("get_warehouse")["used"],0)
+        self.assertFalse(s.sell_bouquet(2)["ok"])
+
