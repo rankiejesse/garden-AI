@@ -2,7 +2,7 @@ from datetime import datetime, timezone, timedelta
 import sqlite3
 from .catalog import SPECIES
 from .fair import premiums
-from .lifecycle import phase_for_age, garden_season, seasonal_profile
+from .lifecycle import LIFESPANS, phase_for_age, garden_season, seasonal_profile
 from .environment import environment_at, suitability_factors, balcony_settings
 from .plant_health import advance_plant_health
 from .soil import soil_condition, soil_suitability
@@ -237,7 +237,10 @@ def simulate_plant(conn, plant, now=None, weather=None):
                 recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
         phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], bloom_age)
-        if sp["growth_type"] == "annual" and phase in ("senescence", "dead"):
+        if plant["species_id"] in LIFESPANS and age/24 >= LIFESPANS[plant["species_id"]]:
+            phase = "dead"
+            flower_count = 0
+        elif sp["growth_type"] == "annual" and phase in ("senescence", "dead"):
             flower_count = 0
         elif flower_count and season_state != "dormant":
             phase = "flowering"
@@ -245,7 +248,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
             flower_count += max(1, int(round(health / 35)))
         previous_phase = phase
         if phase == "dead":
-            alive, reason = 0, "一年生植物完成花期并自然衰老"
+            alive, reason = 0, "植物达到寿命并自然衰老"
             break
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"

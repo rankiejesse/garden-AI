@@ -106,12 +106,29 @@ python -m flower_garden.dashboard
 - 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`、`apply_solid_fertilizer`、`inspect_soil_with_meter`、`flush_soil`、`replace_soil`、`get_pot_canopy_status`
 - 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`、`preserve_flower`、`get_dried_flower_album`
 
+## 多年生寿命
+
+寿命从播种起按真实时间计算，休眠和留花也计入。到期自然枯死，现有库存花束不受影响。繁殖得到的新株重新计时。
+
+| 品种 | 寿命（天） |
+|---|---:|
+| 郁金香 | 150 |
+| 雏菊、非洲菊、风信子、小苍兰 | 180 |
+| 四季海棠 | 210 |
+| 天竺葵、小菊、水仙 | 240 |
+| 仙客来 | 300 |
+| 薰衣草 | 360 |
+| 迷你月季 | 420 |
+| 绣球 | 480 |
+| 月季、茉莉 | 540 |
+| 栀子花 | 600 |
+
 ## 留花、急单与每周花展
 
 - 多年生母株留有花时暂停花期进度，不叠加下一批。采完才继续。留花不扣鲜度，母株仍需养护，健康影响采收分。休眠期间不能采花。一年生只能在自然花期内留花，花期结束即凋谢。
 - 散花采后每满 24 小时减 3 分，订单、花展、扎束均按当前分计算。零分散花仍占仓位，可留作干花或用 `clear_wilted_flowers()` 一次清走。
 - `color_guide()` 查看 26 种花的整株花色概率。普通繁殖沿用母株花色，杂交可命名。旧存档中未命名普通植株的花色会按新表重新确定。
-- `get_season_board()` 查看急单、花展、近十次成绩、节日涨价和可用散花。`fulfill_rush_order(order_id, flower_ids)` 按基础价乘各枝分数比例求和，再加整单奖金。北京时间零点起分段刷新，到点失效。
+- `get_season_board()` 查看急单、花展、近十次成绩、节日涨价和可用散花。`fulfill_rush_order(order_id, flower_ids)` 按基础价乘各枝分数比例求和，再加整单奖金。每5个真实日随机出现一单，开放4、12或24小时，到点失效。
 
 | 委托 | 窗口 | 要求 | 每枝最低分 | 额外花币 |
 |---|---:|---|---:|---:|

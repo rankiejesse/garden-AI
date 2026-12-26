@@ -59,10 +59,17 @@ class Fair(TestCase):
 
     def test_rush(self):
         self.cut()
-        o=self.tool("get_season_board")["rush_orders"][-1]
+        from flower_garden.fair import rush_orders
+        for hour in range(120*30):
+            self.now=datetime(2026,6,1,tzinfo=timezone.utc)+timedelta(hours=hour)
+            if rush_orders(self.now) and rush_orders(self.now)[0]["hours"]==4:
+                break
+        else:
+            self.skipTest("no collector window in this interval")
+        o=rush_orders(self.now)[0]
         with db.connect() as c:
             c.execute("UPDATE plants SET species_id=?",(o["species_id"],))
-            c.execute("UPDATE flowers SET species_id=?,score=90",(o["species_id"],))
+            c.execute("UPDATE flowers SET species_id=?,score=90,harvested_at=?",(o["species_id"],self.now.isoformat()))
             c.execute("INSERT INTO cultivars VALUES(1,'测试','错色','单瓣','无香',0,NULL,NULL)")
         def deliver(ids):
             return self.tool("fulfill_rush_order",order_id=o["id"],flower_ids=ids)["ok"]
@@ -91,3 +98,16 @@ class Fair(TestCase):
         self.now+=timedelta(days=30)
         self.assertFalse(s.make_bouquet([1],"single_statement")["ok"])
         self.assertEqual(len(self.tool("clear_wilted_flowers")["cleared"]),3)
+
+    def test_perennial_lifespans_and_rush_frequency(self):
+        from flower_garden.lifecycle import LIFESPANS, phase_for_age
+        from flower_garden.fair import rush_orders
+        for species, days in LIFESPANS.items():
+            self.assertNotEqual(phase_for_age(species,days-.01),"dead")
+            self.assertEqual(phase_for_age(species,days),"dead")
+        windows=set()
+        for day in range(150):
+            for order in rush_orders(self.now+timedelta(hours=day*24)):
+                windows.add(order["id"])
+        self.assertLessEqual(len(windows),31)
+        self.assertGreater(len(windows),10)

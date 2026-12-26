@@ -68,24 +68,24 @@ def premiums(now):
 
 def rush_orders(now):
     local = now.astimezone(CN)
-    midnight = local.replace(hour=0,minute=0,second=0,microsecond=0)
-    orders = []
-    for title, hours, count, score, bonus in [
-        ("街角咖啡馆", 24, 2, 70, 10),
-        ("婚礼花门", 12, 3, 78, 24),
-        ("收藏家急件", 4, 3, 84, 48),
-    ]:
-        start = midnight + timedelta(hours=local.hour//hours*hours)
-        key = f"{hours}h-{start.isoformat()}"
-        rng = Random(key)
-        species = rng.choice(sorted(PALETTES))
-        color = rng.choice(list(PALETTES[species])[:3]) if hours == 4 else None
-        rule = "同色" if hours == 12 else color or "不限色"
-        orders.append(dict(id=key,title=title,hours=hours,count=count,min_score=score,
-                           bonus=bonus,species_id=species,color=color,same_color=hours==12,
-                           requirement=f'{SPECIES[species]["name"]} ×{count} · {rule}',
-                           deadline=(start+timedelta(hours=hours)).isoformat()))
-    return orders
+    epoch = datetime(2026, 1, 1, tzinfo=CN)
+    slot = (local-epoch).days // 5
+    start = epoch + timedelta(days=slot*5)
+    rng = Random(f"rush-{slot}")
+    title, hours, count, score, bonus = rng.choice([
+        ("街角咖啡馆",24,2,70,10), ("婚礼花门",12,3,78,24),
+        ("收藏家急件",4,3,84,48)])
+    # Open at a random hour within each five-day slot.
+    opens = start + timedelta(hours=rng.randint(0,120-hours))
+    if not opens <= local < opens+timedelta(hours=hours):
+        return []
+    species = rng.choice(sorted(PALETTES))
+    color = rng.choice(list(PALETTES[species])[:3]) if hours==4 else None
+    rule = "同色" if hours==12 else color or "不限色"
+    return [dict(id=f"rush-{slot}",title=title,hours=hours,count=count,min_score=score,
+                 bonus=bonus,species_id=species,color=color,same_color=hours==12,
+                 requirement=f'{SPECIES[species]["name"]} ×{count} · {rule}',
+                 opens=opens.isoformat(),deadline=(opens+timedelta(hours=hours)).isoformat())]
 
 
 THEMES = [
