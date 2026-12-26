@@ -38,7 +38,15 @@ def test_mcp_garden_flow_from_free_balcony_to_bouquet_sale(tmp_path, monkeypatch
 
     sold=server.sell_bouquet(bouquet["bouquet_id"])
     assert sold["ok"]
-    assert sold["revenue"] == expected
+    assert sold["status"] == "listed" and sold["revenue"] is None
+    from datetime import datetime
+    due=datetime.fromisoformat(sold["due"])
+    monkeypatch.setattr(server,"now_utc",lambda:due)
+    server.get_garden_status()
+    with db.connect() as conn:
+        row=conn.execute("SELECT * FROM bouquets").fetchone()
+        assert row["status"]=="sold"
+        assert row["actual_price"]==round(expected*row["score"]/bouquet["score"],2)
     assert server.sell_bouquet(bouquet["bouquet_id"])["ok"] is False
 
 
@@ -66,3 +74,4 @@ def test_nutrient_is_not_spent_if_offline_simulation_kills_plant(tmp_path, monke
         alive=conn.execute("SELECT alive FROM plants WHERE id=1").fetchone()["alive"]
     assert alive == 0
     assert after == before
+
