@@ -8,8 +8,24 @@ from .environment import environment_at, suitability_factors, balcony_settings
 from .plant_health import advance_plant_health
 from .soil import soil_condition, soil_suitability
 
+def clock_at(row, real_now):
+    if row is None:
+        return real_now
+    anchor = datetime.fromisoformat(row["real_anchor"])
+    game = datetime.fromisoformat(row["game_anchor"])
+    return game + timedelta(seconds=max(0, (real_now-anchor).total_seconds())*row["speed"])
+
 def now_utc():
-    return datetime.now(timezone.utc)
+    from .db import connect
+    real_now = datetime.now(timezone.utc)
+    with connect() as c:
+        try:
+            row = c.execute("SELECT * FROM garden_clock WHERE id=1").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table: garden_clock" not in str(exc):
+                raise
+            row = None
+    return clock_at(row, real_now)
 
 def parse_dt(value):
     parsed = datetime.fromisoformat(value)
