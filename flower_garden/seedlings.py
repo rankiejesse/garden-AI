@@ -28,7 +28,8 @@ def seedling_stage(species_id, age_hours, hardening_sessions=0, hardening_hours=
 
 def advance_seedling(conn, seedling, now=None):
     """Advance a seedling using hourly temperature, light and moisture conditions."""
-    now=now or datetime.now(timezone.utc)
+    from .engine import now_utc
+    now=now or now_utc()
     last=_parse_dt(seedling["last_simulated_at"])
     elapsed=max(0,int((now-last).total_seconds()//3600))
     if elapsed==0 or seedling["status"]!="active":
