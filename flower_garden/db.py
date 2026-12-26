@@ -110,6 +110,9 @@ CREATE TABLE IF NOT EXISTS cultivars (
  color TEXT NOT NULL, form TEXT NOT NULL, scent TEXT NOT NULL,
  resistance INTEGER NOT NULL, parent_a INTEGER, parent_b INTEGER
 );
+CREATE TABLE IF NOT EXISTS growth_views (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id), data TEXT NOT NULL, viewed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS fair_results (
  event TEXT PRIMARY KEY, title TEXT NOT NULL, grade TEXT NOT NULL, score REAL NOT NULL,
  prize INTEGER NOT NULL, entered TEXT NOT NULL
