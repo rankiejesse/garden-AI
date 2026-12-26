@@ -30,11 +30,12 @@ Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看
 
 ### 记住这几条
 
-- 多年生留花可暂停复花，仍需养护，寿命照常流逝。一年生花期结束会凋谢。
-- 采下的散花每满 24 小时减 3 分。仓库满时无法采收。零分散花可清理或压成干花。
-- 免费仓库 20 格。扩仓需续租，小屋售价 3000 花币，永久增加 30 格。
 - 花色按品种概率抽取，用 `color_guide` 查概率。稀有色可以留作育种或永久收藏。
 - 首次连接请让 AI 先调用 `get_garden_status` 更新进度。工具返回的编号用于下一步操作。
+
+## 花卉与收藏
+
+游戏包含 26 种花卉，涵盖草花、苗株和球根植物，例如万寿菊、百日草、薰衣草、月季、绣球和郁金香。通过 `get_species_catalog` 查看品种，通过 `color_guide` 查看花色概率。可以育苗、移栽、繁殖、杂交命名，也可以收藏干花与寄语。
 
 ## 从第一粒种子开始
 
@@ -56,14 +57,27 @@ Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看
 
 ## 安装与连接
 
-在仓库根目录运行：
+先安装 Python 3.12 或更高版本及 Git，然后下载仓库。
+
+**Linux / macOS**
 
 ```bash
-python -m venv .venv
-# Windows PowerShell 用 .venv/Scripts/Activate.ps1
+git clone https://github.com/rankiejesse/garden-AI.git
+cd garden-AI
+python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[dev]"
+python -m pip install -e .
 flower-garden
+```
+
+**Windows PowerShell**
+
+```powershell
+git clone https://github.com/rankiejesse/garden-AI.git
+cd garden-AI
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\flower-garden.exe
 ```
 
 最后一行启动 stdio 服务，等待 MCP 客户端消息。用客户端自动启动时无需手动常驻。以下为常见客户端配置，改成自己的绝对路径，Windows 下可使用 `C:/garden/.venv/Scripts/flower-garden.exe`。
@@ -121,13 +135,11 @@ python -m flower_garden.dashboard
 
 - 默认 20 格。每朵散装库存鲜花、每束未售花（包括寄售）各占一格。种苗、工具、永久收藏不占格。超量采收整笔拒绝，花留在植株上，仍会自然谢花。
 - `rent_warehouse(capacity=60)` 预付 30 天。60 / 150 / 400 格分别花 20 / 45 / 100 花币。同档续期加 30 天，升档按剩余时间补差价、原截止日不变，降档等到期。无自动扣费。过期超量保留库存，先打包、保存、交单或卖出腾空间。
-- `sell_bouquet` 改为寄售，返回 listed、due 和空的 revenue。每束仅抽一次 1、2 或 3 天的等待期。上架前选好包装，不能重复寄售。自制作时刻起每满 24 小时扣 3 分，含上架前等待。成交价为原报价 × 成交时评分 / 初始评分 × 包装加成系数。离线按预定成交时刻算分，0 分腐坏自动释放仓位，无收入。旧存档中长期未售的花束也可能腐坏，升级前请备份。
+- `sell_bouquet` 用于寄售，返回 listed、due 和空的 revenue。每束仅抽一次 1、2 或 3 天的等待期。上架前选好包装，不能重复寄售。自制作时刻起每满 24 小时扣 3 分，含上架前等待。成交价为原报价 × 成交时评分 / 初始评分 × 包装加成系数。离线按预定成交时刻算分，0 分腐坏自动释放仓位，无收入。旧存档中长期未售的花束也可能腐坏，升级前请备份。
 - `preserve_flower` 保存单花，`get_dried_flower_album` 查看干花记录编号。用 `make_dried_bouquet(dried_ids=[1,2], name="小院初春")` 永久收藏 2–30 份干花，保留原寄语，每份只能入束一次。无需买房，不计损耗，无法出售。
-- `buy_cottage()` 一次 3000 花币，永久多 30 格，`display_keepsake(keepsake_id=1)` 摆进小屋，传 displayed=false 收回图册。房价与租金为首版试算值。
+- `buy_cottage()` 一次 3000 花币，永久多 30 格，`display_keepsake(keepsake_id=1)` 摆进小屋，传 displayed=false 收回图册。
 
 ## 养护工具索引
-
-
 
 - 花园：`get_garden_status`、`get_balcony_environment`、`configure_balcony`
 - 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`、`install_pot_cover`、`install_plant_support`、`get_pot_equipment`
@@ -138,7 +150,7 @@ python -m flower_garden.dashboard
 - 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`、`apply_solid_fertilizer`、`inspect_soil_with_meter`、`flush_soil`、`replace_soil`、`get_pot_canopy_status`
 - 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`、`preserve_flower`、`get_dried_flower_album`
 
-枝条与叶片按品种设置增长间隔和数量上限。浇水按水分缺口补充，水分随时间消耗，健康会随环境与养护状态变化。
+枝条与叶片按品种设置增长间隔和数量上限。按实际水分和营养状态浇水、施肥，不必每天操作；检查间隔取决于植物、环境和盆土。
 
 ## 病虫害药剂
 
@@ -180,38 +192,15 @@ python -m flower_garden.dashboard
 
 花展按北京时间独立开放。普通赛每14天开启，报名窗口3天。主题赛每10天开启，窗口4天。稀有赛每30天开启，窗口7天，仅接受自然概率不超过5%的花色。主题赛轮换三色、一色、育种、草花、双生和四季花篮。三档报名费与奖金倍率分别为1、2、4。
 
-`enter_weekly_show(event_id, flower_ids)` 保留原工具名。每场限报一次，每朵只能参加一次花展，赛后可交单或扎束。平均分满88、83、76分分别获金、银、铜奖。成绩即时评定。
+使用 `enter_weekly_show(event_id, flower_ids)` 报名。每场限报一次，每朵只能参加一次花展，赛后可交单或扎束。平均分满88、83、76分分别获金、银、铜奖。成绩即时评定。
 
-## 测试和经营记录
+## 使用须知
 
-运行 `python -m pytest -q -s`。独立验证本次新增场景可运行 `python -m unittest discover -s tests -p test_season_garden.py`。
+- 游戏使用本地 SQLite 存档；不同玩家应使用不同数据库文件，升级前请备份。
+- 天气、植物生长和病虫害均为游戏模拟，不接入真实天气服务。
+- 花房租金需要主动结算，不会自动扣款或断租。
+- 本机看板只读，不会主动推进游戏时间。
 
-以下模拟固定寄售第 2 天成交，实际游玩为随机等待。
+## 问题反馈
 
-**四盆对照** · 从 2026-06-01 起，免费阳台上四个小盆各种一株万寿菊，30 天一轮，共 90 天。每天每株浇水 150 ml，开花后用一枝成诗出售。含初始赠品，采购 157。逐枝包装销售 190.45，包装 72，净亏 38.55；三枝一束销售 190.44，包装 24，净赚 9.44 花币。没有租金、可选包装或人工费。以下为新版单株基线，销售策略不同，不能直接按盆数倍乘。
-
-## 单株经营基线（2026-06-01 起算）
-
-在确定性阳台环境、每日浇水 150ml、植株营养低于 34 时补充 100ml 均衡营养液的照料策略下：
-
-| 场景 | 收获 | 销售额 | 现金支出 | 租金应付 | 经济净额 |
-|---|---:|---:|---:|---:|---:|
-| 万寿菊 30 天（免费阳台） | 第 10 天收获 3 朵；第 27 天自然结束 | 17.83 | 2（基础包装） | 0 | +15.83 |
-| 迷你月季 90 天（免费阳台） | 第 32/52/72 天各收获 3 朵 | 187.29 | 123.00 | 0 | +64.29 |
-| 迷你月季 90 天（小型花房） | 同上 | 187.29 | 203.00（含 80 启用费） | 360.00 | -375.71 |
-
-迷你月季在两种 90 天场景中均存活至测试结束，健康度 100；三次花期均成功采收。小型花房相对免费阳台多出 440 花币的启用费与租金，因此单株经营明显无法覆盖租赁成本。后续需要测试多盆规模、单位面积产出和租金档位，不能据单株结果直接判断整个花房经济性。
-
-## 当前限制
-
-- 阳台几何暂以等面积正方形近似，尚未支持任意形状、花架层级和真实承重分布。
-- 天气是确定性合成序列，不接入实时天气服务。
-- 花房租金当前为累计应付账款，需要通过 `pay_facility_rent` 主动结算；不会自动扣款、断租或造成离线破产。
-- 花期压缩比例属于 V1 游戏平衡参数，尚需长期模拟数据校准。
-- 夜间自然黑暗不再计为缺光胁迫；土壤适配度与 NPK/有机质消耗按小时同步更新。
-- 土壤化学为游戏抽象模型；品种 pH/排水目标、NPK 消耗与施肥/淋洗速率仍需长期模拟校准。
-- 科属轮作是风险提示，不是完整病原宿主数据库。
-- 病虫害是确定性游戏抽象：覆盖常见症状、风险条件与药剂匹配，不等同于真实植物的完整病原数据库或专业诊断。病虫害抗药性、混合感染、专业药剂安全间隔和更细的综合防治仍待扩展。修剪为游戏抽象，只处理叶部病害和嫩梢虫害；剪下的病残体需调用 `clean_pruning_debris` 清理，否则会形成附近再感染压力。
-- 植物器官状态为第一版简化模型，尚未覆盖完整根系形态；病后恢复已加入恢复进度、抗逆韧性和叶片再生。
-- 育苗阶段时长和水分/温度影响属于游戏化估算；尚未按每个品种校准种子休眠、需光/嫌光、基质温度和炼苗耐受曲线。
-- MCP 端到端运行、迁移兼容和长期压力测试仍需在实际部署环境执行。
+欢迎通过 [GitHub Issues](https://github.com/rankiejesse/garden-AI/issues) 提交问题、玩法建议和经营体验。报告故障时请附上工具名称、错误信息和复现步骤，避免上传私人存档或密钥。
