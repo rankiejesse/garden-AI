@@ -25,3 +25,12 @@ class Growth(TestCase):
                 for species in ("marigold","lavender","hydrangea","mini_rose"):
                     p.update(species_id=species,stage="flowering",flower_count=3)
                     ElementTree.fromstring(illustration(p,"金黄"))
+
+    def test_organ_limits(self):
+        from flower_garden.growth import organ_limits
+        from flower_garden.catalog import SPECIES
+        for species in SPECIES:
+            branches, leaves, interval = organ_limits(species)
+            self.assertGreater(branches, 0)
+            self.assertGreater(leaves, branches)
+            self.assertGreaterEqual(interval, 5)

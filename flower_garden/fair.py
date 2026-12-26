@@ -73,17 +73,17 @@ def rush_orders(now):
     start = epoch + timedelta(days=slot*5)
     rng = Random(f"rush-{slot}")
     title, hours, count, score, bonus = rng.choice([
-        ("街角咖啡馆",24,2,70,10), ("婚礼花门",12,3,78,24),
-        ("收藏家急件",4,3,84,48)])
+        ("街角咖啡馆",72,2,70,10), ("婚礼花门",48,3,78,24),
+        ("收藏家急件",24,3,84,48)])
     # Open at a random hour within each five-day slot.
     opens = start + timedelta(hours=rng.randint(0,120-hours))
     if not opens <= local < opens+timedelta(hours=hours):
         return []
     species = rng.choice(sorted(PALETTES))
-    color = rng.choice(list(PALETTES[species])[:3]) if hours==4 else None
-    rule = "同色" if hours==12 else color or "不限色"
+    color = rng.choice(list(PALETTES[species])[:3]) if title=="收藏家急件" else None
+    rule = "同色" if title=="婚礼花门" else color or "不限色"
     return [dict(id=f"rush-{slot}",title=title,hours=hours,count=count,min_score=score,
-                 bonus=bonus,species_id=species,color=color,same_color=hours==12,
+                 bonus=bonus,species_id=species,color=color,same_color=title=="婚礼花门",
                  requirement=f'{SPECIES[species]["name"]} ×{count} · {rule}',
                  opens=opens.isoformat(),deadline=(opens+timedelta(hours=hours)).isoformat())]
 

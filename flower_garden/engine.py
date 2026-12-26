@@ -1,6 +1,7 @@
 from datetime import datetime, timezone, timedelta
 import sqlite3
 from .catalog import SPECIES
+from .growth import organ_limits
 from .fair import premiums
 from .lifecycle import LIFESPANS, phase_for_age, garden_season, seasonal_profile
 from .environment import environment_at, suitability_factors, balcony_settings
@@ -207,9 +208,12 @@ def simulate_plant(conn, plant, now=None, weather=None):
             horizontal_factor=.88 if support_item in ("trellis_small","trellis_large") else 1.0
             height += sp.get("height_growth_cm_day", 0.18) * growth * vertical_factor / 24
             canopy += sp.get("canopy_growth_cm_day", 0.12) * growth * horizontal_factor / 24
-            if int(age) % 72 == 0 and growth > .35:
-                branches += 1
-                leaves += max(1, int(round(2*growth)))
+            branch_limit, leaf_limit, interval = organ_limits(plant["species_id"])
+            if int(age) % 24 == 0 and int(age/24) % interval == 0 and growth > .35:
+                branches = min(branch_limit, branches + 1)
+                leaves = min(leaf_limit, leaves + max(1, int(round(2*growth))))
+            branches = min(branches, branch_limit)
+            leaves = min(leaves, leaf_limit)
         if age % 24 == 0 and not dormant:
             health = advance_plant_health(conn, plant["id"], age, current_weather, water,
                                           soil_state, settings.get("ventilation", .7), health)
