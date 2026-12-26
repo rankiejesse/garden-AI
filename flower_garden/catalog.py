@@ -80,6 +80,7 @@ ITEMS.update({
     "pot_medium": {"name":"中型陶盆（8L）","kind":"pot","capacity_l":8.0,"footprint_cm2":900,"price":45,"durability":100,"unit":"个"},
     "pot_large": {"name":"大型树脂盆（15L）","kind":"pot","capacity_l":15.0,"footprint_cm2":1600,"price":75,"durability":100,"unit":"个"},
     "soil_basic": {"name":"通用营养土","kind":"soil","price":3,"unit_price":"per_litre","unit":"L"},
+    "soil_seedling": {"name":"无菌育苗基质","kind":"soil","price":4,"unit_price":"per_litre","unit":"L"},
     "soil_acid": {"name":"酸性植物基质","kind":"soil","price":5,"unit_price":"per_litre","unit":"L"},
     "soil_cactus": {"name":"高排水颗粒基质","kind":"soil","price":5,"unit_price":"per_litre","unit":"L"},
     "nutrient_balanced": {"name":"均衡营养液（100ml）","kind":"nutrient","price":12,"ml":100,"unit":"瓶"},
