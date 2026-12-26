@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS plant_debris (
  issue_id TEXT NOT NULL, severity REAL NOT NULL, created_at TEXT NOT NULL, cleaned_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_plant_debris_active ON plant_debris(issue_id,cleaned_at);
+CREATE TABLE IF NOT EXISTS cultivars (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id), name TEXT NOT NULL,
+ color TEXT NOT NULL, form TEXT NOT NULL, scent TEXT NOT NULL,
+ resistance INTEGER NOT NULL, parent_a INTEGER, parent_b INTEGER
+);
+CREATE TABLE IF NOT EXISTS fulfilled_orders (
+ order_id TEXT PRIMARY KEY, flower_id INTEGER UNIQUE REFERENCES flowers(id),
+ reward REAL NOT NULL, fulfilled_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
@@ -236,3 +245,4 @@ def init_db():
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='pot_small'")
             conn.execute("UPDATE inventory SET quantity=2 WHERE item_id='seed_marigold'")
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='nutrient_balanced'")
+

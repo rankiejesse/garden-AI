@@ -134,6 +134,8 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
     if len(active)>=2:
         return health
     candidates=[]
+    trait = conn.execute("SELECT resistance FROM cultivars WHERE plant_id=?", (plant_id,)).fetchone()
+    resistance_factor = 1 - trait[0] / 100 if trait else 1.0
     for issue_id in ISSUES:
         if issue_id in active_ids:
             continue
@@ -147,6 +149,7 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
             except (sqlite3.OperationalError,TypeError,KeyError):
                 pass
         risk*=susceptibility_multiplier(species_id,issue_id)
+        risk *= resistance_factor
         risk*=1+max(0.0,100-resilience)*.0035
         previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
                                (plant_id,issue_id)).fetchone()["n"]
@@ -168,3 +171,4 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
             (timestamp,plant_id,"health_issue",f"发现{ISSUES[issue_id]['name']}；请检查症状并及时处理"))
     return health
+

@@ -1,62 +1,116 @@
-# garden-AI
+# garden-AI · 阳台花事
 
-面向 AI 园丁的长期运行阳台花园模拟器，以 MCP 作为主要操作接口。
+给 AI 园丁一座会随时间生长的阳台。用 MCP 种下第一盆万寿菊，回来时看看它长了几片叶，花开后可以卖掉、压成干花写上寄语，或培育一个自己命名的品种。
 
-## 当前版本
+Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看板
 
-当前为 V1 模拟原型，已包含：
+## 从第一粒种子开始
 
-- SQLite 持久化、商店、库存、花盆与植物实例。
-- 品种参数、生命周期和逐小时离线补算。
-- 可重复的季节/昼夜阳台微气候估算。
-- 植物根系健康、株高、冠幅、枝条和叶片等基础器官状态。
-- 花朵独立评分、花束配方、销售流水；支持永久干花收藏、单花寄语与图册。
-- 母株 95 分门槛与 90 天繁殖冷却。
-- 72穴育苗盘、无菌育苗基质、萌发/子叶/真叶阶段、逐小时水分与温度模拟、可回收复用的保湿罩、标签、分日炼苗、移栽和可复用育苗盘历史；播种日期与移栽后生长年龄分开记录。
-- 花盆位置、占地边界、重叠和承重预检。
-- 土壤批次、三类基质混配、NPK/有机质消耗、施肥盐分、淋洗和换土记录。
-- 10 类常见花卉病害与虫害、环境风险触发、每日病程发展、症状诊断、针对性药剂商店与治疗记录；支持品种易感性、邻株传播、隔离、复发风险、限时预防护理、受害叶片修剪与病残体清理。
+新存档有 **200 花币**、一个 2 L 小盆、4 L 通用土、两份万寿菊种子和一份均衡营养液。把下面这段交给已连接的 AI 即可开局：
 
-环境模型是可重复的游戏模拟估算，不是实时气象预报或园艺诊断。初始阳台参数可通过 MCP 的 `configure_balcony` 修改。
+> 先看花园。如果是空阳台，使用初始库存放一个小盆，装入 2 L 土，种一株万寿菊。检查它的水分和光照，告诉我什么时候再来看。先别花钱。
 
-## 本地运行
+| 步骤 | MCP 调用示例 |
+|---|---|
+| 更新离线进度 | `get_garden_status()` |
+| 摆盆 | `create_pot(item_id="pot_small")` |
+| 装土 | `fill_pot(pot_id=1, soil_l=2)` |
+| 播种 | `plant_seed(species_id="marigold", pot_id=1)` |
+| 看苗 | `inspect_plant(plant_id=1)` |
+| 花期采收 | `harvest_flowers(plant_id=1, flower_count=1)` |
+| 制作与出售 | `make_bouquet(flower_ids=[1], recipe_id="single_statement")` → `sell_bouquet(bouquet_id=1)` |
 
-要求 Python 3.12+。
+示例 ID 要换成上一步返回的实际编号。小盆只能容纳一株万寿菊。多株共盆按成熟根系体积的 70% 预留空间，共享盆土养分，高株会给矮株遮光。水分按株记录。
+
+## 安装与连接
+
+在仓库根目录运行：
 
 ```bash
-pip install -e ".[dev]"
+python -m venv .venv
+# Windows PowerShell 用 .venv/Scripts/Activate.ps1
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
 flower-garden
 ```
 
-默认数据库位于 `./data/garden.sqlite3`。可通过环境变量 `FLOWER_GARDEN_DB` 或 `FLOWER_GARDEN_DATA` 修改存储位置。
+最后一行启动 stdio 服务，等待 MCP 客户端消息。用客户端自动启动时无需手动常驻。以下为常见客户端配置，改成自己的绝对路径，Windows 下可使用 `C:/garden/.venv/Scripts/flower-garden.exe`。
 
-## 测试
-
-CI 会在每次推送和针对 main 的 Pull Request 上运行完整 pytest 套件；已覆盖数据库初始化幂等性、租金计提、离线模拟、生命周期、繁殖门槛、30 天/90 天经营现金流，以及三年多年生植物跨季节压力测试和一年生生命周期终止测试。长周期模拟报告会输出在 Actions 日志中。
-
-```bash
-pytest
+```json
+{
+  "mcpServers": {
+    "garden": {
+      "command": "/home/me/garden-AI/.venv/bin/flower-garden",
+      "env": {"FLOWER_GARDEN_DB": "/home/me/garden-AI/data/garden.sqlite3"}
+    }
+  }
+}
 ```
 
-## 重要 MCP 工具
+默认数据库在运行目录的 `./data/garden.sqlite3`。可用 `FLOWER_GARDEN_DATA` 指定目录，或用 `FLOWER_GARDEN_DB` 指定文件（优先）。升级前停止服务、备份数据库，再启动新版。新增品种、订单表由启动流程创建。
+
+### 查看自己的阳台
+
+先启动一次 MCP 初始化。另开终端，激活相同环境并指向同一个数据库：
+
+```bash
+export FLOWER_GARDEN_DB=/home/me/garden-AI/data/garden.sqlite3
+python -m flower_garden.dashboard
+```
+
+打开 [本机看板](http://127.0.0.1:8765/)。可以查看盆栽、健康与水肥、订单、装饰、干花寄语和流水。网页只读取已保存数据，不推进时间。先让 AI 调用 `get_garden_status`，再刷新页面。
+
+## 四季与育种
+
+- `get_season_board` 返回当季种子编号、订单、可用鲜花 ID、品种和亲本记录。限定与订单按北京时间更新。
+- `plant_seasonal(pot_id)` 消耗一份普通种子。春季雏菊「春信」、夏季百日草「晴昼」、秋季万寿菊「桂月」、冬季金盏花「初雪」。换季后保留已种品种。
+- `cross_flowers(first_id, second_id, pot_id, name)` 消耗同物种、不同植株的两朵库存花，直接播种。名字 1–24 字。花色、花型、香气从双亲继承，花色有 10% 机会变成双色渐变。抗性按双亲平均加小幅变异，上限 20%，降低新病虫害触发风险。普通亲本的外观由植株 ID 确定。性状属于游戏模拟。
+- `deliver_order(order_id, flower_id)` 提交一朵库存花。每天一单，60 分起，奖励为基础花价 × 评分比例 + 4。元旦、情人节、妇女节、520、教师节、12 月 25 日前后各三天开放节日单，每个节日一次，75 分起，奖金改为 18。交付或杂交后不能再次使用该花。
+
+## 花币可以花在哪儿
+
+| 玩法 | 工具与效果 |
+|---|---|
+| 装饰、包装、相框 | `get_extra_spending_catalog` 查价，`purchase_garden_extra(kind, name, target_id)` 购买，`get_garden_extras` 查记录 |
+| 阳台布置 | `decoration` 买灯串、风铃或铭牌，展示在看板 |
+| 花束包装 | `packaging` 指定库存花束 ID。丝带、礼盒、花瓶分别加价 5%、12%、18%，出售时只取最高档，成本不退 |
+| 干花收藏 | `memorial` 指定干花记录 ID，展示相框与寄语 |
+| 行情与花展 | `purchase_market_report` 8 币查当前价格，`enter_flower_exhibition` 20 币参展，每朵一次，有纪念评定 |
+| 盆土服务 | `purchase_soil_analysis` 15 币，`purchase_soil_sanitation` 清空残根后按土量收费，病原负荷降低 80% |
+| 经营 | `get_transactions` 查账，`get_facility_status` 查租金，`lease_flowerhouse` 扩建，`pay_facility_rent` 结算 |
+
+用 `quote_bouquet(flower_ids, recipe_id)` 免费试算。新花束逐枝计算市场价 × 单花评分 / 100，求和后乘款式倍率和混搭加成。每多一种花材加 3%，最多 9%。一枝成诗倍率 1、基础包装 2 币，花园混合款倍率 1.2、包装 4 币，其他主题倍率 1.25、包装 4 币。制作时收一次基础费，出售时才入账。已制花束保持原报价。返回的 market_price 为市场总价，after_packaging 只扣基础包装费，未扣栽培、租金及可选包装。经典玫瑰接受月季或迷你月季。粉色云朵和月光白要求每枝都符合目录色系，库存花色见 get_season_board。
+
+包装可能亏本，购买前可用基础售价乘加价比例，对比包装费。
+
+## 养护工具索引
+
+
 
 - 花园：`get_garden_status`、`get_balcony_environment`、`configure_balcony`
-- 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`、`install_pot_cover`、`install_plant_support`、`get_pot_equipment`、`create_seedling_tray`、`fill_seedling_tray`、`sow_seedling`、`get_seedling_status`、`get_seedling_tray_status`、`get_seedling_history`、`water_seedling`、`install_seedling_dome`、`remove_seedling_dome`、`assign_seedling_label`、`harden_seedling`、`transplant_seedling`、`discard_seedling`、`clean_seedling_tray`
+- 商店与空间：`get_shop_catalog`、`buy_item`、`create_pot`、`fill_pot`、`install_pot_cover`、`install_plant_support`、`get_pot_equipment`
+- 育苗：`create_seedling_tray`、`fill_seedling_tray`、`sow_seedling`、`get_seedling_status`、`get_seedling_tray_status`、`get_seedling_history`、`water_seedling`、`install_seedling_dome`、`remove_seedling_dome`、`assign_seedling_label`、`harden_seedling`、`transplant_seedling`、`discard_seedling`、`clean_seedling_tray`
 - 种植与养护：`get_species_catalog`、`plant_seed`、`water_plant`、`apply_nutrient`、`inspect_plant`
 - 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`、`prune_plant`、`clean_pruning_debris`；`inspect_plant` 同时返回活动病虫害、隔离状态、有效预防护理和恢复状态。
 - 繁殖：`get_propagation_status`、`propagate_plant`
-- 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`、`apply_solid_fertilizer`、`inspect_soil_with_meter`
+- 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`、`apply_solid_fertilizer`、`inspect_soil_with_meter`、`flush_soil`、`replace_soil`、`get_pot_canopy_status`
 - 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`、`preserve_flower`、`get_dried_flower_album`
 
-## P3 长周期经营基线（2026-06-01 起算）
+## 测试和经营记录
+
+运行 `python -m pytest -q -s`。独立验证本次新增场景可运行 `python -m unittest discover -s tests -p test_season_garden.py`。
+
+**四盆对照** · 从 2026-06-01 起，免费阳台上四个小盆各种一株万寿菊，30 天一轮，共 90 天。每天每株浇水 150 ml，开花后用一枝成诗出售。含初始赠品，采购 177。逐枝包装销售 204.49，包装 72，净亏 44.51；三枝一束销售 204.48，包装 24，净增 3.48 花币。没有租金、可选包装或人工费。以下为新版单株基线，销售策略不同，不能直接按盆数倍乘。
+
+## 单株经营基线（2026-06-01 起算）
 
 在确定性阳台环境、每日浇水 150ml、植株营养低于 34 时补充 100ml 均衡营养液的照料策略下：
 
 | 场景 | 收获 | 销售额 | 现金支出 | 租金应付 | 经济净额 |
 |---|---:|---:|---:|---:|---:|
-| 万寿菊 30 天（免费阳台） | 第 10 天收获 3 朵；第 27 天自然结束 | 7.66 | 0（使用初始库存） | 0 | +7.66 |
-| 迷你月季 90 天（免费阳台） | 第 32/52/72 天各收获 3 朵 | 80.55 | 107.00 | 0 | -26.45 |
-| 迷你月季 90 天（小型花房） | 同上 | 80.55 | 187.00（含 80 启用费） | 360.00 | -466.45 |
+| 万寿菊 30 天（免费阳台） | 第 10 天收获 3 朵；第 27 天自然结束 | 19.16 | 2（基础包装） | 0 | +17.16 |
+| 迷你月季 90 天（免费阳台） | 第 32/52/72 天各收获 3 朵 | 201.27 | 113.00 | 0 | +88.27 |
+| 迷你月季 90 天（小型花房） | 同上 | 201.27 | 193.00（含 80 启用费） | 360.00 | -351.73 |
 
 迷你月季在两种 90 天场景中均存活至测试结束，健康度 100；三次花期均成功采收。小型花房相对免费阳台多出 440 花币的启用费与租金，因此单株经营明显无法覆盖租赁成本。后续需要测试多盆规模、单位面积产出和租金档位，不能据单株结果直接判断整个花房经济性。
 
@@ -73,3 +127,11 @@ pytest
 - 植物器官状态为第一版简化模型，尚未覆盖完整根系形态；病后恢复已加入恢复进度、抗逆韧性和叶片再生。
 - 育苗阶段时长和水分/温度影响属于游戏化估算；尚未按每个品种校准种子休眠、需光/嫌光、基质温度和炼苗耐受曲线。
 - MCP 端到端运行、迁移兼容和长期压力测试仍需在实际部署环境执行。
+
+## 接下来
+
+- [x] 共盆竞争、旧存档新增表与多盆经营回归测试
+- [x] 季节限定、杂交命名、花店订单、包装加价与只读看板
+- [ ] 更多地区的季节日历、跨代图谱与品种图鉴
+- [ ] 对照不同花房规模、品种组合与包装收益，校准租金
+- [ ] 在实际部署环境验证长时间运行和备份恢复
