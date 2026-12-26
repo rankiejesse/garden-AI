@@ -35,7 +35,7 @@ class Fair(TestCase):
         for k,p in PALETTES.items():
             self.assertEqual(sum(p.values()),100)
             self.assertNotIn(draw_color(k,Random(1),list(p)[:2]),list(p)[:2])
-        self.assertEqual(len({e["theme"] for i in range(7) for e in shows(self.now+timedelta(weeks=i))}),8)
+        self.assertEqual(len({e["theme"] for i in range(180) for e in shows(self.now+timedelta(days=i))}),8)
         self.assertEqual(premiums(self.now.replace(month=2,day=14))["rose"],1.35)
         self.assertFalse(premiums(self.now.replace(month=2,day=15)))
         self.assertTrue(qualifies("rare",[dict(species_id="mini_rose",color="烟紫",bred=False)]))
@@ -85,12 +85,15 @@ class Fair(TestCase):
         self.assertFalse(self.tool("get_season_board")["flowers"])
 
     def test_show_and_storage(self):
+        while not any(e["theme"]=="solo" for e in shows(self.now)):
+            self.now+=timedelta(days=1)
         self.cut()
         first=self.tool("get_season_board")["flowers"][0]
         self.now+=timedelta(days=1)
         self.assertAlmostEqual(self.tool("get_season_board")["flowers"][0]["score"],first["score"]-3)
+        event_id=next(e["id"] for e in shows(self.now) if e["theme"]=="solo")
         def enter(i):
-            return self.tool("enter_weekly_show",event_id=shows(self.now)[0]["id"],flower_ids=[i])["ok"]
+            return self.tool("enter_weekly_show",event_id=event_id,flower_ids=[i])["ok"]
         self.assertTrue(enter(1))
         self.assertFalse(enter(2))
         self.now+=timedelta(days=7)

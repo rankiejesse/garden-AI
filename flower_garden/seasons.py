@@ -187,7 +187,7 @@ def register_seasons(mcp, plant, ledger, clock):
                 return dict(ok=False,error=event["rule"])
             if any(f["score"]<=0 or c.execute("SELECT 1 FROM fair_entries WHERE flower_id=?",
                     (f["id"],)).fetchone() for f in flowers):
-                return dict(ok=False,error="花材已枯萎或已参加周赛")
+                return dict(ok=False,error="花材已枯萎或已参加花展")
             if c.execute("SELECT coins FROM account WHERE id=1").fetchone()[0]<event["fee"]:
                 return dict(ok=False,error="报名费不足")
             score = round(sum(f["score"] for f in flowers)/len(flowers),2)

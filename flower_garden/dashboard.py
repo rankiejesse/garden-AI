@@ -97,11 +97,11 @@ def render(c):
         done = c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?",(o["id"],)).fetchone()
         state = "已交付" if done else o["deadline"][5:16].replace("T"," ")+" 截止"
         parts.append(f'<article><b>{o["title"]}</b><p>{o["requirement"]}</p>每朵 ≥ {o["min_score"]} 分 · 另奖 {o["bonus"]}<p>{state}</p></article>')
-    parts.append("</section><h2>本周花展</h2><section>")
+    parts.append("</section><h2>开放中的花展</h2><section>")
     for show in board["shows"]:
         result = c.execute("SELECT grade FROM fair_results WHERE event=?",(show["id"],)).fetchone()
         state = result[0] if result else f'报名 {show["fee"]} · 金奖 {show["prizes"][0]} 花币'
-        parts.append(f'<article><b>{show["title"]}</b><p>{show["rule"]} · {show["count"]} 朵</p>{state}</article>')
+        parts.append(f'<article><b>{show["tier"]} · {show["title"]}</b><p>{show["rule"]} · {show["count"]} 朵</p>{state} · 截止 {show["deadline"][5:16]}</article>')
     parts.append("</section><small>周一零点换赛 · 平均分 88 / 83 / 76 获金 / 银 / 铜奖</small>")
     parts.append('<details><summary>干花与纪念</summary>')
     for d in c.execute("SELECT id,dedication FROM dried_flowers ORDER BY id DESC"):

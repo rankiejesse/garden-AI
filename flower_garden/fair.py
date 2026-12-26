@@ -102,14 +102,27 @@ THEMES = [
 
 def shows(now):
     local = now.astimezone(CN)
-    monday = local.replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=local.weekday())
-    week = monday.date().toordinal()//7
+    epoch = datetime(2026, 1, 1, tzinfo=CN)
+    day = (local-epoch).days
     result = []
-    for index in (0,1+week%7,1+(week+3)%7):
+    # Independent calendars allow overlapping exhibitions.
+    for tier, period, window in [("普通",14,3),("主题",10,4),("稀有",30,7)]:
+        slot = day//period
+        start = epoch+timedelta(days=slot*period)
+        if local >= start+timedelta(days=window):
+            continue
+        if tier=="普通":
+            index = 0
+        elif tier=="主题":
+            index = (1,2,4,5,6,7)[slot%6]
+        else:
+            index = 3
         theme, title, count, rule = THEMES[index]
-        result.append(dict(id=f"{monday.date()}-{theme}",theme=theme,title=title,count=count,
-                           rule=rule,deadline=(monday+timedelta(days=7)).isoformat(),
-                           fee=5*count,prizes=[12*count,8*count,5*count],
+        factor = {"普通":1,"主题":2,"稀有":4}[tier]
+        result.append(dict(id=f"{tier}-{slot}-{theme}",theme=theme,title=title,
+                           tier=tier,count=count,rule=rule,opens=start.isoformat(),
+                           deadline=(start+timedelta(days=window)).isoformat(),
+                           fee=5*count*factor,prizes=[12*count*factor,8*count*factor,5*count*factor],
                            thresholds=[88,83,76]))
     return result
 
