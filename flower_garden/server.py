@@ -1497,6 +1497,46 @@ def delete_garden_sketch(sketch_id: int, confirm: bool=False) -> dict:
         return {"ok":bool(cur.rowcount),"sketch_id":sketch_id}
 
 
+
+@mcp.tool()
+def get_game_speed() -> dict:
+    """查询当前存档的游戏时间及倍速。0暂停，1正常，5或10加速。"""
+    from datetime import timezone
+    from .engine import clock_at
+    with connect() as c:
+        try:
+            row=c.execute("SELECT * FROM garden_clock WHERE id=1").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table: garden_clock" not in str(exc):
+                raise
+            row=None
+        real=datetime.now(timezone.utc)
+        return {"ok":True,"speed":row["speed"] if row else 1,
+                "game_time":clock_at(row,real).isoformat(),"real_time":real.isoformat(),
+                "allowed_speeds":[0,1,5,10],"offline_progress":True}
+
+@mcp.tool()
+def set_game_speed(speed: int) -> dict:
+    """设置当前存档倍速；0暂停，1正常，5或10加速。离线仍按所选倍速推进，离开前可暂停。"""
+    from datetime import timezone
+    from .engine import clock_at
+    if speed not in (0,1,5,10):
+        return {"ok":False,"error":"仅支持0、1、5、10倍速"}
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("""CREATE TABLE IF NOT EXISTS garden_clock (
+            id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL,
+            game_anchor TEXT NOT NULL, speed INTEGER NOT NULL CHECK(speed IN (0,1,5,10)))""")
+        row=c.execute("SELECT * FROM garden_clock WHERE id=1").fetchone()
+        real=datetime.now(timezone.utc)
+        game=clock_at(row,real)
+        c.execute("""INSERT INTO garden_clock VALUES(1,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET real_anchor=excluded.real_anchor,
+            game_anchor=excluded.game_anchor,speed=excluded.speed""",
+            (real.isoformat(),game.isoformat(),speed))
+    return {"ok":True,"speed":speed,"game_time":game.isoformat(),
+            "offline_progress":True,"message":"离线前可设置0倍暂停"}
+
 warehouse.register(mcp, lambda: now_utc(), ledger, balance)
 register_seasons(mcp, _plant, ledger, lambda: now_utc())
 
