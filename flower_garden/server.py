@@ -1,4 +1,4 @@
-from .seasons import register_seasons, WRAPS
+from .seasons import register_seasons, WRAPS, genes
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
 import sqlite3
@@ -6,7 +6,7 @@ from .facilities import FLOWERHOUSE_TIERS
 from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
 from .plant_health import ISSUES
-from .bouquet_catalog import BOUQUETS
+from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
@@ -1023,7 +1023,17 @@ def get_bouquet_catalog() -> list[dict]:
 
 @mcp.tool()
 def make_bouquet(flower_ids: list[int], recipe_id: str = "florist_mix") -> dict:
-    """按指定款式制作花束；评分为其中每朵花评分的算术平均值，售价=市场价×1.2×评分/100。"""
+    """逐枝计价、扣除基础包装费并锁定花材。"""
+    return _assemble(flower_ids, recipe_id, True)
+
+
+@mcp.tool()
+def quote_bouquet(flower_ids: list[int], recipe_id: str = "florist_mix") -> dict:
+    """预览花束售价及扣包装后的金额，不扣款也不占用鲜花。"""
+    return _assemble(flower_ids, recipe_id, False)
+
+
+def _assemble(flower_ids, recipe_id, commit):
     if not flower_ids or len(flower_ids)>30 or len(set(flower_ids))!=len(flower_ids):
         return {"ok":False,"error":"需提供1到30个不重复花朵ID"}
     recipe=BOUQUETS.get(recipe_id)
@@ -1037,25 +1047,27 @@ def make_bouquet(flower_ids: list[int], recipe_id: str = "florist_mix") -> dict:
         rows=c.execute(f"SELECT * FROM flowers WHERE id IN ({marks})",flower_ids).fetchall()
         if len(rows)!=len(flower_ids) or any(x["status"]!="inventory" for x in rows):
             return {"ok":False,"error":"花朵不存在或已使用"}
-        species_used={x["species_id"] for x in rows}
-        allowed=recipe["allowed_species"]
-        if allowed is not None and not species_used.issubset(set(allowed)):
-            return {"ok":False,"error":"所选花材不符合该款式的花材范围"}
-        if not set(recipe["required_species"]).issubset(species_used):
-            return {"ok":False,"error":"缺少该款式要求的主花材"}
-        score=round(sum(float(x["score"]) for x in rows)/len(rows),2)
-        prices=[market_price(x["species_id"],c) for x in rows]
-        market=round(sum(prices)/len(prices),2)
-        # Keep the agreed pricing rule unchanged: market × 1.2 × average flower score / 100.
-        actual=round(market*1.2*score/100,2)
+        prices = {key:market_price(key,c) for key in {r["species_id"] for r in rows}}
+        colors = [genes(c,r["plant_id"])[0] for r in rows] if recipe["colors"] else []
+        quote = bouquet_quote(rows, recipe, prices, colors)
+        if not quote["ok"]:
+            return quote
+        cost = quote["packaging_cost"]
+        quote.update(recipe_id=recipe_id, recipe_name=recipe["name"], flower_count=len(rows),
+                     affordable=balance(c)>=cost)
+        if not commit:
+            return quote
+        if not quote["affordable"]:
+            return {"ok":False, "error":"基础包装费不足", "required":cost}
+        score,market,actual = quote["score"],quote["market_price"],quote["actual_price"]
         cur=c.execute("INSERT INTO bouquets(created_at,score,market_price,actual_price,recipe_id,recipe_name) VALUES(?,?,?,?,?,?)",
           (now_utc().isoformat(),score,market,actual,recipe_id,recipe["name"]))
         bid=cur.lastrowid
         for fid in flower_ids:
             c.execute("INSERT INTO bouquet_flowers(bouquet_id,flower_id) VALUES(?,?)",(bid,fid))
             c.execute("UPDATE flowers SET status='in_bouquet',bouquet_id=? WHERE id=?",(bid,fid))
-        return {"ok":True,"bouquet_id":bid,"recipe_id":recipe_id,"recipe_name":recipe["name"],
-                "flower_count":len(rows),"score":score,"market_price":market,"actual_price":actual}
+        quote["balance"] = ledger(c,"purchase",f"基础包装 #{bid}",-cost)
+        return dict(quote, bouquet_id=bid)
 
 @mcp.tool()
 def sell_bouquet(bouquet_id: int) -> dict:
