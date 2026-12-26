@@ -1015,20 +1015,23 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
         return {"ok":True,"flower_ids":flower_ids,"plant_id":plant_id,"flowers_harvested":flower_count,"individual_scores":scores}
 
 @mcp.tool()
-def uproot_plant(plant_id: int) -> dict:
-    """清理已死亡植株；拔除时损耗部分土壤，保留同盆其他植株。"""
+def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
+    """清理死亡植株，或使用 confirm=True 主动拔除存活植株；操作不可逆，损耗部分土壤，保留同盆其他植株。"""
     with connect() as c:
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p:
             return {"ok":False,"error":"植物不存在"}
+        if p["uprooted"]:
+            return {"ok":False,"error":"植株已拔除"}
         simulate_plant(c,p)
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
-        if p["alive"]:
-            return {"ok":False,"error":"植株仍然存活，不能直接拔除"}
+        was_alive=bool(p["alive"])
+        if was_alive and not confirm:
+            return {"ok":False,"confirmation_required":True,"error":"植株仍然存活，拔除不可逆；确认后请传入 confirm=True"}
         pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
-        c.execute("UPDATE plants SET uprooted=1 WHERE id=?",(plant_id,))
+        c.execute("UPDATE plants SET uprooted=1, alive=0 WHERE id=?",(plant_id,))
         other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0 ORDER BY id LIMIT 1",
                          (p["pot_id"],plant_id)).fetchone()
         c.execute("UPDATE pots SET occupied_by=?,soil_l=? WHERE id=?",
@@ -1040,10 +1043,10 @@ def uproot_plant(plant_id: int) -> dict:
         c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,plant_id,crop_family,event_type,
             volume_l,detail,created_at) VALUES(?,?,?,?,?,?,?,?)""",
             (p["pot_id"],pot["soil_batch_id"],plant_id,family_for(p["species_id"]),
-             "plant_uprooted",lost,"拔除死亡植株，土壤损耗并释放花盆",now_utc().isoformat()))
+             "plant_uprooted",lost,"主动拔除存活植株" if was_alive else "拔除死亡植株，土壤损耗并释放花盆",now_utc().isoformat()))
         return {"ok":True,"plant_id":plant_id,"pot_id":p["pot_id"],
                 "soil_lost":round(lost,3),"soil_remaining_l":round(remaining,3),
-                "pot_released":other is None,"remaining_plants":int(c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND id<>?",(p["pot_id"],plant_id)).fetchone()["n"]),"history_preserved":True}
+                "pot_released":other is None,"remaining_plants":int(c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0",(p["pot_id"],plant_id)).fetchone()["n"]),"history_preserved":True,"was_alive":was_alive}
 
 @mcp.tool()
 def get_bouquet_catalog() -> list[dict]:
