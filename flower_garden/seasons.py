@@ -54,6 +54,8 @@ def register_seasons(mcp, plant, ledger, clock):
                     "SELECT 1 FROM fulfilled_orders WHERE order_id=?", (order["id"],)).fetchone())
             board["flowers"] = [dict(r) for r in c.execute(
                 "SELECT id,plant_id,species_id,score FROM flowers WHERE status='inventory'")]
+            for flower in board["flowers"]:
+                flower["color"] = genes(c,flower["plant_id"])[0]
             board["cultivars"] = [dict(r) for r in c.execute("SELECT * FROM cultivars")]
         return board
 
