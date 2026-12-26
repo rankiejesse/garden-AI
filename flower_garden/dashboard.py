@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
 
 from .catalog import SPECIES
+from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar
@@ -63,7 +64,18 @@ def render(c):
             for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
                 parts.append(f'<div>{label} <meter max="100" value="{p[k]}"></meter> {p[k]:.0f}</div>')
         parts.append('</article>')
-    parts.append('</section><h2>花店订单</h2>')
+    now = now_utc()
+    room = storage(c,now)
+    parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
+    for b in c.execute("""SELECT b.*,s.due FROM bouquets b LEFT JOIN consignments s
+                           ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
+        state = "待售" if not b["due"] else "寄售 · "+escape(b["due"][:10])+" UTC 到期"
+        parts.append(f'<p>{escape(b["recipe_name"])} · 存档初评 {b["score"]:g} 分 · {state}</p>')
+    parts.append("<h2>花园小屋</h2>" if room["cottage"] else "<h2>永久干花束</h2>")
+    for k in c.execute("SELECT * FROM keepsakes"):
+        state = "小屋陈列" if k["displayed"] else "收藏册"
+        parts.append(f'<p>{escape(k["name"])} · {state}</p>')
+    parts.append('<h2>花店订单</h2>')
     for o in board["orders"]:
         done = c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?", (o["id"],)).fetchone()
         state = "已交付" if done else f'单花 ≥ {o["min_score"]} 分 · 奖金 {o["bonus"]}'
