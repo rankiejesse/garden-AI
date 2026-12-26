@@ -19,16 +19,21 @@ def _give(item_id, quantity=1):
 
 def test_seedling_tray_setup_sowing_and_reusable_dome(tmp_path, monkeypatch):
     _db(tmp_path, monkeypatch)
-    _give("seedling_tray", 1)
-    _give("seedling_dome", 1)
-    _give("soil_seedling", 2)
-    _give("seed_marigold", 2)
-    _give("plant_labels", 1)
+    assert server.buy_item("seedling_tray", 1)["ok"]
+    assert server.buy_item("seedling_dome", 1)["ok"]
+    item = next(i for i in server.get_shop_catalog() if i["item_id"] == "soil_seedling")
+    assert item["unit"] == "L"
+    purchase = server.buy_item("soil_seedling", 1.5)
+    assert purchase["ok"] and purchase["cost"] == 6
+    assert server.buy_item("seed_marigold", 2)["ok"]
+    assert server.buy_item("plant_labels", 1)["ok"]
 
     tray = server.create_seedling_tray()
     assert tray["ok"] and tray["cell_count"] == 72
     tray_id = tray["tray_id"]
     assert server.fill_seedling_tray(tray_id, 1.5)["ok"]
+    with db.connect() as conn:
+        assert conn.execute("SELECT quantity FROM inventory WHERE item_id='soil_seedling'").fetchone()[0] == 0
     assert server.install_seedling_dome(tray_id)["ok"]
     assert server.remove_seedling_dome(tray_id)["ok"]
     with db.connect() as conn:
