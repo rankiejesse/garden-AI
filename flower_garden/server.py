@@ -1,5 +1,6 @@
 from . import storage as warehouse
 from .lifecycle import LIFESPANS
+from . import medicines
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
@@ -350,9 +351,15 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
     with connect() as c:
         if balance(c)<cost:
             return {"ok":False,"error":"花币不足","required":cost,"balance":balance(c)}
+        if item.get("kind")=="treatment":
+            if quantity != int(quantity):
+                return {"ok":False,"error":"药剂须按整瓶购买"}
+            medicines.sync(c,now_utc())
         ledger(c,"purchase",f"购买 {item['name']} × {quantity:g}",-cost)
         c.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES(?,0)",(item_id,))
         c.execute("UPDATE inventory SET quantity=quantity+? WHERE item_id=?",(quantity,item_id))
+        if item.get("kind")=="treatment":
+            medicines.sync(c,now_utc())
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
 
 @mcp.tool()
@@ -1348,8 +1355,20 @@ def diagnose_plant(plant_id: int) -> dict:
 
 
 @mcp.tool()
+def get_medicine_stock() -> dict:
+    """查看未开封和已开封药剂的有效期、剩余使用次数。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        medicines.sync(c,now_utc())
+        rows=[dict(r) for r in c.execute("""SELECT id,item_id,expires,opened,uses_left,status
+            FROM medicine_bottles WHERE status IN ('sealed','open') ORDER BY expires,id""")]
+        return dict(uses_per_bottle=medicines.USES,shelf_days=medicines.SHELF_DAYS,
+                    opened_days=medicines.OPEN_DAYS,bottles=rows)
+
+
+@mcp.tool()
 def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
-    """使用商店药剂治疗活动病虫害；药剂需先购买并在库存中。"""
+    """每次使用药剂一剂，每瓶可用三次，开封14天内有效。"""
     item=ITEMS.get(item_id)
     if not item or item.get("kind")!="treatment":
         return {"ok":False,"error":"该商品不是病虫害防治用品"}
@@ -1372,10 +1391,9 @@ def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
         if issue["issue_id"] not in item.get("treats",[]):
             return {"ok":False,"error":f"{item['name']}不适用于{ISSUES[issue['issue_id']]['name']}",
                     "recommended_item_id":ISSUES[issue["issue_id"]]["treatment"]}
-        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
-        if not inv or float(inv["quantity"])<1:
-            return {"ok":False,"error":"药剂库存不足，请先到商店购买","item_id":item_id}
-        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        bottle=medicines.consume(c,item_id,now_utc())
+        if not bottle:
+            return {"ok":False,"error":"有效药剂库存不足，请先购买","item_id":item_id}
         severity=max(0.0,float(issue["severity"])-float(item["effectiveness"]))
         resolved=severity<=0
         c.execute("""UPDATE plant_issues SET severity=?,status=?,treated_at=?,
