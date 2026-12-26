@@ -1,6 +1,6 @@
 from . import storage as warehouse
 from .lifecycle import LIFESPANS
-from . import medicines
+from . import medicines, aid
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
@@ -24,6 +24,8 @@ def balance(conn):
     return float(conn.execute("SELECT coins FROM account WHERE id=1").fetchone()["coins"])
 
 def ledger(conn, kind, description, amount):
+    # Settle any missed aid dates before any new economic transaction.
+    aid.settle(conn, now_utc())
     current = balance(conn)+amount
     conn.execute("UPDATE account SET coins=? WHERE id=1", (current,))
     conn.execute("INSERT INTO transactions(created_at,kind,description,amount,balance_after) VALUES(?,?,?,?,?)",
@@ -66,7 +68,12 @@ def get_garden_status() -> dict:
     """查看资金、库存、花盆和植物；先补算离线生长。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        aid_status = aid.settle(c, now_utc())
         warehouse.settle(c,now_utc(),ledger)
+        # A sale may have changed the balance since the aid draw.
+        aid_status["balance"] = balance(c)
+        if aid_status["balance"] >= aid.THRESHOLD:
+            aid_status["eligible_today"] = False
         accrue_facility_rent(c)
         current_facility=facility_status(c)
     simulate_all()
@@ -81,7 +88,7 @@ def get_garden_status() -> dict:
             item["plants"]=[{"id":p["id"],"species_id":p["species_id"],"alive":bool(p["alive"])}
                             for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(item["id"],))]
             pots.append(item)
-        return {"coins":balance(c),"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
+        return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
           "pots":pots,
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
@@ -91,6 +98,14 @@ def get_garden_status() -> dict:
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
               "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
+
+@mcp.tool()
+def claim_gardener_aid() -> dict:
+    """查询并领取园丁低保：游戏日期每月5/15/25号，余额<3时40%概率得1花币。离线补算，每日一次。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        return {"ok": True, **aid.settle(c, now_utc())}
+
 
 # Optional economy features; records are additive for existing saves.
 def _economy_table(c):
