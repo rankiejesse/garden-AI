@@ -62,7 +62,9 @@ def render(c):
             parts.append(f'<p><b>{name}</b>　{stage}</p>')
             if p["alive"]:
                 tone = escape(genes(c,p["id"])[0])
-                held = f' · 留花 {p["flower_count"]} 朵，采完恢复花期进度' if p["flower_count"] else ""
+                held = f' · 留花 {p["flower_count"]} 朵' if p["flower_count"] else ""
+                if held:
+                    held += "，花期结束凋谢" if SPECIES[p["species_id"]]["growth_type"]=="annual" else "，采完恢复花期进度"
                 parts.append(f'<small>{tone}{held}</small>')
             if p["name"]:
                 parts.append(f'<small>{escape(p["color"])} · {escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')

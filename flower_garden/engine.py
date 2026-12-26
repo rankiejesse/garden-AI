@@ -121,7 +121,7 @@ def simulate_plant(conn, plant, now=None, weather=None):
             current_weather["temperature"]+=3.0
         age += 1
         # Freeze the reproductive clock only. Weather, water and health keep advancing.
-        if flower_count and previous_phase == "flowering":
+        if sp["growth_type"] != "annual" and flower_count and previous_phase == "flowering":
             held += 1
         bloom_age = (age-held)/24
         local_instant = instant + timedelta(hours=8)
@@ -237,7 +237,9 @@ def simulate_plant(conn, plant, now=None, weather=None):
                 recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
         phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], bloom_age)
-        if flower_count and season_state != "dormant":
+        if sp["growth_type"] == "annual" and phase in ("senescence", "dead"):
+            flower_count = 0
+        elif flower_count and season_state != "dormant":
             phase = "flowering"
         if phase == "flowering" and previous_phase != "flowering" and not flower_count:
             flower_count += max(1, int(round(health / 35)))
