@@ -62,3 +62,36 @@ BOUQUETS = {
         "packaging_cost":4, "market_multiplier":1.20
     }
 }
+
+
+# Style constraints are part of the public catalog as well as validation.
+BOUQUETS["rose_classic"].update(required_species=[], required_any=["rose","mini_rose"])
+BOUQUETS["pink_cloud"]["colors"] = ["粉红","淡粉","粉色","珊瑚粉"]
+BOUQUETS["white_moonlight"]["colors"] = ["白色","乳白","纯白","雪白"]
+BOUQUETS["florist_mix"]["description"] = "自由搭配，逐枝计价。"
+for recipe in BOUQUETS.values():
+    recipe.setdefault("market_multiplier", 1.25)
+    recipe.setdefault("packaging_cost", 4)
+    recipe.setdefault("required_any", [])
+    recipe.setdefault("colors", [])
+
+
+def bouquet_quote(rows, recipe, prices, colors):
+    species = {r["species_id"] for r in rows}
+    allowed = recipe["allowed_species"]
+    if allowed is not None and not species.issubset(allowed):
+        return {"ok":False,"error":"所选花材不符合该款式的花材范围"}
+    if not species.issuperset(recipe["required_species"]) or (
+            recipe["required_any"] and not species.intersection(recipe["required_any"])):
+        return {"ok":False,"error":"缺少该款式要求的主花材"}
+    if recipe["colors"] and not set(colors).issubset(recipe["colors"]):
+        return {"ok":False,"error":"该款式仅接受："+"、".join(recipe["colors"])}
+    diversity = min(len(species)-1, 3) * .03
+    value = sum(prices[r["species_id"]] * r["score"] / 100 for r in rows)
+    total = round(sum(prices[r["species_id"]] for r in rows), 2)
+    actual = round(value * recipe["market_multiplier"] * (1+diversity), 2)
+    cost = recipe["packaging_cost"]
+    return dict(ok=True, score=round(sum(r["score"] for r in rows)/len(rows),2),
+                market_price=total, actual_price=actual, packaging_cost=cost,
+                market_multiplier=recipe["market_multiplier"], diversity_bonus=diversity,
+                after_packaging=round(actual-cost,2))
