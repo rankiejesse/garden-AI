@@ -24,6 +24,36 @@ def temperature_factor(temp, low, high):
     distance = low - temp if temp < low else temp - high
     return clamp(1.0 - distance / 18.0, 0.0, 1.0)
 
+# Typical mature container-grown height and canopy diameter (cm), game balance.
+MATURE_SIZE = {
+    "marigold": (25,25), "zinnia": (30,25), "cosmos": (60,35),
+    "sunflower_dwarf": (55,35), "daisy": (15,20), "calendula": (35,30),
+    "snapdragon": (45,25), "celosia": (35,25), "balsam": (40,30),
+    "impatiens": (25,35), "petunia": (25,40), "geranium": (35,40),
+    "begonia": (25,30), "african_daisy": (35,35), "chrysanthemum": (40,40),
+    "lavender": (40,40), "rose": (65,50), "mini_rose": (30,30),
+    "hydrangea": (60,60), "jasmine": (60,40), "gardenia": (50,45),
+    "tulip": (35,15), "hyacinth": (25,15), "narcissus": (35,20),
+    "freesia": (35,20), "cyclamen": (20,25),
+}
+
+def advance_dimensions(species_id, age_days, height, canopy, growth, health, supported=False):
+    """Approach age-dependent size gradually, including undersized legacy plants."""
+    sp = SPECIES[species_id]
+    maturity = float(sp["days_to_maturity"])
+    emergence = min(2.0, maturity * .10)
+    if age_days < emergence:
+        return height, canopy
+    progress = clamp((age_days-emergence)/(maturity-emergence), 0, 1)
+    fraction = .06 + .94 * progress
+    h, c = MATURE_SIZE[species_id]
+    vigor = clamp(health/100, .25, 1)
+    targets = (h*fraction*(1.18 if supported else 1), c*fraction*(.88 if supported else 1))
+    # A bounded catch-up rate repairs old saves without shrinking pruned plants.
+    rate = clamp(growth, 0, 1)*vigor
+    return tuple(value + min(max(0, target-value), maximum*rate/(max(1,maturity-emergence)*24)*2)
+                 for value,target,maximum in zip((height,canopy),targets,(h,c)))
+
 def shared_pot_canopy_status(conn, pot_id: int):
     """Estimate canopy crowding and asymmetric shade among plants sharing one pot."""
     pot=conn.execute("SELECT footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
@@ -203,11 +233,9 @@ def simulate_plant(conn, plant, now=None, weather=None):
         # Gradual organ development; poor conditions slow rather than instantly stop growth.
         growth = 0.0 if dormant else max(0.0, (suitability-.18) / .82)
         age_days = age / 24
-        if age_days > 10 and not dormant:
-            vertical_factor=1.18 if support_item in ("trellis_small","trellis_large") else 1.0
-            horizontal_factor=.88 if support_item in ("trellis_small","trellis_large") else 1.0
-            height += sp.get("height_growth_cm_day", 0.18) * growth * vertical_factor / 24
-            canopy += sp.get("canopy_growth_cm_day", 0.12) * growth * horizontal_factor / 24
+        if age_days >= min(2.0, sp["days_to_maturity"] * .10) and not dormant:
+            height, canopy = advance_dimensions(plant["species_id"], age_days, height, canopy,
+                                                growth, health, support_item in ("trellis_small","trellis_large"))
             branch_limit, leaf_limit, interval = organ_limits(plant["species_id"])
             if int(age) % 24 == 0 and int(age/24) % interval == 0 and growth > .35:
                 branches = min(branch_limit, branches + 1)
