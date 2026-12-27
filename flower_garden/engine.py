@@ -105,8 +105,13 @@ def shared_pot_canopy_status(conn, pot_id: int):
 
 
 def simulate_plant(conn, plant, now=None, weather=None):
-    from . import irrigation
+    from . import irrigation, bees
     now = now or now_utc()
+    if bees.active_hive(conn):
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        advance_garden(conn,now,weather)
+        return
     if irrigation.available(conn) and conn.execute(
             "SELECT 1 FROM pot_drips WHERE pot_id=?", (plant["pot_id"],)).fetchone():
         if not conn.in_transaction:
@@ -352,19 +357,34 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "warning", f"健康度偏低：{health:.1f}，请检查养护状态。"))
 
+def _advance_garden_plants(conn, now, weather=None):
+    from . import irrigation
+    connected = irrigation.advance_connected(conn, now, weather)
+    for plant in conn.execute("SELECT * FROM plants WHERE alive=1 ORDER BY id").fetchall():
+        if plant["id"] not in connected:
+            _simulate_plant(conn,plant,now,weather)
+
+
+def advance_garden(conn,now,weather=None):
+    """Preserve historical nectar availability, not just the latest bloom snapshot."""
+    from . import bees
+    tick=bees.next_tick(conn) if bees.available(conn) else None
+    while tick is not None and tick<=now:
+        _advance_garden_plants(conn,tick,weather)
+        bees.tick(conn,tick)
+        tick=bees.next_tick(conn)
+    _advance_garden_plants(conn,now,weather)
+    from .seedlings import advance_seedling
+    for seedling in conn.execute("SELECT * FROM seedlings WHERE status='active'").fetchall():
+        advance_seedling(conn,seedling,now)
+
+
 def simulate_all():
     from .db import connect
-    now = now_utc()
-    from . import irrigation
+    now=now_utc()
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        connected = irrigation.advance_connected(conn, now)
-        for plant in conn.execute("SELECT * FROM plants WHERE alive=1").fetchall():
-            if plant["id"] not in connected:
-                _simulate_plant(conn, plant, now)
-        from .seedlings import advance_seedling
-        for seedling in conn.execute("SELECT * FROM seedlings WHERE status='active'").fetchall():
-            advance_seedling(conn, seedling, now)
+        advance_garden(conn,now)
 
 def harvest_score(species_id, health, damage=0.0, openness=85.0, form=85.0, color=85.0, size=80.0):
     weights = SPECIES[species_id]["score_weights"]

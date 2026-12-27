@@ -183,7 +183,8 @@ CREATE TABLE IF NOT EXISTS facility_lease (
 
 from .discovery import SCHEMA as discovery_schema
 from .irrigation import SCHEMA as irrigation_schema
-SCHEMA += discovery_schema + irrigation_schema
+from .bees import SCHEMA as bee_schema
+SCHEMA += discovery_schema + irrigation_schema + bee_schema
 
 def connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -264,5 +265,7 @@ def init_db():
             conn.execute("UPDATE inventory SET quantity=2 WHERE item_id='seed_marigold'")
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='nutrient_balanced'")
 
+        from .bees import migrate as migrate_bees
+        migrate_bees(conn)
         backfill(conn)
         backfill_legacy_issues(conn)
