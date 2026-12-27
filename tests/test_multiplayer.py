@@ -186,6 +186,42 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(restarted.solo_call(self.keys[2], "get_game_speed")["speed"], 1)
         self.assertNotIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1]))
         self.assertIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1], private=True))
+
+    def test_collection_badges_are_earned_equipped_and_public(self):
+        session, _, name_id = self.w.open_browser_account("满图鉴园丁", "sample-password")
+        pid = int(name_id) + 1
+        issues = list(discovery.ISSUES)
+        for issue in issues[:-1]:
+            self.raw(pid, lambda c, now: discovery.discover_issue(c, issue, now))
+        self.assertFalse(next(b for b in self.w.manage_badges(session) if b["id"] == "issues")["earned"])
+        self.raw(pid, lambda c, now: discovery.discover_issue(c, issues[-1], now))
+        awarded = next(b for b in self.w.manage_badges(session) if b["id"] == "issues")
+        self.assertTrue(awarded["earned"])
+        self.assertIsNone(awarded["slot"])
+        self.assertFalse(self.w.list_gardens()["gardens"][-1]["badges"])
+
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            self.assertEqual(client.get("/badges", follow_redirects=False).status_code, 303)
+            client.post("/login", data={"name": "满图鉴园丁", "password": "sample-password"})
+            invalid = client.post("/badges", data={"badge": "flowers"})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertIn("只能佩戴", invalid.text)
+            chosen = client.post("/badges", data={"badge": "issues"})
+            self.assertIn("佩戴设置已保存", chosen.text)
+            self.assertIn("花园医生", client.get("/gardeners").text)
+            self.assertIn("花园医生", client.get("/").text)
+            self.assertNotIn("花园医生", client.get("/solo").text)
+            other_badges = [key for key in discovery.BADGES if key != "issues"][:5]
+            with sqlite3.connect(self.path) as c:
+                c.executemany("INSERT INTO player_badges(player_id,badge) VALUES(?,?)",
+                              [(pid, key) for key in other_badges])
+            excess = client.post("/badges", data={"badge": ["issues", *other_badges]})
+            self.assertEqual(excess.status_code, 400)
+            self.assertIn("最多佩戴 5 枚", excess.text)
+            self.assertEqual([b["id"] for b in self.w.list_gardens()["gardens"][-1]["badges"]], ["issues"])
+            client.post("/badges", data={"selection": "1"})
+            self.assertNotIn("花园医生", client.get("/gardeners").text)
     def test_clock_isolation_retry_and_restart(self):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
         self.assertEqual(self.w.calendar()['speed'],5)

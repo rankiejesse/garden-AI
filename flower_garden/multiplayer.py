@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
-from . import dashboard, db, engine, server as solo, storage, bees
+from . import dashboard, db, discovery, engine, server as solo, storage, bees
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS web_accounts(player_id INTEGER PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES web_accounts(player_id), expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS web_link_secrets(player_id INTEGER PRIMARY KEY REFERENCES web_accounts(player_id), sealed_token BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS solo_balconies(player_id INTEGER PRIMARY KEY REFERENCES players(id), save BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS player_badges(
+    player_id INTEGER NOT NULL REFERENCES players(id), badge TEXT NOT NULL,
+    slot INTEGER CHECK(slot BETWEEN 1 AND 5), PRIMARY KEY(player_id,badge), UNIQUE(player_id,slot)
+);
 '''
 
 class WorldError(Exception):
@@ -263,6 +267,7 @@ class World:
                     local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
+                    badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
                 )
 
     def _save(self,c,pid,path,*,private=False):
@@ -277,11 +282,55 @@ class World:
                           "DO UPDATE SET save=excluded.save", (pid, blob))
                 return
             next_due=out.execute("SELECT min(s.due) FROM consignments s JOIN bouquets b ON b.id=s.bouquet_id WHERE b.status='listed' AND s.settled IS NULL").fetchone()[0]
+            out.row_factory = sqlite3.Row
+            self._award_badges(c, pid, discovery.summary(out))
         finally:
             out.close();source.close()
         c.execute('UPDATE players SET save=? WHERE id=?',(blob,pid))
         if next_due:c.execute('INSERT INTO pending_market_sellers VALUES(?,?) ON CONFLICT(seller) DO UPDATE SET next_due=excluded.next_due',(pid,next_due))
         else:c.execute('DELETE FROM pending_market_sellers WHERE seller=?',(pid,))
+
+    def _award_badges(self, c, pid, book):
+        earned = [(pid, key) for key in discovery.BADGES
+                  if 0 < book[key]["total"] and book[key]["unlocked"] == book[key]["total"]]
+        c.executemany("INSERT OR IGNORE INTO player_badges(player_id,badge) VALUES(?,?)", earned)
+
+    def _worn_badges(self, c, ids):
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        rows = c.execute(f"SELECT player_id,badge FROM player_badges WHERE slot IS NOT NULL "
+                         f"AND player_id IN ({placeholders}) ORDER BY slot", ids)
+        worn = {}
+        for row in rows:
+            if row["badge"] in discovery.BADGES:
+                worn.setdefault(row["player_id"], []).append(discovery.badge_info(row["badge"]))
+        return worn
+
+    def manage_badges(self, session, selection=None):
+        with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN IMMEDIATE")
+            pid = self.browser_actor(c, session)["id"]
+            path = self._load(c, self._read_clock(c), pid, folder)
+            with closing(sqlite3.connect(path)) as local:
+                local.row_factory = sqlite3.Row
+                book = discovery.summary(local)
+            self._award_badges(c, pid, book)
+            rows = c.execute("SELECT badge,slot FROM player_badges WHERE player_id=?", (pid,)).fetchall()
+            slots = {row["badge"]: row["slot"] for row in rows}
+            if selection is not None:
+                require(len(selection) <= discovery.MAX_BADGES, "最多佩戴 5 枚徽章。")
+                require(len(set(selection)) == len(selection) and all(key in slots for key in selection),
+                        "只能佩戴自己的已解锁徽章。")
+                c.execute("UPDATE player_badges SET slot=NULL WHERE player_id=?", (pid,))
+                c.executemany("UPDATE player_badges SET slot=? WHERE player_id=? AND badge=?",
+                              [(slot, pid, key) for slot, key in enumerate(selection, 1)])
+                slots = dict.fromkeys(slots) | {key: slot for slot, key in enumerate(selection, 1)}
+            return [
+                {**discovery.badge_info(key), "earned": key in slots, "slot": slots.get(key),
+                 "unlocked": book[key]["unlocked"], "total": book[key]["total"]}
+                for key in discovery.BADGES
+            ]
 
     def _log(self,c,now,actor,target,kind,ref,detail):
         c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
@@ -430,9 +479,18 @@ class World:
         with self._transaction() as (c,now):return world_result(now)
 
     def list_gardens(self,limit=30,offset=0):
-        with self._transaction() as (c,now):
-            rows=c.execute('SELECT id AS player_id,name,created_at FROM players ORDER BY id LIMIT ? OFFSET ?',(max(1,min(100,int(limit))),max(0,int(offset)))).fetchall()
-            return dict(ok=True,gardens=[dict(dict(r),player_id=public_id(r['player_id'])) for r in rows],total=c.execute('SELECT count(*) FROM players').fetchone()[0],calendar=world_result(now))
+        with closing(self._connect()) as c:
+            c.execute("BEGIN")
+            rows = c.execute("SELECT id,name,created_at FROM players ORDER BY id LIMIT ? OFFSET ?",
+                             (max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
+            worn = self._worn_badges(c, tuple(row["id"] for row in rows))
+            gardens = [
+                dict(player_id=public_id(row["id"]), name=row["name"], created_at=row["created_at"],
+                     badges=worn.get(row["id"], []))
+                for row in rows
+            ]
+            total = c.execute("SELECT count(*) FROM players").fetchone()[0]
+            return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c)))
 
     def _validate_action(self,path,c,now,action,args):
         require(action not in {'set_game_speed','configure_balcony'},'联机统一花历和基础场地，不允许更改倍速或免费扩大阳台')

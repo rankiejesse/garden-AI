@@ -6,6 +6,26 @@ from .fair import PALETTES, THEMES, RUSH_TEMPLATES
 from .bouquet_catalog import BOUQUETS
 from .plant_health import ISSUES
 
+BADGES = {
+    "flowers": ("花卉", "百花园丁", "✿"),
+    "colors": ("花色", "绘色大师", "◈"),
+    "rare_colors": ("稀有色", "寻珍园丁", "✦"),
+    "seasonal_cultivars": ("四季限定", "四时花使", "❋"),
+    "forms": ("花型", "花形鉴赏家", "❀"),
+    "scents": ("香气", "闻香识花", "≈"),
+    "bouquets": ("花束", "花束大师", "❧"),
+    "orders": ("订单", "金牌花店", "◆"),
+    "shows": ("花展", "花展常客", "✧"),
+    "medals": ("奖章", "三色桂冠", "★"),
+    "issues": ("病虫害", "花园医生", "✚"),
+}
+MAX_BADGES = 5
+
+
+def badge_info(key):
+    collection, title, symbol = BADGES[key]
+    return {"id": key, "collection": collection, "title": title, "symbol": symbol}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS flower_discoveries (
  plant_id INTEGER PRIMARY KEY REFERENCES plants(id),

@@ -11,7 +11,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from .dashboard import SPEEDS, STYLE, render_shop, speed_field
+from .dashboard import SPEEDS, STYLE, render_badge_collection, render_gardeners, render_shop, speed_field
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
@@ -138,6 +138,15 @@ def register_pages(mcp, world, world_error):
     async def shop(request: Request):
         return HTMLResponse(render_shop(private=request.query_params.get("balcony") == "solo"), headers=HEADERS)
 
+    @mcp.custom_route("/gardeners", methods=["GET"])
+    async def gardeners(request: Request):
+        raw = request.query_params.get("offset", "0")
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 5:
+            return page("园丁名录", '<a href="/gardeners">返回名录</a>', 400)
+        offset, limit = int(raw), 24
+        roster = await run(world().list_gardens, limit, offset)
+        return HTMLResponse(render_gardeners(roster["gardens"], roster["total"], offset, limit), headers=HEADERS)
+
     @mcp.custom_route("/visitors", methods=["GET"])
     async def visitors(request: Request):
         raw_cursor = request.query_params.get("before")
@@ -159,8 +168,17 @@ def register_pages(mcp, world, world_error):
     @mcp.custom_route("/link", methods=["GET", "POST"])
     @mcp.custom_route("/logout", methods=["POST"])
     @mcp.custom_route("/solo", methods=["GET", "POST"])
+    @mcp.custom_route("/badges", methods=["GET", "POST"])
     async def account(request: Request):
         action = request.url.path.lstrip("/")
+        session = request.cookies.get(COOKIE, "")
+        if action == "badges" and request.method == "GET":
+            try:
+                badges = await run(world().manage_badges, session)
+            except world_error:
+                return RedirectResponse("/", 303, headers=HEADERS)
+            return HTMLResponse(render_badge_collection(badges, saved=request.query_params.get("saved") == "1"),
+                                headers=FORM_HEADERS)
         if request.method == "GET":
             if action == "solo":
                 try:
@@ -180,7 +198,11 @@ def register_pages(mcp, world, world_error):
         if (origin and origin != base_url(request)) or request.headers.get("sec-fetch-site") == "cross-site":
             return page("请从花园网站提交表单", NAV, 403)
 
-        session = request.cookies.get(COOKIE, "")
+        def form_error(message, status):
+            if action == "badges":
+                return page("我的徽章", f'<p role="alert">{escape(message)}</p><a href="/badges">返回徽章管理</a>', status)
+            return show_form(action, message, status)
+
         if action == "logout":
             await run(world().close_browser_session, session)
             response = RedirectResponse("/", 303, headers=HEADERS)
@@ -188,11 +210,11 @@ def register_pages(mcp, world, world_error):
             return response
 
         if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
-            return show_form(action, "请使用网页表单。", 415)
+            return form_error("请使用网页表单。", 415)
         body = bytearray()
         async for chunk in request.stream():
             if len(body) + len(chunk) > 4096:
-                return show_form(action, "提交内容过长。", 413)
+                return form_error("提交内容过长。", 413)
             body.extend(chunk)
 
         client = request.client.host if request.client else ""
@@ -206,15 +228,19 @@ def register_pages(mcp, world, world_error):
         if len(attempts) > 4096:
             attempts.popitem(last=False)
         if count >= 20:
-            return show_form(action, "操作太频繁，请稍后再试。", 429)
+            return form_error("操作太频繁，请稍后再试。", 429)
 
         try:
-            fields = {key: values[0] for key, values in parse_qs(body.decode(), max_num_fields=4).items()}
+            submitted = parse_qs(body.decode(), max_num_fields=16 if action == "badges" else 4)
+            fields = {key: values[0] for key, values in submitted.items()}
         except ValueError:
-            return show_form(action, "提交内容无效。", 400)
+            return form_error("提交内容无效。", 400)
         name, password = fields.get("name", ""), fields.get("password", "")
         try:
             current = world()
+            if action == "badges":
+                await run(current.manage_badges, session, submitted.get("badge", []))
+                return RedirectResponse("/badges?saved=1", 303, headers=HEADERS)
             if action == "solo":
                 speed = fields.get("speed", "")
                 if speed not in {str(value) for value in SPEEDS}:
@@ -236,4 +262,10 @@ def register_pages(mcp, world, world_error):
             )
             return response
         except world_error as error:
+            if action == "badges":
+                try:
+                    badges = await run(world().manage_badges, session)
+                except world_error:
+                    return RedirectResponse("/", 303, headers=HEADERS)
+                return HTMLResponse(render_badge_collection(badges, error=str(error)), 400, headers=FORM_HEADERS)
             return show_form(action, str(error), 401 if action in ("login", "link") else 400)

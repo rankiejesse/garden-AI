@@ -125,6 +125,22 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .visitor-event{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
 .visitor-event time{margin-left:auto;color:var(--muted);font-size:.85rem}
 .visitor-detail{margin:4px 0 0;color:var(--muted);white-space:pre-wrap}
+.badge-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.badge-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:20px;
+  color:#59411f;background:#f7e9bf;border:1px solid #e5ce8f;font-size:.82rem;font-weight:600}
+.hero .badge-row{margin-top:12px}
+.badge-chip b,.badge-emblem{color:#835c24;text-align:center}
+.badge-emblem{font-size:2rem;background:#f7e9bf;border:1px solid #e5ce8f;border-radius:50%;
+  display:grid;place-items:center;width:48px;height:48px;margin-bottom:9px}
+.badge-card{display:flex;flex-direction:column;gap:5px}
+.badge-card.is-locked .badge-emblem{color:#656b60;background:#e8eadf;border-color:#d7dbca}
+.badge-card label{display:flex;align-items:center;gap:7px;font-weight:500}
+.badge-card input{width:auto;margin:0;accent-color:var(--leaf)}
+.badge-card progress{width:100%;height:8px;accent-color:#608956}
+.badge-grid{margin-bottom:16px;grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr))}
+.roster{margin-top:18px}
+.gardener-name{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.badge-error{color:#8e3628;background:#f6e8df;padding:8px 12px;border-radius:8px}
 form{margin:0}
 label,input,select,button{font:inherit}
 label{display:block;font-weight:600}
@@ -165,12 +181,75 @@ SHOP_GROUPS = (
     ("water", "储水与滴灌", {"water_tank", "drip_kit"}),
     ("bees", "养蜂用品", {"beehive", "bee_sugar", "bee_queen"}),
 )
-DISCOVERY_GROUPS = (
-    ("flowers", "花卉"), ("colors", "花色"), ("rare_colors", "稀有色"),
-    ("seasonal_cultivars", "四季限定"), ("forms", "花型"), ("scents", "香气"),
-    ("bouquets", "花束"), ("orders", "订单"), ("shows", "花展"), ("medals", "奖章"),
-    ("issues", "病虫害"),
-)
+
+
+def badge_chips(badges):
+    if not badges:
+        return ""
+    return '<div class="badge-row">' + "".join(
+        f'<span class="badge-chip"><b aria-hidden="true">{escape(badge["symbol"])}</b>'
+        f'{escape(badge["title"])}</span>' for badge in badges
+    ) + '</div>'
+
+
+def badge_page(title, content):
+    return (
+        '<!doctype html><html lang="zh"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>{title} · 阳台花事</title><style>{STYLE}</style><main>'
+        '<header class="brandbar"><a class="brand" href="/">阳台花事</a>'
+        '<nav aria-label="园丁与徽章"><a href="/gardeners">园丁名录</a>'
+        '<a href="/badges">我的徽章</a><a href="/">返回联机阳台</a></nav></header>'
+        f'<div class="hero"><div class="botanical" aria-hidden="true"></div><div><h1>{title}</h1></div></div>'
+        f'{content}</main></html>'
+    )
+
+
+def render_badge_collection(badges, *, error="", saved=False):
+    items = []
+    for badge in badges:
+        key, title, symbol = (escape(badge[field]) for field in ("id", "title", "symbol"))
+        earned = badge["earned"]
+        selection = (
+            f'<label><input type="checkbox" name="badge" value="{key}"'
+            f'{" checked" if badge["slot"] else ""}> 佩戴</label>'
+        ) if earned else "<small>未获得</small>"
+        items.append(
+            f'<article class="badge-card{"" if earned else " is-locked"}">'
+            f'<span class="badge-emblem" aria-hidden="true">{symbol}</span><b>{title}</b>'
+            f'<small>{escape(badge["collection"])}图鉴 · {badge["unlocked"]}/{badge["total"]}</small>'
+            f'<progress aria-label="{title}解锁进度" value="{badge["unlocked"]}" '
+            f'max="{max(1, badge["total"])}"></progress>{selection}</article>'
+        )
+    message = f'<p class="badge-error" role="alert">{escape(error)}</p>' if error else ""
+    if saved:
+        message += '<p role="status">佩戴设置已保存。</p>'
+    count = sum(badge["slot"] is not None for badge in badges)
+    return badge_page(
+        "我的徽章",
+        f'<p>收满一类联机图鉴即可获得对应徽章。已佩戴 {count} / {discovery.MAX_BADGES} 枚。</p>'
+        f'{message}<form method="post" action="/badges"><input type="hidden" name="selection" value="1">'
+        '<section class="badge-grid">'
+        + "".join(items) + '</section><button>保存佩戴</button></form>',
+    )
+
+
+def render_gardeners(gardens, total, offset, limit):
+    cards = "".join(
+        f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
+        f'<small>#{escape(garden["player_id"])}</small>'
+        f'{badge_chips(garden["badges"])}</div></article>' for garden in gardens
+    ) or '<article class="empty-state">还没有园丁。</article>'
+    links = []
+    if offset:
+        links.append(f'<a href="/gardeners?offset={max(0, offset-limit)}">上一页</a>')
+    if offset + limit < total:
+        links.append(f'<a href="/gardeners?offset={offset + limit}">下一页</a>')
+    return badge_page(
+        "园丁名录",
+        f'<p>共 {total} 位园丁</p><section class="roster">{cards}</section>'
+        f'<nav class="balcony-bar" aria-label="名录分页">{"".join(links)}</nav>',
+    )
 
 
 def render_shop(*, private=False):
@@ -254,7 +333,7 @@ def render_discovery_entry(entry):
 
 def render_discovery(book):
     cards = []
-    for key, label in DISCOVERY_GROUPS:
+    for key, (label, _, _) in discovery.BADGES.items():
         item = book[key]
         entries = "".join(render_discovery_entry(entry) for entry in item["entries"])
         cards.append(
@@ -348,7 +427,7 @@ def render_visitor_page(history, *, older_page=False):
 
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,
-           garden_time=None, time_label=None, visitor_events=None):
+           garden_time=None, time_label=None, visitor_events=None, badges=()):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -386,16 +465,17 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
     visitor_link = '<a href="#visitors">访客活动</a>' if visitor_events is not None else ""
+    profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if visitor_events is not None else ""
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
     <style>{STYLE}</style><main>
     <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
     <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a><a href="{shop_url}">商店</a>
-    <a href="#discovery">图鉴</a>{visitor_link}{account_links}</nav></header>
+    <a href="#discovery">图鉴</a>{profile_links}{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}</span>
-    <h1>{heading}</h1><small>{escape(board['name'])}</small></div>
+    <h1>{heading}</h1><small>{escape(board['name'])}</small>{badge_chips(badges)}</div>
     <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
     <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
     {account}{decorations}
