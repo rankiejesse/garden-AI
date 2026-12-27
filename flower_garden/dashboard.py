@@ -15,23 +15,103 @@ from .fair import fresh
 from .growth import describe as growth_description, illustration
 
 STYLE = """
-*{box-sizing:border-box}body{background:#faf8f1;color:#254639;font:16px/1.65 system-ui;margin:0}
-main{max-width:1040px;margin:auto;padding:5vw}header,summary{display:flex;align-items:center;justify-content:space-between}
-header{border-bottom:1px solid #bac9b9;padding-bottom:15px}a{color:inherit}
-h1,h2{font-family:serif;font-weight:500}h1{font-size:clamp(32px,6vw,64px);margin:28px 0 0}
-small{color:#526a5d}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:16px}
-article,details{background:#fffef9;border:1px solid #e2e4d8;border-radius:18px;padding:20px;overflow-wrap:anywhere}
-details{margin:14px 0}summary{cursor:pointer}summary:after{content:'＋'}details[open] summary:after{content:'−'}
-meter{width:70%;accent-color:#598457}p{margin:8px 0}.bed{border-radius:12px;background:linear-gradient(#d9e9e6,#f7edd4);text-align:center;padding:15px;overflow:hidden;margin-bottom:12px}
- .bed svg{width:112px;height:125px;vertical-align:bottom}
-.pot{width:82px;height:40px;background:#c67a56;border-top:8px solid #a8563c;clip-path:polygon(0 0,100% 0,87% 100%,13% 100%);margin:auto}
-.stem{display:inline-block;width:4px;background:#477554;position:relative;margin:30px 15px 0;vertical-align:bottom}
-.stem:after{content:'';position:absolute;right:2px;bottom:5px;background:#638853;width:17px;height:10px;border-radius:0 100%}
-.stem:before{content:'✿';color:var(--c);position:absolute;top:-30px;left:-14px;font:34px/1 serif}
-.sketch{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#f2f0e7;border-radius:10px;margin-bottom:12px}
-form{max-width:32rem}label,input,button{display:block;font:inherit}
-input,button{border:1px solid #bac9b9;border-radius:8px;padding:9px 12px;margin-top:8px}
-input{width:100%;background:#fffef9}button{background:#254639;color:white;cursor:pointer}
+:root{color-scheme:light;--ink:#24392f;--muted:#54655b;--leaf:#28513d;--paper:#fffdf7;
+  --canvas:#f4f2e9;--line:#dfdfd0;--serif:"Noto Serif SC","Songti SC",SimSun,Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.65 system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:0 clamp(18px,5vw,56px) 56px}
+a{color:var(--leaf);text-underline-offset:.2em}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{
+  outline:3px solid #a56b30;outline-offset:3px}
+h1,h2{font-family:var(--serif);font-weight:600;line-height:1.15}
+h1{font-size:clamp(34px,5vw,65px);margin:0;overflow-wrap:anywhere}
+h2{font-size:clamp(22px,3vw,30px);margin:35px 0 14px}
+p{margin:.55em 0}
+small{color:var(--muted)}
+.brandbar,.brandbar nav,.balcony-bar,.balcony-switch,.speed-panel,.plant-heading,.section-heading{
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brandbar{justify-content:space-between;min-height:66px;border-bottom:1px solid var(--line);margin-bottom:22px}
+.brandbar nav{gap:8px 20px}
+.brand{font:600 23px var(--serif);letter-spacing:.12em;color:var(--ink);text-decoration:none}
+.brandbar a:not(.brand),.brandbar button{font-size:.88rem}
+.brandbar button{margin:0;padding:0;border:0;background:none;color:var(--leaf);text-decoration:underline}
+.hero{position:relative;isolation:isolate;overflow:hidden;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(200px,.7fr);
+  align-items:end;gap:24px;background:#254b39;color:#fff9ea;border-radius:24px;padding:clamp(24px,5vw,58px)}
+.hero small{color:#e6ead9}
+.botanical{position:absolute;z-index:-1;inset:0;pointer-events:none;overflow:hidden;
+  background:radial-gradient(ellipse at 84% 12%,#6d875f 0,transparent 62%)}
+.botanical::before,.botanical::after{content:"";position:absolute;right:-8%;bottom:-60%;
+  width:68%;aspect-ratio:1;border:1px solid #d5dfb43b;border-radius:46% 5% 52% 6%;transform:rotate(-28deg)}
+.botanical::after{right:13%;bottom:-67%;transform:rotate(44deg);box-shadow:0 0 0 22px #d5dfb411,0 0 0 44px #d5dfb411}
+.hero h1{margin:.22em 0 .14em}
+.hero-mode{font-size:.85rem;letter-spacing:.14em}
+.garden-stats{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px;margin:0;padding:16px 18px;
+  border:1px solid #ffffff40;border-radius:16px;background:#1c3b2b6b}
+.garden-stats dt{font-size:.8rem;color:#e6ead9}
+.garden-stats dd{margin:0;font-variant-numeric:tabular-nums;font-size:1.35rem;font-weight:600}
+.garden-stats .wallet{grid-column:1/-1}
+.balcony-bar{margin-top:18px;justify-content:space-between}
+.balcony-switch{gap:4px;border:1px solid var(--line);border-radius:14px;background:#e9eadf;padding:4px}
+.balcony-switch a{padding:6px 13px;border-radius:10px;text-decoration:none;font-size:.9rem}
+.balcony-switch a[aria-current]{background:var(--paper);color:var(--ink);font-weight:700;box-shadow:0 1px 4px #24392f20}
+.speed-panel{gap:8px}
+.speed-panel button{margin:0}
+.section-heading{justify-content:space-between;margin:27px 0 14px}
+.section-heading h2{margin:0}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:15px}
+.pot-grid,.sketch-grid{grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr))}
+article,details{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;overflow-wrap:anywhere}
+details{margin:14px 0}
+summary{cursor:pointer;font-weight:600}
+.pot-card{padding:0;overflow:hidden}
+.pot-content{padding:15px 18px 19px}
+.bed{background:linear-gradient(0deg,#e6d6b5 0 18%,#d8e4cc 18% 100%);min-height:154px;
+  display:flex;align-items:end;justify-content:center;gap:2px;overflow:hidden;padding:10px 12px 16px}
+.bed svg{width:min(118px,45%);height:auto;filter:drop-shadow(0 4px 2px #594a3033)}
+.pot{width:51px;height:32px;background:#be815f;border-top:5px solid #9d5f42;
+  clip-path:polygon(0 0,100% 0,88% 100%,12% 100%);margin-bottom:4px}
+.plant-heading{justify-content:space-between;gap:4px;margin-top:12px}
+.stage{padding:1px 8px;border-radius:9px;background:#e7eddf;color:var(--leaf);font-size:.78rem}
+.metric{display:grid;grid-template-columns:2.5em minmax(0,1fr) 2.2em;gap:8px;align-items:center;
+  font-size:.82rem;color:var(--muted);margin-top:5px;font-variant-numeric:tabular-nums}
+meter{width:100%;height:10px;accent-color:#598457;display:block}
+meter::-webkit-meter-bar{background:#e7eadd;border:0}
+meter::-webkit-meter-optimum-value{background:#608956}
+.metric.water meter::-webkit-meter-optimum-value{background:#548494}
+.metric.nutrients meter::-webkit-meter-optimum-value{background:#a48048}
+#sketchbook{scroll-margin-top:18px}
+.sketch-card{padding:10px 10px 14px}
+.sketch-caption{padding:9px 8px 0}
+.sketch-caption small{display:block}
+.sketch{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#f0ece1;border-radius:10px}
+.empty-state{grid-column:1/-1;padding:36px 22px;text-align:center;border-style:dashed;color:var(--muted)}
+form{margin:0}
+label,input,select,button{font:inherit}
+label{display:block;font-weight:600}
+input,select,button{border:1px solid #aebfae;border-radius:9px;padding:8px 12px}
+input,select{background:var(--paper);color:var(--ink)}
+input{width:100%;margin:5px 0 13px}
+button{background:var(--leaf);color:#fff;border-color:var(--leaf);cursor:pointer;font-weight:600}
+button:hover{background:#1d3f2d}
+.auth-layout{display:grid;grid-template-columns:1fr 1fr;max-width:960px;min-height:460px;margin:36px auto 0;
+  border:1px solid var(--line);background:var(--paper);border-radius:24px;overflow:hidden}
+.auth-brand{position:relative;isolation:isolate;background:#254b39;color:#fff9ea;padding:34px;display:flex;align-items:end}
+.auth-brand .brand{color:inherit;font-size:clamp(29px,4.5vw,50px);z-index:1}
+.auth-content{padding:clamp(22px,4.5vw,48px);min-width:0}
+.auth-content h1{font-size:clamp(26px,4vw,42px);margin:0 0 16px}
+.auth-content h2{font-size:1.3rem}
+.auth-content p,.auth-content nav{margin:12px 0;color:var(--muted)}
+.auth-nav{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.88rem}
+.auth-content [role=alert]{color:#8e3628;background:#f6e8df;padding:8px 12px;border-radius:8px}
+@media(max-width:640px){
+  .hero,.auth-layout{grid-template-columns:1fr}
+  .garden-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  .garden-stats .wallet{grid-column:auto}
+  .auth-layout{margin-top:20px;min-height:0}
+  .auth-brand{padding:24px}
+  .brandbar{padding:10px 0;margin-bottom:14px}
+  .bed{min-height:133px}
+}
 """
 STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative":"生长",
           "flowering":"开花","dormancy":"休眠","budding":"花苞","senescence":"衰老"}
@@ -47,18 +127,19 @@ def speed_field(speed):
 
 
 def render_sketches(c):
-    parts = ["<h2>写生画册</h2><section>"]
+    parts = ['<h2 id="sketchbook">写生画册</h2><section class="sketch-grid" aria-labelledby="sketchbook">']
     sketches = []
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='garden_sketches'").fetchone():
         sketches = c.execute("SELECT title,svg,note,plant_id FROM garden_sketches ORDER BY id DESC").fetchall()
     if not sketches:
-        parts.append("<article>画册还是空的。可以请 AI 用 upload_garden_sketch 上传一幅写生。</article>")
+        parts.append('<article class="empty-state">画册还是空的。可以请 AI 为你的阳台画一幅写生。</article>')
     for title, svg, note, plant_id in sketches:
         image = b64encode(svg.encode("utf-8")).decode("ascii")
         plant = f"<small>关联植株 #{plant_id}</small>" if plant_id is not None else ""
         parts.append(
-            f'<article><img class="sketch" loading="lazy" src="data:image/svg+xml;base64,{image}" '
-            f'alt="{escape(title)}"><b>{escape(title)}</b>{plant}<p>{escape(note)}</p></article>'
+            f'<article class="sketch-card"><img class="sketch" loading="lazy" src="data:image/svg+xml;base64,{image}" '
+            f'alt="{escape(title)}"><div class="sketch-caption"><b>{escape(title)}</b>{plant}'
+            f'<p>{escape(note)}</p></div></article>'
         )
     return "".join(parts) + "</section>"
 
@@ -75,43 +156,55 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
                                WHERE p.uprooted=0 ORDER BY p.id"""))
     pots = list(c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"))
     heading = "阳台花事" if player_name is None else f"{escape(player_name)}的阳台"
-    home_label = "刷新存档" if player_name is None else "返回联机入口"
-    if browser:
-        home_label = "刷新看板"
     refresh_url = "/solo" if private_speed is not None else "/"
-    balcony = "单机阳台" if private_speed is not None else "联机阳台"
+    balcony = "单机阳台" if private_speed is not None or player_name is None else "联机阳台"
+    decoration_names = " · ".join(escape(x["name"]) for x in assets if x["kind"] == "decoration")
+    decorations = f"<p>{decoration_names}</p>" if decoration_names else ""
     speed_control = ""
     if browser and private_speed is not None:
         speed_control = (
-            '<form method="post" action="/solo">'
+            '<form class="speed-panel" method="post" action="/solo">'
             f'{speed_field(private_speed)}<button>保存倍速</button></form>'
         )
     account = (
-        f'<p>园丁编号 <b>{player_id}</b> · <a href="/link">管理 MCP 链接</a></p>'
-        '<nav aria-label="阳台切换">'
-        f'<a href="/" {"aria-current=page" if private_speed is None else ""}>联机阳台</a> · '
+        '<div class="balcony-bar"><nav class="balcony-switch" aria-label="阳台切换">'
+        f'<a href="/" {"aria-current=page" if private_speed is None else ""}>联机阳台</a>'
         f'<a href="/solo" {"aria-current=page" if private_speed is not None else ""}>单机阳台</a>'
-        f'</nav><h2>{balcony}</h2>{speed_control}'
+        f'</nav>{speed_control}</div>'
+    ) if browser else ""
+    player_number = f" · 园丁 {player_id}" if browser else ""
+    account_links = (
+        '<a href="/link">管理 MCP 链接</a>'
         '<form method="post" action="/logout"><button>退出登录</button></form>'
     ) if browser else ""
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
-    <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="{refresh_url}">{home_label}</a></header>
-    <h1>{heading}</h1><small>{len(pots)} 盆 · {sum(p['alive'] for p in plants)} 株存活　 当季限定 · {board['name']}</small>
-    {account}<p>{'　'.join(escape(x['name']) for x in assets if x['kind']=='decoration')}</p><section>"""]
+    <style>{STYLE}</style><main>
+    <header class="brandbar"><a class="brand" href="/">阳台花事</a>
+    <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a>{account_links}</nav></header>
+    <div class="hero"><div class="botanical" aria-hidden="true"></div>
+    <div><span class="hero-mode">{balcony}{player_number}</span>
+    <h1>{heading}</h1><small>{escape(board['name'])}</small></div>
+    <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
+    <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
+    {account}{decorations}
+    <div class="section-heading"><h2 id="pots">花盆与植株</h2><a href="#sketchbook">写生画册 ↓</a></div>
+    <section class="pot-grid" aria-labelledby="pots">"""]
     if not pots:
-        parts.append("<article>阳台还是空的。用 create_pot 放下第一个花盆吧。</article>")
+        parts.append('<article class="empty-state">阳台还是空的。请 AI 帮你放下第一个花盆吧。</article>')
     for pot in pots:
         rows = [p for p in plants if p["pot_id"]==pot["id"]]
-        parts.append('<article><div class="bed">')
+        parts.append('<article class="pot-card"><div class="bed">')
+        if not rows:
+            parts.append('<div class="pot" aria-hidden="true"></div>')
         for p in rows:
             parts.append(illustration(p,discovery.public_color(c,p["id"])))
-        parts.append('</div>')
+        parts.append('</div><div class="pot-content">')
         parts.append(f'<small>花盆 #{pot["id"]} · 土量 {pot["soil_l"]:g} L</small>')
         for p in rows:
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
             stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
-            parts.append(f'<p><b>{name}</b>　{stage}</p>')
+            parts.append(f'<div class="plant-heading"><b>{name}</b><span class="stage">{stage}</span></div>')
             view=growth_description(p,discovery.public_color(c,p["id"]))
             parts.append(f'<small>{escape(view["description"])} · {escape(view["color"])} · {view["height_cm"]:g} cm · {view["leaves"]} 片叶 · {view["flowers"]} 朵留花</small>')
             if view["symptoms"]:
@@ -119,8 +212,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
             if p["name"] and discovery.has_bloom(c,p["id"]):
                 parts.append(f'<small>{escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')
             for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
-                parts.append(f'<div>{label} <meter max="100" value="{p[k]}"></meter> {p[k]:.0f}</div>')
-        parts.append('</article>')
+                parts.append(f'<div class="metric {k}"><span>{label}</span><meter aria-label="{label}" max="100" value="{p[k]}"></meter><span>{p[k]:.0f}</span></div>')
+        parts.append('</div></article>')
     now = now_utc()
     watering=irrigation.status(c,now)
     if watering["tanks"] or watering["drips"]:

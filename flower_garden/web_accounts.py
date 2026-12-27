@@ -59,7 +59,9 @@ def page(title, content, status=200, *, headers=HEADERS):
         f'<!doctype html><html lang="zh"><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>{title} · 阳台花事</title><style>{STYLE}</style>'
-        f'<main><h1>{title}</h1>{content}</main></html>',
+        '<main><div class="auth-layout"><div class="auth-brand"><div class="botanical" aria-hidden="true"></div>'
+        '<a class="brand" href="/">阳台花事</a></div>'
+        f'<div class="auth-content"><h1>{title}</h1>{content}</div></div></main></html>',
         status_code=status,
         headers=headers,
     )
@@ -76,7 +78,8 @@ FORMS = {
     "link": ("重新生成 MCP 链接", password_field(), "生成新链接"),
     "solo": ("设置单机倍速", speed_field(1), "保存倍速"),
 }
-NAV = '<p><a href="/">登录</a> · <a href="/register">注册</a> · <a href="/claim">认领已有园丁</a></p>'
+NAV = ('<nav class="auth-nav" aria-label="账号入口"><a href="/">登录</a>'
+       '<a href="/register">注册</a><a href="/claim">认领已有园丁</a></nav>')
 
 
 def show_form(action, error="", status=200):
