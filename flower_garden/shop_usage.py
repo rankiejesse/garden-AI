@@ -1,6 +1,7 @@
 """Canonical Chinese usage information shared by the shop and inventory."""
 
 GROUPS = {
+    "album": ("永久扩充写生画册", ("buy_item", "upload_garden_sketch", "list_garden_sketches"), "每本增加100幅容量", "每座阳台限购2本，原有免费画册保留，上传从第一本开始填", "购买后立即写入画册，不需要再安装"),
     "seed": ("播种育苗", ("plant_seed", "sow_seedling"), "发芽并长成对应植物", "需要有土的花盆或已填基质的育苗穴", "每次 1 包"),
     "cutting": ("栽种扦插苗", ("plant_seed",), "建立一株对应植物", "需要有土的花盆及根区空间", "每次 1 株"),
     "bulb": ("栽种球根", ("plant_seed",), "建立对应球根植株", "需要有土的花盆及根区空间", "每次 1 个"),

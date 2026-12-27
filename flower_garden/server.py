@@ -422,6 +422,17 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
     cost=round(float(item["price"])*quantity,2)
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        if item_id == "sketch_album":
+            owned = c.execute("SELECT count(*) FROM sketch_albums").fetchone()[0]
+            if owned + quantity > 2:
+                return {"ok": False, "error": "每座阳台最多购买两本额外画册"}
+            if balance(c) < cost:
+                return {"ok": False, "error": "花币不足", "required": cost, "balance": balance(c)}
+            c.executemany("INSERT INTO sketch_albums VALUES(?)",
+                          [(number,) for number in range(2+owned, 2+owned+int(quantity))])
+            coins = ledger(c, "purchase", f"购买写生画册 × {quantity:g}", -cost)
+            return {"ok": True, "balance": coins, "cost": cost, "album_count": 1+owned+int(quantity),
+                    "capacity": 100*(1+owned+int(quantity))}
         if item["kind"]=="beehive" and (quantity!=1 or c.execute("SELECT 1 FROM bee_hive").fetchone()
                 or c.execute("SELECT 1 FROM inventory WHERE item_id='beehive' AND quantity>=1").fetchone()):
             return {"ok":False,"error":"每座花园只需一个永久蜂箱；蜂群离开后可重新引入"}
@@ -1951,11 +1962,17 @@ def _sketch_table(c):
     c.execute("""CREATE TABLE IF NOT EXISTS garden_sketches (
         id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
         svg TEXT NOT NULL, note TEXT NOT NULL, plant_id INTEGER REFERENCES plants(id),
-        created_at TEXT NOT NULL)""")
+        created_at TEXT NOT NULL, album INTEGER NOT NULL DEFAULT 1)""")
+    if "album" not in {row["name"] for row in c.execute("PRAGMA table_info(garden_sketches)")}:
+        c.execute("ALTER TABLE garden_sketches ADD COLUMN album INTEGER NOT NULL DEFAULT 1")
+
+
+def _album_numbers(c):
+    return [1, *(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))]
 
 @mcp.tool()
 def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | None=None) -> dict:
-    """保存自己绘制的静态SVG花园写生。每幅16KB，最多100幅，可关联植株。"""
+    """保存自己绘制的静态SVG花园写生。每幅16KB，可关联植株；从第一本有空位的画册开始填。"""
     try:
         clean = _safe_sketch(svg)
     except (ValueError, SyntaxError) as exc:
@@ -1967,18 +1984,23 @@ def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | Non
         _sketch_table(c)
         if plant_id is not None and not c.execute("SELECT id FROM plants WHERE id=?",(plant_id,)).fetchone():
             return {"ok":False,"error":"植株不存在"}
-        if c.execute("SELECT COUNT(*) FROM garden_sketches").fetchone()[0]>=100:
-            return {"ok":False,"error":"画册已满，请先删除旧画"}
-        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at) VALUES(?,?,?,?,?)",
-                      (title.strip(),clean,note,plant_id,now_utc().isoformat()))
-        return {"ok":True,"sketch_id":cur.lastrowid}
+        counts = dict(c.execute("SELECT album,count(*) FROM garden_sketches GROUP BY album"))
+        album = next((number for number in _album_numbers(c) if counts.get(number, 0)<100), None)
+        if album is None:
+            return {"ok":False,"error":"画册已满，可购买额外画册或删除旧画"}
+        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at,album) VALUES(?,?,?,?,?,?)",
+                      (title.strip(),clean,note,plant_id,now_utc().isoformat(),album))
+        return {"ok":True,"sketch_id":cur.lastrowid,"album":album,"position":counts.get(album,0)+1}
 
 @mcp.tool()
 def list_garden_sketches() -> dict:
     """查看写生画册目录，不返回SVG正文。"""
     with connect() as c:
         _sketch_table(c)
-        return {"ok":True,"sketches":[dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at FROM garden_sketches ORDER BY id DESC")]}
+        rows = [dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at,album FROM garden_sketches ORDER BY id DESC")]
+        albums = [{"album": number, "capacity": 100, "used": sum(row["album"]==number for row in rows)}
+                  for number in _album_numbers(c)]
+        return {"ok":True,"sketches":rows,"albums":albums}
 
 @mcp.tool()
 def get_garden_sketch(sketch_id: int) -> dict:

@@ -62,6 +62,19 @@ small{color:var(--muted)}
 .section-heading h2{margin:0}
 section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:15px}
 .pot-grid,.sketch-grid{grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr))}
+.pot-options{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.9rem}
+.pot-options input{width:auto;margin:0;accent-color:var(--leaf)}
+main:has(#compact-pots:checked) .pot-grid{grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr));gap:8px}
+main:has(#compact-pots:checked) .pot-grid .bed{min-height:76px;padding:5px 6px 8px}
+main:has(#compact-pots:checked) .pot-grid .bed svg{width:min(65px,44%)}
+main:has(#compact-pots:checked) .pot-grid .pot-content{padding:8px;font-size:.82rem}
+.album{padding:14px 17px}
+.album>summary{display:flex;justify-content:space-between;gap:9px}
+.album-track{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:12px 0}
+.album-track>.sketch-card{flex:0 0 min(86%,500px);scroll-snap-align:start;min-width:0}
+.album-track .sketch-caption .picture-number{color:var(--leaf);font-variant-numeric:tabular-nums}
+.discovery-panel>summary{font:600 clamp(22px,3vw,30px) var(--serif)}
+.discovery-panel[open]>summary{margin-bottom:12px}
 article,details{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;overflow-wrap:anywhere}
 details{margin:14px 0}
 summary{cursor:pointer;font-weight:600}
@@ -190,6 +203,7 @@ SHOP_GROUPS = (
     ("care", "病虫害护理", {"treatment", "prevention", "trap"}),
     ("water", "储水与滴灌", {"water_tank", "drip_kit"}),
     ("bees", "养蜂用品", {"beehive", "bee_sugar", "bee_queen"}),
+    ("albums", "画册", {"album"}),
 )
 
 
@@ -384,7 +398,8 @@ def render_discovery(book):
             + (f"<ul>{entries}</ul>" if entries else "<small>还没有解锁记录。</small>")
             + render_unknown(item["locked"]) + '</details>'
         )
-    return '<h2 id="discovery">发现图鉴</h2><section class="index-grid">' + "".join(cards) + '</section>'
+    return ('<details class="discovery-panel" id="discovery"><summary>发现图鉴</summary>'
+            '<section class="index-grid">' + "".join(cards) + '</section></details>')
 
 
 def speed_field(speed):
@@ -396,21 +411,32 @@ def speed_field(speed):
 
 
 def render_sketches(c):
-    parts = ['<h2 id="sketchbook">写生画册</h2><section class="sketch-grid" aria-labelledby="sketchbook">']
+    parts = ['<h2 id="sketchbook">写生画册</h2>']
     sketches = []
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='garden_sketches'").fetchone():
-        sketches = c.execute("SELECT title,svg,note,plant_id FROM garden_sketches ORDER BY id DESC").fetchall()
-    if not sketches:
-        parts.append('<article class="empty-state">画册还是空的。可以请 AI 为你的阳台画一幅写生。</article>')
-    for title, svg, note, plant_id in sketches:
-        image = b64encode(svg.encode("utf-8")).decode("ascii")
-        plant = f"<small>关联植株 #{plant_id}</small>" if plant_id is not None else ""
-        parts.append(
-            f'<article class="sketch-card"><img class="sketch" loading="lazy" src="data:image/svg+xml;base64,{image}" '
-            f'alt="{escape(title)}"><div class="sketch-caption"><b>{escape(title)}</b>{plant}'
-            f'<p>{escape(note)}</p></div></article>'
-        )
-    return "".join(parts) + "</section>"
+        columns = {row[1] for row in c.execute("PRAGMA table_info(garden_sketches)")}
+        album = "album" if "album" in columns else "1"
+        sketches = c.execute(f"SELECT {album},title,svg,note,plant_id FROM garden_sketches ORDER BY id").fetchall()
+    numbers = [1, *(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))]
+    for number in numbers:
+        cards = [row for row in sketches if row[0] == number]
+        opened = " open" if number == 1 else ""
+        parts.append(f'<details class="album"{opened}><summary>第 {number} 本<small>{len(cards)} / 100 张</small></summary>')
+        if cards:
+            parts.append(f'<div class="album-track" tabindex="0" aria-label="第 {number} 本画册，左右滚动">')
+        else:
+            parts.append('<p>这本画册还是空的。</p>')
+        for index, (_, title, svg, note, plant_id) in enumerate(cards, 1):
+            image = b64encode(svg.encode("utf-8")).decode("ascii")
+            plant = f"<small>关联植株 #{plant_id}</small>" if plant_id is not None else ""
+            parts.append(
+                f'<article class="sketch-card"><img class="sketch" loading="lazy" src="data:image/svg+xml;base64,{image}" '
+                f'alt="{escape(title)}"><div class="sketch-caption">'
+                f'<small class="picture-number">第 {index} 张 / 共 {len(cards)} 张</small>'
+                f'<b>{escape(title)}</b>{plant}<p>{escape(note)}</p></div></article>'
+            )
+        parts.append('</div></details>' if cards else '</details>')
+    return "".join(parts)
 
 
 VISITOR_ACTIONS = {
@@ -432,9 +458,9 @@ def visitor_detail(event):
     return ""
 
 
-def render_visitor_events(events):
+def render_visitor_events(events, *, empty="这里还没有访客活动。"):
     if not events:
-        return '<article class="empty-state">这里还没有访客活动。</article>'
+        return f'<article class="empty-state">{escape(empty)}</article>'
     items = []
     for event in events:
         detail = visitor_detail(event)
@@ -464,6 +490,21 @@ def render_visitor_page(history, *, older_page=False):
         f'{render_visitor_events(history["events"])}<nav class="balcony-bar">{"".join(links)}</nav>'
         '</main></html>'
     )
+
+
+def render_notifications(pending, inbox):
+    requests = "".join(
+        f'<li><div class="visitor-event"><b>{escape(row["name"])}</b>'
+        f'<small>#{escape(row["player_id"])}</small><span>请求成为好友</span></div></li>'
+        for row in pending
+    )
+    request_list = (
+        f'<ol class="visitor-list">{requests}</ol><p>可让 AI 在联机阳台接受好友申请。</p>'
+        if requests else '<p>没有待处理的好友申请。</p>'
+    )
+    return badge_page("通知", f'<h2>待处理的好友申请</h2>{request_list}'
+                      f'<h2>最近的赠花与留言</h2>{render_visitor_events(inbox, empty="没有收到赠花或留言。")}'
+                      '<p><a href="/visitors">查看全部访客活动</a></p>')
 
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,
@@ -504,7 +545,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     if garden_time is not None:
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
-    visitor_link = '<a href="#visitors">访客活动</a>' if visitor_events is not None else ""
+    visitor_link = '<a href="/notifications">通知</a><a href="#visitors">访客活动</a>' if visitor_events is not None else ""
     profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
@@ -519,7 +560,9 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
     <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
     {account}{decorations}
-    <div class="section-heading"><h2 id="pots">花盆与植株</h2><a href="#sketchbook">写生画册 ↓</a></div>
+    <div class="section-heading"><h2 id="pots">花盆与植株</h2>
+    <label class="pot-options"><input id="compact-pots" type="checkbox">紧凑排列</label>
+    <a href="#sketchbook">写生画册 ↓</a></div>
     <section class="pot-grid" aria-labelledby="pots">"""]
     if not pots:
         parts.append('<article class="empty-state">阳台还是空的。请 AI 帮你放下第一个花盆吧。</article>')

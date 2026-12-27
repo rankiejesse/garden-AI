@@ -758,11 +758,14 @@ class World:
                 return dict(ok=True,message_id=mid,target_id=public_id(target_id),flower_date=flower_date(now))
             return self._once(c,pid,request_id,json_safe(['message',target_id,body]),execute)
 
-    def _event_page(self,c,pid,limit,before_id,incoming):
+    def _event_page(self,c,pid,limit,before_id,incoming,kinds=()):
         limit=max(1,min(100,int(limit)))
         require(before_id is None or (type(before_id) is int and before_id>0),'历史游标无效')
         condition='l.target=?' if incoming else '(l.actor=? OR l.target=?)'
         params=[pid] if incoming else [pid,pid]
+        if kinds:
+            condition = f'({condition}) AND l.kind IN ({",".join("?" for _ in kinds)})'
+            params.extend(kinds)
         if before_id is not None:
             condition+=' AND l.id<?';params.append(before_id)
         rows=c.execute(f"""SELECT l.id,l.kind,l.event_at,l.detail,l.actor AS actor_id,l.target AS target_id,
@@ -798,6 +801,19 @@ class World:
             actor = self.browser_actor(c, session)
             history = self._event_page(c, actor["id"], 20, before_id, True)
         return dashboard.render_visitor_page(history, older_page=before_id is not None)
+
+    def render_notifications(self, session):
+        with closing(self._connect()) as c:
+            c.execute("BEGIN")
+            pid = self.browser_actor(c, session)["id"]
+            requests = c.execute(
+                """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=f.requester
+                   WHERE f.accepted=0 AND f.requester<>? AND (f.a=? OR f.b=?) ORDER BY p.id""",
+                (pid, pid, pid),
+            ).fetchall()
+            pending = [{"name": row["name"], "player_id": public_id(row["id"])} for row in requests]
+            inbox = self._event_page(c, pid, 30, None, True, ("gift", "message"))["events"]
+        return dashboard.render_notifications(pending, inbox)
 
     def messages(self,token,limit=30,before_id=None):
         limit=max(1,min(100,int(limit)))

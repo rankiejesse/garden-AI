@@ -152,14 +152,22 @@ class Multiplayer(unittest.TestCase):
     def test_browser_visitor_book_is_private_and_paginates(self):
         _, host, host_id = self.w.open_browser_account("主人", "sample-password")
         self.w.leave_message(self.keys[1], host_id, "<来串门>")
+        self.w.friendship(self.keys[1], host_id)
         for _ in range(20):
             self.w.visit(self.keys[2], host_id)
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
               TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
             self.assertEqual(client.get("/visitors", follow_redirects=False).status_code, 303)
+            self.assertEqual(client.get("/notifications", follow_redirects=False).status_code, 303)
             owner = client.post("/login", data={"name": "主人", "password": "sample-password"})
             self.assertIn("访客活动", owner.text)
             self.assertIn("来访", owner.text)
+            self.assertIn('id="compact-pots"', owner.text)
+            self.assertIn('<details class="discovery-panel"', owner.text)
+            inbox = client.get("/notifications").text
+            self.assertIn("请求成为好友", inbox)
+            self.assertIn("&lt;来串门&gt;", inbox)
+            self.assertNotIn("<span>来访</span>", inbox)
             self.assertNotIn("访客活动", client.get("/solo").text)
             latest = client.get("/visitors")
             self.assertEqual(latest.headers["cache-control"], "no-store")
@@ -172,6 +180,32 @@ class Multiplayer(unittest.TestCase):
             self.assertNotIn("&lt;来串门&gt;", client.get(next_page).text)
             client.post("/register", data={"name": "旁人", "password": "sample-password"})
             self.assertNotIn("留言已删除", client.get(next_page).text)
+            self.assertNotIn("请求成为好友", client.get("/notifications").text)
+
+    def test_sketch_albums_extend_capacity_and_keep_first_album_first(self):
+        svg = '<svg><circle cx="5" cy="5" r="2"/></svg>'
+        first = self.call(1, "upload_garden_sketch", title="第一张", svg=svg)
+        self.assertEqual(first["album"], 1)
+        def fill(c, now):
+            c.execute("UPDATE account SET coins=500")
+            c.executemany("INSERT INTO garden_sketches(title,svg,note,created_at) VALUES(?,?,?,?)",
+                          [(f"画{i}",svg,"",now.isoformat()) for i in range(99)])
+        self.raw(1, fill)
+        self.assertFalse(self.call(1, "upload_garden_sketch", title="满本", svg=svg)["ok"])
+        self.assertEqual(self.call(1, "buy_item", item_id="sketch_album", quantity=2)["capacity"], 300)
+        self.assertFalse(self.call(1, "buy_item", item_id="sketch_album", quantity=.5)["ok"])
+        self.assertFalse(self.call(1, "buy_item", item_id="sketch_album")["ok"])
+        next_sketch = self.call(1, "upload_garden_sketch", title="下一册", svg=svg)
+        self.assertEqual(next_sketch["album"], 2)
+        self.assertTrue(self.call(1, "delete_garden_sketch", sketch_id=first["sketch_id"], confirm=True)["ok"])
+        self.assertEqual(self.call(1, "upload_garden_sketch", title="填回首册", svg=svg)["album"], 1)
+        albums = self.call(1, "list_garden_sketches")["albums"]
+        self.assertEqual([album["used"] for album in albums], [100, 1, 0])
+        self.assertEqual(self.w.solo_call(self.keys[1], "list_garden_sketches")["albums"],
+                         [{"album": 1, "capacity": 100, "used": 0}])
+        page = self.w.render_dashboard(self.keys[1])
+        self.assertIn("第 100 张 / 共 100 张", page)
+        self.assertIn("第 2 本", page)
 
     def test_shop_and_discovery_hide_undiscovered_entries(self):
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),

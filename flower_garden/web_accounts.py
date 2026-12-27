@@ -163,6 +163,14 @@ def register_pages(mcp, world, world_error):
             return RedirectResponse("/", 303, headers=HEADERS)
         return HTMLResponse(html, headers=HEADERS)
 
+    @mcp.custom_route("/notifications", methods=["GET"])
+    async def notifications(request: Request):
+        try:
+            html = await run(world().render_notifications, request.cookies.get(COOKIE, ""))
+        except world_error:
+            return RedirectResponse("/", 303, headers=HEADERS)
+        return HTMLResponse(html, headers=HEADERS)
+
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])
     @mcp.custom_route("/link", methods=["GET", "POST"])

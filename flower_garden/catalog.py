@@ -76,6 +76,7 @@ for species_id, data in SPECIES.items():
     }
 
 ITEMS.update({
+    "sketch_album": {"name":"写生画册","kind":"album","price":200,"unit":"本"},
     "pot_small": {"name":"小型塑料盆（2L）","kind":"pot","capacity_l":2.0,"footprint_cm2":225,"price":15,"durability":100,"unit":"个"},
     "pot_medium": {"name":"中型陶盆（8L）","kind":"pot","capacity_l":8.0,"footprint_cm2":900,"price":45,"durability":100,"unit":"个"},
     "pot_large": {"name":"大型树脂盆（15L）","kind":"pot","capacity_l":15.0,"footprint_cm2":1600,"price":75,"durability":100,"unit":"个"},
