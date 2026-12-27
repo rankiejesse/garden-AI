@@ -27,9 +27,9 @@ def lifecycle_profile(species_id):
             "rebloom_interval_days":sp.get("rebloom_interval_days", 45),
             "dormancy_days":sp.get("dormancy_days", 0), "senescence_days":0}
 
-def phase_for_age(species_id, age_days):
+def phase_for_age(species_id, age_days, respect_lifespan=True):
     sp = SPECIES[species_id]
-    if species_id in LIFESPANS and age_days >= LIFESPANS[species_id]:
+    if respect_lifespan and species_id in LIFESPANS and age_days >= LIFESPANS[species_id]:
         return "dead"
     profile = lifecycle_profile(species_id)
     maturity = float(sp["days_to_maturity"])
