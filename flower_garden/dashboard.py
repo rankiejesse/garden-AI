@@ -10,7 +10,7 @@ from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar, genes
-from . import discovery, irrigation, bees
+from . import achievements, discovery, irrigation, bees
 from .fair import fresh
 from .growth import COLORS, describe as growth_description, illustration
 
@@ -134,6 +134,14 @@ meter::-webkit-meter-optimum-value{background:#608956}
   display:grid;place-items:center;width:48px;height:48px;margin-bottom:9px}
 .badge-card{display:flex;flex-direction:column;gap:5px}
 .badge-card.is-locked .badge-emblem{color:#656b60;background:#e8eadf;border-color:#d7dbca}
+.badge-chip.bronze,.badge-emblem.bronze{background:#f5e4d4;color:#75432e;border-color:#d8ac94}
+.badge-chip.silver,.badge-emblem.silver{background:#edf1f3;color:#3d5362;border-color:#b7c6d0}
+.badge-chip.rainbow,.badge-emblem.rainbow{background:linear-gradient(115deg,#f7e8cb,#ebdfef,#d8eddc);
+  color:#514060;border-color:#cbb4d3}
+.badge-chip small{color:inherit;font-size:.68rem}
+.badge-mode>summary{font-size:1.12rem}
+.badge-group{background:transparent;padding:10px 0;border:0;border-top:1px solid var(--line)}
+.badge-group>summary{margin-bottom:10px}
 .badge-card label{display:flex;align-items:center;gap:7px;font-weight:500}
 .badge-card input{width:auto;margin:0;accent-color:var(--leaf)}
 .badge-card progress{width:100%;height:8px;accent-color:#608956}
@@ -187,8 +195,8 @@ def badge_chips(badges):
     if not badges:
         return ""
     return '<div class="badge-row">' + "".join(
-        f'<span class="badge-chip"><b aria-hidden="true">{escape(badge["symbol"])}</b>'
-        f'{escape(badge["title"])}</span>' for badge in badges
+        f'<span class="badge-chip {escape(badge["tier"])}"><b aria-hidden="true">{escape(badge["symbol"])}</b>'
+        f'{escape(badge["title"])}{"<small>单机</small>" if badge["scope"] == "solo" else ""}</span>' for badge in badges
     ) + '</div>'
 
 
@@ -205,32 +213,52 @@ def badge_page(title, content):
     )
 
 
+def render_badge_card(badge):
+    if badge.get("hidden"):
+        return ('<article class="badge-card is-locked"><span class="badge-emblem" aria-hidden="true">?</span>'
+                '<b>隐藏成就</b><small>达成后揭晓</small></article>')
+    key, title, symbol = (escape(badge[field]) for field in ("id", "title", "symbol"))
+    earned = badge["earned"]
+    selection = (
+        f'<label><input type="checkbox" name="badge" value="{key}"'
+        f'{" checked" if badge["slot"] else ""}> 佩戴</label>'
+    ) if earned else "<small>未获得</small>"
+    tier = badge["tier"]
+    current = min(badge["unlocked"], badge["total"])
+    return (
+        f'<article class="badge-card{"" if earned else " is-locked"}">'
+        f'<span class="badge-emblem {tier}" aria-hidden="true">{symbol}</span><b>{title}</b>'
+        f'<small>{achievements.TIERS[tier]} · {escape(badge["condition"])}</small>'
+        f'<small>{current:,} / {badge["total"]:,}</small>'
+        f'<progress aria-label="{title}解锁进度" value="{current}" '
+        f'max="{max(1, badge["total"])}"></progress>{selection}</article>'
+    )
+
+
 def render_badge_collection(badges, *, error="", saved=False):
-    items = []
-    for badge in badges:
-        key, title, symbol = (escape(badge[field]) for field in ("id", "title", "symbol"))
-        earned = badge["earned"]
-        selection = (
-            f'<label><input type="checkbox" name="badge" value="{key}"'
-            f'{" checked" if badge["slot"] else ""}> 佩戴</label>'
-        ) if earned else "<small>未获得</small>"
-        items.append(
-            f'<article class="badge-card{"" if earned else " is-locked"}">'
-            f'<span class="badge-emblem" aria-hidden="true">{symbol}</span><b>{title}</b>'
-            f'<small>{escape(badge["collection"])}图鉴 · {badge["unlocked"]}/{badge["total"]}</small>'
-            f'<progress aria-label="{title}解锁进度" value="{badge["unlocked"]}" '
-            f'max="{max(1, badge["total"])}"></progress>{selection}</article>'
+    modes = []
+    for scope, label in (("world", "联机阳台"), ("solo", "单机阳台")):
+        categories = {}
+        for badge in badges:
+            if badge["scope"] == scope:
+                categories.setdefault(badge["group"], []).append(badge)
+        groups = "".join(
+            f'<details class="badge-group"><summary>{group} · {sum(bool(b.get("earned")) for b in entries)}/{len(entries)}'
+            f'</summary><section class="badge-grid">{"".join(render_badge_card(b) for b in entries)}</section></details>'
+            for group, entries in categories.items()
         )
+        modes.append(f'<details class="badge-mode"{" open" if scope == "world" else ""}>'
+                     f'<summary>{label}</summary>{groups}</details>')
     message = f'<p class="badge-error" role="alert">{escape(error)}</p>' if error else ""
     if saved:
         message += '<p role="status">佩戴设置已保存。</p>'
-    count = sum(badge["slot"] is not None for badge in badges)
+    worn = sorted((badge for badge in badges if badge["slot"] is not None), key=lambda badge: badge["slot"])
     return badge_page(
         "我的徽章",
-        f'<p>收满一类联机图鉴即可获得对应徽章。已佩戴 {count} / {discovery.MAX_BADGES} 枚。</p>'
+        f'<p>两个阳台分别解锁，合计最多佩戴 {discovery.MAX_BADGES} 枚。'
+        f'已佩戴 {len(worn)} / {discovery.MAX_BADGES} 枚。</p>{badge_chips(worn)}'
         f'{message}<form method="post" action="/badges"><input type="hidden" name="selection" value="1">'
-        '<section class="badge-grid">'
-        + "".join(items) + '</section><button>保存佩戴</button></form>',
+        + "".join(modes) + '<button>保存佩戴</button></form>',
     )
 
 
@@ -465,7 +493,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
     visitor_link = '<a href="#visitors">访客活动</a>' if visitor_events is not None else ""
-    profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if visitor_events is not None else ""
+    profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>

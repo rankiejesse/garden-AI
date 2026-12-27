@@ -143,6 +143,9 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         return
     sp = SPECIES[plant["species_id"]]
     health, water, nutrients = float(plant["health"]), float(plant["water"]), float(plant["nutrients"])
+    was_critical = 0 < health < 10
+    reached_full = False
+    recovered = False
     stress, severe, age = float(plant["stress_hours"]), float(plant["severe_stress_hours"]), float(plant["age_hours"])
     roots = float(plant["root_health"]) if "root_health" in plant.keys() else health
     height = float(plant["height_cm"]) if "height_cm" in plant.keys() else 0.0
@@ -343,6 +346,9 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
             break
+        was_critical = was_critical or health < 10
+        reached_full = reached_full or health >= 100
+        recovered = recovered or (was_critical and health >= 100)
         if not discovered and phase == "flowering" and flower_count:
             record_bloom(conn, plant["id"], instant)
             discovered = True
@@ -370,6 +376,14 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     elif health < 35:
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "warning", f"健康度偏低：{health:.1f}，请检查养护状态。"))
+    if isinstance(conn, sqlite3.Connection):
+        if reached_full:
+            conn.execute("UPDATE plant_recoveries SET recovered=1 WHERE plant_id=? AND recovered=0", (plant["id"],))
+        if was_critical:
+            conn.execute(
+                "INSERT INTO plant_recoveries VALUES(?,?) ON CONFLICT(plant_id) "
+                "DO UPDATE SET recovered=max(recovered,excluded.recovered)", (plant["id"], int(recovered)),
+            )
 
 def _advance_garden_plants(conn, now, weather=None):
     from . import irrigation

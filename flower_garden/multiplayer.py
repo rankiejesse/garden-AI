@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
-from . import dashboard, db, discovery, engine, server as solo, storage, bees
+from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS friendships(a INTEGER NOT NULL REFERENCES players(id)
 CREATE TABLE IF NOT EXISTS social_log(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), kind TEXT NOT NULL, day TEXT NOT NULL, ref INTEGER, event_at TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS social_log_target_id ON social_log(target,id);
 CREATE INDEX IF NOT EXISTS social_log_actor_id ON social_log(actor,id);
+CREATE INDEX IF NOT EXISTS social_log_actor_kind ON social_log(actor,kind,id);
+CREATE INDEX IF NOT EXISTS social_log_target_kind ON social_log(target,kind,id);
+CREATE INDEX IF NOT EXISTS social_log_pair_kind ON social_log(actor,target,kind,id);
 CREATE TABLE IF NOT EXISTS guestbook(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), body TEXT NOT NULL, day TEXT NOT NULL, event_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS guestbook_target_id ON guestbook(target,id);
 CREATE INDEX IF NOT EXISTS guestbook_actor_day ON guestbook(actor,day);
@@ -70,6 +73,10 @@ CREATE TABLE IF NOT EXISTS solo_balconies(player_id INTEGER PRIMARY KEY REFERENC
 CREATE TABLE IF NOT EXISTS player_badges(
     player_id INTEGER NOT NULL REFERENCES players(id), badge TEXT NOT NULL,
     slot INTEGER CHECK(slot BETWEEN 1 AND 5), PRIMARY KEY(player_id,badge), UNIQUE(player_id,slot)
+);
+CREATE TABLE IF NOT EXISTS achievement_days(
+    player_id INTEGER NOT NULL REFERENCES players(id), scope TEXT NOT NULL, real_day TEXT NOT NULL,
+    PRIMARY KEY(player_id,scope,real_day)
 );
 '''
 
@@ -249,11 +256,16 @@ class World:
             yield path
 
     def render_dashboard(self, token, *, browser=False, private=False):
-        with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
-            c.execute("BEGIN")
+        with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN IMMEDIATE" if browser else "BEGIN")
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
+            if browser:
+                self._record_activity(c, actor["id"], "solo" if private else "world")
             if private:
                 with self._solo_snapshot(c, actor["id"], folder) as path, closing(sqlite3.connect(path)) as local:
+                    if browser and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",
+                                                 (actor["id"],)).fetchone():
+                        self._save(c, actor["id"], path, private=True)
                     clock = solo.get_game_speed()
                     return dashboard.render(
                         local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
@@ -275,25 +287,56 @@ class World:
         source=sqlite3.connect(path)
         out=sqlite3.connect(':memory:')
         try:
+            with source:
+                self._observe_recoveries(source)
             source.backup(out)
             blob=zlib.compress(out.serialize(),3)
+            out.row_factory = sqlite3.Row
+            scope = "solo" if private else "world"
+            now = engine.now_utc() if private else self._read_clock(c)
+            self._award_achievements(c, pid, scope, achievements.garden_progress(out, now))
+            self._award_badges(c, pid, discovery.summary(out), private=private)
             if private:
                 c.execute("INSERT INTO solo_balconies VALUES(?,?) ON CONFLICT(player_id) "
                           "DO UPDATE SET save=excluded.save", (pid, blob))
                 return
             next_due=out.execute("SELECT min(s.due) FROM consignments s JOIN bouquets b ON b.id=s.bouquet_id WHERE b.status='listed' AND s.settled IS NULL").fetchone()[0]
-            out.row_factory = sqlite3.Row
-            self._award_badges(c, pid, discovery.summary(out))
         finally:
             out.close();source.close()
         c.execute('UPDATE players SET save=? WHERE id=?',(blob,pid))
         if next_due:c.execute('INSERT INTO pending_market_sellers VALUES(?,?) ON CONFLICT(seller) DO UPDATE SET next_due=excluded.next_due',(pid,next_due))
         else:c.execute('DELETE FROM pending_market_sellers WHERE seller=?',(pid,))
 
-    def _award_badges(self, c, pid, book):
-        earned = [(pid, key) for key in discovery.BADGES
+    def _award_badges(self, c, pid, book, *, private=False):
+        earned = [(pid, f"solo:collection:{key}" if private else key) for key in discovery.BADGES
                   if 0 < book[key]["total"] and book[key]["unlocked"] == book[key]["total"]]
         c.executemany("INSERT OR IGNORE INTO player_badges(player_id,badge) VALUES(?,?)", earned)
+
+    @staticmethod
+    def _observe_recoveries(local):
+        local.execute(
+            "INSERT OR IGNORE INTO plant_recoveries(plant_id) "
+            "SELECT id FROM plants WHERE alive=1 AND uprooted=0 AND health>0 AND health<10"
+        )
+        local.execute(
+            "UPDATE plant_recoveries SET recovered=1 WHERE recovered=0 AND plant_id IN "
+            "(SELECT id FROM plants WHERE alive=1 AND uprooted=0 AND health>=100)"
+        )
+
+    def _award_achievements(self, c, pid, scope, progress):
+        earned = [(pid, achievements.badge_key(scope, key)) for key, value in progress.items()
+                  if value >= achievements.ACHIEVEMENTS[key].goal]
+        c.executemany("INSERT OR IGNORE INTO player_badges(player_id,badge) VALUES(?,?)", earned)
+
+    def _activity_days(self, c, pid, scope):
+        return c.execute("SELECT count(*) FROM achievement_days WHERE player_id=? AND scope=?",
+                         (pid, scope)).fetchone()[0]
+
+    def _record_activity(self, c, pid, scope):
+        day = self.real_clock().astimezone(CN).date().isoformat()
+        inserted = c.execute("INSERT OR IGNORE INTO achievement_days VALUES(?,?,?)", (pid, scope, day))
+        if inserted.rowcount:
+            self._award_achievements(c, pid, scope, {"login_365": self._activity_days(c, pid, scope)})
 
     def _worn_badges(self, c, ids):
         if not ids:
@@ -303,19 +346,34 @@ class World:
                          f"AND player_id IN ({placeholders}) ORDER BY slot", ids)
         worn = {}
         for row in rows:
-            if row["badge"] in discovery.BADGES:
-                worn.setdefault(row["player_id"], []).append(discovery.badge_info(row["badge"]))
+            badge = achievements.badge_info(row["badge"])
+            if badge:
+                worn.setdefault(row["player_id"], []).append(badge)
         return worn
 
     def manage_badges(self, session, selection=None):
         with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
             c.execute("BEGIN IMMEDIATE")
             pid = self.browser_actor(c, session)["id"]
-            path = self._load(c, self._read_clock(c), pid, folder)
+            world_now = self._read_clock(c)
+            path = self._load(c, world_now, pid, folder)
             with closing(sqlite3.connect(path)) as local:
                 local.row_factory = sqlite3.Row
+                self._observe_recoveries(local)
                 book = discovery.summary(local)
+                world_progress = achievements.garden_progress(local, world_now)
+            world_progress.update(achievements.social_progress(c, pid))
+            world_progress["login_365"] = self._activity_days(c, pid, "world")
+            with self._solo_snapshot(c, pid, folder) as solo_path, closing(sqlite3.connect(solo_path)) as local:
+                local.row_factory = sqlite3.Row
+                self._observe_recoveries(local)
+                solo_book = discovery.summary(local)
+                solo_progress = achievements.garden_progress(local, engine.now_utc())
+            solo_progress["login_365"] = self._activity_days(c, pid, "solo")
             self._award_badges(c, pid, book)
+            self._award_badges(c, pid, solo_book, private=True)
+            self._award_achievements(c, pid, "world", world_progress)
+            self._award_achievements(c, pid, "solo", solo_progress)
             rows = c.execute("SELECT badge,slot FROM player_badges WHERE player_id=?", (pid,)).fetchall()
             slots = {row["badge"]: row["slot"] for row in rows}
             if selection is not None:
@@ -326,15 +384,15 @@ class World:
                 c.executemany("UPDATE player_badges SET slot=? WHERE player_id=? AND badge=?",
                               [(slot, pid, key) for slot, key in enumerate(selection, 1)])
                 slots = dict.fromkeys(slots) | {key: slot for slot, key in enumerate(selection, 1)}
-            return [
-                {**discovery.badge_info(key), "earned": key in slots, "slot": slots.get(key),
-                 "unlocked": book[key]["unlocked"], "total": book[key]["total"]}
-                for key in discovery.BADGES
-            ]
+            return achievements.cards(slots, book, solo_book, world_progress, solo_progress)
 
     def _log(self,c,now,actor,target,kind,ref,detail):
         c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
                   (actor,target,kind,now.astimezone(CN).date().isoformat(),ref,now.isoformat(),json_safe(detail)))
+        if kind != "message":
+            self._record_activity(c, actor, "world")
+            for pid in {actor, target}:
+                self._award_achievements(c, pid, "world", achievements.social_progress(c, pid))
 
     def _once(self,c,actor,request_id,signature,run):
         if request_id is None:
@@ -390,6 +448,7 @@ class World:
                     local.execute('INSERT OR REPLACE INTO garden_clock VALUES(1,?,?,?)',(anchor['real_anchor'],anchor['game_anchor'],SPEED))
             pid=c.execute('INSERT INTO players(name,normalized,token_hash,created_at,save) VALUES(?,?,?,?,?)',(name,normalized,digest(token),now.isoformat(),b'')).lastrowid
             self._save(c,pid,path)
+            self._award_achievements(c, pid, "world", {"founder": int(pid <= 100)})
             return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
     def open_browser_account(self, name, password):
@@ -526,6 +585,7 @@ class World:
             c.execute("BEGIN IMMEDIATE")
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
             pid = actor["id"]
+            self._record_activity(c, pid, "solo")
 
             def execute():
                 with self._solo_snapshot(c, pid, folder) as path:
@@ -540,6 +600,7 @@ class World:
         require(isinstance(action,str),'指令名无效')
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
             actor=self._actor(c,token);pid=actor['id']
+            self._record_activity(c, pid, "world")
             def execute():
                 path=self._load(c,now,pid,folder)
                 with self._using(c,now,path):
@@ -574,6 +635,9 @@ class World:
             elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
             else:raise WorldError('请选择 request、accept 或 remove')
             new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
+            if new and new["accepted"]:
+                for player in (a, b):
+                    self._award_achievements(c, player, "world", achievements.social_progress(c, player))
             return dict(ok=True,status='removed' if new is None else 'friends' if new['accepted'] else 'pending')
 
     def friends(self,token):

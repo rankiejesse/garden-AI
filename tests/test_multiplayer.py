@@ -11,7 +11,7 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from flower_garden import db, multiplayer as mp
-from flower_garden import discovery
+from flower_garden import achievements, discovery
 
 class Multiplayer(unittest.TestCase):
     def setUp(self):
@@ -222,6 +222,44 @@ class Multiplayer(unittest.TestCase):
             self.assertEqual([b["id"] for b in self.w.list_gardens()["gardens"][-1]["badges"]], ["issues"])
             client.post("/badges", data={"selection": "1"})
             self.assertNotIn("花园医生", client.get("/gardeners").text)
+
+    def test_new_achievements_are_scoped_and_hidden_until_earned(self):
+        self.assertEqual(len(achievements.ACHIEVEMENTS), 39)
+        session, key, number = self.w.open_browser_account("徽章园丁", "sample-password")
+        pid = int(number) + 1
+        before = self.w.manage_badges(session)
+        self.assertTrue(any(b.get("id") == "world:founder" and b["earned"] for b in before))
+        self.assertTrue(any(b.get("hidden") for b in before))
+        self.assertTrue(all(b.get("title") != "一贫如洗" for b in before))
+        self.assertFalse(any(b.get("id") == "solo:founder" for b in before))
+        self.raw(pid, lambda c, _: c.execute("UPDATE account SET coins=10000"))
+        self.raw(pid, lambda c, _: c.execute("UPDATE account SET coins=0"))
+        after = {b["id"]: b for b in self.w.manage_badges(session) if "id" in b}
+        self.assertTrue(after["world:coins_10k"]["earned"])
+        self.assertFalse(after["solo:coins_10k"]["earned"])
+        self.assertTrue(after["world:bankrupt"]["earned"])
+        self.assertNotIn("solo:bankrupt", after)
+        self.w.solo_call(key, "get_game_speed")
+        self.w.solo_call(key, "get_game_speed")
+        self.assertEqual(next(b for b in self.w.manage_badges(session) if b.get("id") == "solo:login_365")["unlocked"], 1)
+        self.real += timedelta(days=1)
+        self.w.solo_call(key, "get_game_speed")
+        self.assertEqual(next(b for b in self.w.manage_badges(session) if b.get("id") == "solo:login_365")["unlocked"], 2)
+        self.w.manage_badges(session, ["world:bankrupt"])
+        self.assertEqual(self.w.list_gardens()["gardens"][-1]["badges"][0]["title"], "一贫如洗")
+
+    def test_new_milestones_from_health_and_social_history(self):
+        plant = self.plant(1)
+        self.raw(1, lambda c, _: c.execute("UPDATE plants SET health=8 WHERE id=?", (plant,)))
+        self.raw(1, lambda c, _: c.execute("UPDATE plants SET health=100 WHERE id=?", (plant,)))
+        with self.w._transaction() as (c, now):
+            self.w._log(c, now, 1, 2, "water", None, {})
+            self.w._log(c, now, 2, 1, "steal", None, {})
+            self.w._log(c, now, 1, 2, "steal", None, {})
+            self.w._log(c, now, 2, 1, "water", None, {})
+            badges = set(row[0] for row in c.execute("SELECT badge FROM player_badges WHERE player_id=1"))
+            self.assertTrue({"world:revive_first", "world:steal_first", "world:betrayal", "world:revenge"} <= badges)
+            self.assertTrue(c.execute("SELECT 1 FROM player_badges WHERE player_id=2 AND badge='world:kindness'").fetchone())
     def test_clock_isolation_retry_and_restart(self):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
         self.assertEqual(self.w.calendar()['speed'],5)
