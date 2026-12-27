@@ -69,13 +69,18 @@ class Multiplayer(unittest.TestCase):
         self.w.registration_key = "legacy-invite"
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
               TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
-            registered = client.post("/register", data={"name": "新园丁", "password": "sample-password"})
+            self.assertEqual(client.get("/register").headers["referrer-policy"], "same-origin")
+            credentials = {"name": "新园丁", "password": "sample-password"}
+            self.assertEqual(client.post("/register", data=credentials, headers={"origin": "null"}).status_code, 403)
+            registered = client.post("/register", data=credentials, headers={"origin": "http://127.0.0.1:8765"})
             self.assertEqual(registered.status_code, 200)
+            self.assertEqual(registered.headers["referrer-policy"], "no-referrer")
             token = re.search(r"token=(link_[\w-]+)", registered.text)[1]
             client.post("/logout")
             self.assertEqual(client.post("/login", data={"name": "新园丁", "password": "bad-password"}).status_code, 401)
             login = client.post("/login", data={"name": "新园丁", "password": "sample-password"})
             self.assertIn("0003", login.text)
+            self.assertEqual(login.headers["referrer-policy"], "same-origin")
 
             def call(link, arguments):
                 return client.post(

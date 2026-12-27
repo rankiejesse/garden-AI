@@ -24,6 +24,8 @@ HEADERS = {
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     ),
 }
+# Browsers can send Origin: null for HTML forms under no-referrer.
+FORM_HEADERS = {**HEADERS, "Referrer-Policy": "same-origin"}
 NAME = '<label for="name">园丁昵称</label><input id="name" name="name" maxlength="24" autocomplete="username" required>'
 OLD_KEY = '<label for="old">原玩家钥匙</label><input id="old" name="player_key" type="password" maxlength="128" required>'
 
@@ -36,14 +38,14 @@ def password_field(new=False):
     )
 
 
-def page(title, content, status=200):
+def page(title, content, status=200, *, headers=HEADERS):
     return HTMLResponse(
         f'<!doctype html><html lang="zh"><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>{title} · 阳台花事</title><style>{STYLE}</style>'
         f'<main><h1>{title}</h1>{content}</main></html>',
         status_code=status,
-        headers=HEADERS,
+        headers=headers,
     )
 
 
@@ -63,7 +65,7 @@ NAV = '<p><a href="/">登录</a> · <a href="/register">注册</a> · <a href="/
 def show_form(action, error="", status=200):
     title, fields, button = FORMS[action]
     message = f'<p role="alert">{escape(error)}</p>' if error else ""
-    return page(title, NAV + message + form(action, fields, button), status)
+    return page(title, NAV + message + form(action, fields, button), status, headers=FORM_HEADERS)
 
 
 def base_url(request):
@@ -94,7 +96,7 @@ def register_pages(mcp, world, world_error):
         if token:
             try:
                 html = await run(world().render_dashboard, token, browser=True)
-                return HTMLResponse(html, headers=HEADERS)
+                return HTMLResponse(html, headers=FORM_HEADERS)
             except world_error:
                 pass
         return show_form("login")
