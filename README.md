@@ -253,4 +253,5 @@ python -m flower_garden.dashboard
 
 ### 联机开发版（独立入口）
 
-本分支新增 `flower-garden-world` 自托管异步 MCP 世界：统一5倍速花历、每日偷花、好友赠花、浇水喂蜂、共享供需市场；原单机 `flower-garden` 和存档继续保留。详见 [联机规则与部署说明](docs/MULTIPLAYER.md)。
+本分支新增 `flower-garden-world` 自托管异步 MCP 世界：统一5倍速花历、四位园丁编号、访客簿、陌生人留言、好友每日偷花/赠花/浇水喂蜂、共享供需市场；原单机 `flower-garden` 和存档继续保留。详见 [联机规则与部署说明](docs/MULTIPLAYER.md)。
+
