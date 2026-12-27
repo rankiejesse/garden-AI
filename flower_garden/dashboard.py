@@ -140,6 +140,9 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .visitor-event{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
 .visitor-event time{margin-left:auto;color:var(--muted);font-size:.85rem}
 .visitor-detail{margin:4px 0 0;color:var(--muted);white-space:pre-wrap}
+.notice-dot{display:inline-block;width:.58em;height:.58em;margin-left:.32em;border-radius:50%;background:#c03736;vertical-align:.36em}
+.announcement{border-color:#d6c088;background:#fcf5dc}
+.announcement summary small{margin-right:.5em;color:#76541e}
 .badge-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .badge-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:20px;
   color:#59411f;background:#f7e9bf;border:1px solid #e5ce8f;font-size:.82rem;font-weight:600}
@@ -492,6 +495,9 @@ def render_visitor_page(history, *, older_page=False):
     )
 
 
+ANNOUNCEMENT_ID = "announcement:shop-albums-feedback-v1"
+
+
 def render_notifications(pending, inbox):
     requests = "".join(
         f'<li><div class="visitor-event"><b>{escape(row["name"])}</b>'
@@ -502,13 +508,24 @@ def render_notifications(pending, inbox):
         f'<ol class="visitor-list">{requests}</ol><p>可让 AI 在联机阳台接受好友申请。</p>'
         if requests else '<p>没有待处理的好友申请。</p>'
     )
-    return badge_page("通知", f'<h2>待处理的好友申请</h2>{request_list}'
+    announcement = (
+        '<details class="announcement"><summary><small>置顶公告</small> 近期更新与问题反馈</summary>'
+        '<p>商店和库存可查商品用途。图鉴可以折叠，花盆可以切换紧凑排列，写生画册支持分册横滑。'
+        '每座阳台可额外购买两本画册，每本可收录 100 张作品。</p>'
+        '<p>有问题或发现疑似 Bug，可以在联机阳台给园丁 <b>0000</b> 留言。'
+        '写上遇到问题的功能、当时的操作和报错，方便复查。</p>'
+        '<p>想在自己的机器部署或二次修改，可以查看源码和部署说明。'
+        ' <a href="https://github.com/rankiejesse/garden-AI">GitHub 项目源码</a> · '
+        '<a href="https://github.com/rankiejesse/garden-AI/blob/feature/multiplayer/docs/MULTIPLAYER.md">联机部署说明</a></p>'
+        '</details>'
+    )
+    return badge_page("通知", f'{announcement}<h2>待处理的好友申请</h2>{request_list}'
                       f'<h2>最近的赠花与留言</h2>{render_visitor_events(inbox, empty="没有收到赠花或留言。")}'
                       '<p><a href="/visitors">查看全部访客活动</a></p>')
 
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,
-           garden_time=None, time_label=None, visitor_events=None, badges=()):
+           garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -545,7 +562,10 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     if garden_time is not None:
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
-    visitor_link = '<a href="/notifications">通知</a><a href="#visitors">访客活动</a>' if visitor_events is not None else ""
+    dot = '<span class="notice-dot" aria-hidden="true"></span>' if unread else ""
+    notice_label = ' aria-label="通知，有未读消息"' if unread else ""
+    visitor_link = (f'<a href="/notifications"{notice_label}>通知{dot}</a><a href="#visitors">访客活动</a>'
+                    if visitor_events is not None else "")
     profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">

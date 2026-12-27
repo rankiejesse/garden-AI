@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS achievement_days(
 CREATE TABLE IF NOT EXISTS active_balconies(
     player_id INTEGER PRIMARY KEY REFERENCES players(id), balcony TEXT NOT NULL CHECK(balcony IN ('world','solo'))
 );
+CREATE TABLE IF NOT EXISTS notification_reads(
+    player_id INTEGER NOT NULL REFERENCES players(id), notice TEXT NOT NULL,
+    PRIMARY KEY(player_id,notice)
+);
 '''
 
 class WorldError(Exception):
@@ -283,6 +287,7 @@ class World:
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                     badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
+                    unread=bool(self._unread_notices(c, actor["id"], self._notification_data(c, actor["id"]))) if browser else False,
                 )
 
     def _save(self,c,pid,path,*,private=False):
@@ -640,7 +645,10 @@ class World:
             actor=self._actor(c,token);pid=actor['id'];target_id=self._target(c,target_id,pid)['id'];a,b=sorted((pid,target_id))
             row=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
             if action=='request':
-                if row is None:c.execute('INSERT INTO friendships VALUES(?,?,?,0)',(a,b,pid))
+                if row is None:
+                    c.execute('INSERT INTO friendships VALUES(?,?,?,0)',(a,b,pid))
+                    c.execute("DELETE FROM notification_reads WHERE player_id=? AND notice=?",
+                              (target_id, f"friend:{public_id(pid)}"))
                 elif row['requester']!=pid:c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
             elif action=='accept':
                 require(row is not None and row['requester']!=pid,'没有对方的好友申请')
@@ -802,18 +810,33 @@ class World:
             history = self._event_page(c, actor["id"], 20, before_id, True)
         return dashboard.render_visitor_page(history, older_page=before_id is not None)
 
+    def _notification_data(self, c, pid):
+        requests = c.execute(
+            """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=f.requester
+               WHERE f.accepted=0 AND f.requester<>? AND (f.a=? OR f.b=?) ORDER BY p.id""",
+            (pid, pid, pid),
+        ).fetchall()
+        pending = [{"name": row["name"], "player_id": public_id(row["id"])} for row in requests]
+        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "message"))["events"]
+                 if not event["detail"].get("deleted")]
+        return pending, inbox
+
+    def _unread_notices(self, c, pid, notifications):
+        pending, inbox = notifications
+        keys = {dashboard.ANNOUNCEMENT_ID}
+        keys.update(f'friend:{row["player_id"]}' for row in pending)
+        keys.update(f'event:{event["id"]}' for event in inbox)
+        read = {row[0] for row in c.execute("SELECT notice FROM notification_reads WHERE player_id=?", (pid,))}
+        return keys - read
+
     def render_notifications(self, session):
-        with closing(self._connect()) as c:
-            c.execute("BEGIN")
+        with closing(self._connect()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
             pid = self.browser_actor(c, session)["id"]
-            requests = c.execute(
-                """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=f.requester
-                   WHERE f.accepted=0 AND f.requester<>? AND (f.a=? OR f.b=?) ORDER BY p.id""",
-                (pid, pid, pid),
-            ).fetchall()
-            pending = [{"name": row["name"], "player_id": public_id(row["id"])} for row in requests]
-            inbox = self._event_page(c, pid, 30, None, True, ("gift", "message"))["events"]
-        return dashboard.render_notifications(pending, inbox)
+            notifications = self._notification_data(c, pid)
+            c.executemany("INSERT OR IGNORE INTO notification_reads VALUES (?,?)",
+                          [(pid, key) for key in self._unread_notices(c, pid, notifications)])
+        return dashboard.render_notifications(*notifications)
 
     def messages(self,token,limit=30,before_id=None):
         limit=max(1,min(100,int(limit)))
