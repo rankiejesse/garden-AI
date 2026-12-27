@@ -31,11 +31,11 @@ CN = timezone(timedelta(hours=8))
 # Game engine retains a normal Gregorian calendar for seasonal rules; presentation
 # uses Flower Year 1, spring 1 March. No player's own clock can change it.
 EPOCH = datetime(2026, 3, 1, tzinfo=CN).astimezone(timezone.utc)
-SPEED = 10
+SPEED = 5
 HIDDEN_POT = -1
 WORLD_DB = Path(os.getenv('FLOWER_GARDEN_WORLD_DB', './world-data/world.sqlite3'))
 SCHEMA = '''
-CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL, speed INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS players(id INTEGER PRIMARY KEY, name TEXT NOT NULL, normalized TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, save BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS friendships(a INTEGER NOT NULL REFERENCES players(id), b INTEGER NOT NULL REFERENCES players(id), requester INTEGER NOT NULL REFERENCES players(id), accepted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a,b), CHECK(a<b));
 CREATE TABLE IF NOT EXISTS social_log(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), kind TEXT NOT NULL, day TEXT NOT NULL, ref INTEGER, event_at TEXT NOT NULL, detail TEXT NOT NULL);
@@ -66,7 +66,7 @@ def world_result(now):
     return dict(ok=True, flower_year=local.year-EPOCH.astimezone(CN).year+1,
                 flower_date=f'花历{local.year-EPOCH.astimezone(CN).year+1}年{local.month}月{local.day}日 {local:%H:%M}',
                 game_time=now.isoformat(), speed=SPEED, allowed_speeds=[SPEED],
-                real_minutes_per_flower_day=144, offline_progress=True)
+                real_minutes_per_flower_day=24*60//SPEED, offline_progress=True)
 
 
 def json_safe(value):
@@ -81,7 +81,20 @@ class World:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as c:
             c.executescript(SCHEMA)
-            c.execute('INSERT OR IGNORE INTO world_clock VALUES(1,?,?)', (self.real_clock().isoformat(), EPOCH.isoformat()))
+            c.execute('BEGIN IMMEDIATE')
+            # Preserve an existing tenfold prototype's date when upgrading.
+            cols={row['name'] for row in c.execute('PRAGMA table_info(world_clock)')}
+            if 'speed' not in cols:
+                c.execute('ALTER TABLE world_clock ADD COLUMN speed INTEGER NOT NULL DEFAULT 10')
+            real=self.real_clock()
+            c.execute('INSERT OR IGNORE INTO world_clock(id,real_anchor,game_anchor,speed) VALUES(1,?,?,?)', (real.isoformat(), EPOCH.isoformat(), SPEED))
+            row=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
+            if row['speed'] != SPEED:
+                elapsed=max(0,(real-datetime.fromisoformat(row['real_anchor'])).total_seconds())
+                game=datetime.fromisoformat(row['game_anchor'])+timedelta(seconds=elapsed*row['speed'])
+                last=c.execute('SELECT last_game FROM world_monotonic WHERE id=1').fetchone()
+                if last:game=max(game,datetime.fromisoformat(last[0]))
+                c.execute('UPDATE world_clock SET real_anchor=?,game_anchor=?,speed=? WHERE id=1',(real.isoformat(),game.isoformat(),SPEED))
 
     def _connect(self):
         c=sqlite3.connect(self.path, timeout=30)
@@ -419,7 +432,7 @@ def world_register(name:str,registration_key:str|None=None)->dict:
 
 @mcp.tool()
 def world_calendar()->dict:
-    """所有园丁共用的10倍速花历，不能暂停或更改。"""
+    """所有园丁共用的5倍速花历，不能暂停或更改。"""
     return world().calendar()
 
 @mcp.tool()

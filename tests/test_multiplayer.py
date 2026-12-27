@@ -33,7 +33,9 @@ class Multiplayer(unittest.TestCase):
         return plant
     def test_clock_isolation_retry_and_restart(self):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
-        self.real+=timedelta(minutes=144)
+        self.assertEqual(self.w.calendar()['speed'],5)
+        self.assertEqual(self.w.calendar()['real_minutes_per_flower_day'],288)
+        self.real+=timedelta(minutes=288)
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月2日 00:00')
         self.assertEqual(self.call(1,'get_game_speed'),self.call(2,'get_game_speed'))
         with self.assertRaises(mp.WorldError):self.call(1,'set_game_speed',speed=0)
@@ -48,6 +50,17 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月2日 00:00')
         with self.assertRaises(mp.WorldError):self.w.register('甲')
         with sqlite3.connect(self.path) as c:self.assertNotIn(self.keys[1],str(c.execute('SELECT token_hash FROM players').fetchall()))
+    def test_legacy_tenfold_clock_upgrade(self):
+        with sqlite3.connect(self.path) as c:
+            c.execute('ALTER TABLE world_clock DROP COLUMN speed')
+        self.real+=timedelta(minutes=144)
+        self.w=mp.World(self.path,lambda:self.real)
+        self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月2日 00:00')
+        self.real+=timedelta(minutes=288)
+        self.w=mp.World(self.path,lambda:self.real)
+        self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月3日 00:00')
+        self.assertEqual(self.call(1,'get_game_speed')['speed'],5)
+        self.assertEqual(self.call(1,'get_garden_status')['coins'],200)
     def test_gift_no_discovery_and_dry_album(self):
         p=self.plant(1);f=self.call(1,'harvest_flowers',plant_id=p)['flower_ids'][0]
         with self.assertRaises(mp.WorldError):self.w.transfer_flower(self.keys[1],2,'gift',flower_id=f)
@@ -69,7 +82,7 @@ class Multiplayer(unittest.TestCase):
         result=self.w.transfer_flower(self.keys[2],1,'steal',plant_id=p,request_id='s1');self.assertTrue(result['ok'])
         self.assertEqual(self.w.visit(self.keys[2],1)['plants'][0]['flower_count'],1)
         with self.assertRaises(mp.WorldError):self.w.transfer_flower(self.keys[2],3,'steal',plant_id=p3)
-        self.real+=timedelta(minutes=144)
+        self.real+=timedelta(minutes=288)
         # Keep fixture flowering at the new day; two visitors compete for one flower.
         self.raw(1,lambda c,n:c.execute("UPDATE plants SET flower_count=1,last_simulated_at=?,stage='flowering' WHERE id=?",(n.isoformat(),p)))
         def steal(pid):
@@ -97,11 +110,11 @@ class Multiplayer(unittest.TestCase):
         f=self.call(2,'harvest_flowers',plant_id=p)['flower_ids'][0]
         b=self.call(2,'make_bouquet',flower_ids=[f],recipe_id='single_statement');self.assertTrue(b['ok'],b)
         with patch('flower_garden.storage.randint',return_value=1):self.assertTrue(self.call(2,'sell_bouquet',bouquet_id=b['bouquet_id'])['ok'])
-        self.real+=timedelta(minutes=145) # seller is offline; world market settles upon any request
+        self.real+=timedelta(minutes=289) # seller is offline; world market settles upon any request
         self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],1)
         self.call(2,'get_warehouse');self.call(2,'get_warehouse')
         after=next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold');self.assertEqual(after['sold_last_7_days'],1);self.assertLess(after['market_price'],before['market_price'])
-        self.real+=timedelta(minutes=144*8);self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],0)
+        self.real+=timedelta(minutes=288*8);self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],0)
     def test_mcp_entrypoint(self):
         with patch.object(mp,'_world',self.w):
             r=asyncio.run(mp.mcp.call_tool('world_calendar',{}));self.assertIn('花历1年',str(r))
