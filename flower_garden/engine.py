@@ -5,7 +5,7 @@ from .growth import organ_limits
 from .fair import premiums
 from .lifecycle import LIFESPANS, phase_for_age, garden_season, seasonal_profile
 from .environment import environment_at, suitability_factors, balcony_settings
-from .plant_health import advance_plant_health
+from .plant_health import advance_plant_health, active_issue_effects
 from .soil import soil_condition, soil_suitability
 
 def clock_at(row, real_now):
@@ -290,12 +290,15 @@ def _simulate_plant(conn, plant, now=None, weather=None):
             health = advance_plant_health(conn, plant["id"], age, current_weather, water,
                                           soil_state, settings.get("ventilation", .7), health)
             try:
-                active_row = conn.execute(
-                    "SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND status='active'",
-                    (plant["id"],)).fetchone()
-                active_count = int(active_row["n"]) if active_row else 0
+                impacts = active_issue_effects(conn, plant["id"])
             except (AttributeError, TypeError, sqlite3.OperationalError):
-                active_count = 0
+                impacts = {"active_count": 0, "root_loss_daily": 0, "leaf_damage_daily": 0}
+            active_count = impacts["active_count"]
+            roots -= impacts["root_loss_daily"]
+            previous_damage = leaf_damage
+            leaf_damage = min(100.0, leaf_damage + impacts["leaf_damage_daily"])
+            # Loss of damaged leaves is incremental, not repeated at the cap.
+            leaves = max(0, leaves - (int(leaf_damage // 20) - int(previous_damage // 20)))
             recovery_conditions = (active_count == 0 and suitability >= .65 and
                                    water >= 35 and nutrients >= 25 and stress < 24)
             if recovery_conditions:
@@ -307,9 +310,9 @@ def _simulate_plant(conn, plant, now=None, weather=None):
                     recovery_progress -= 20
                     leaves += 1
                     leaf_damage = max(0.0, leaf_damage - 20)
-                roots = clamp(roots + .025 * (resilience / 100))
+                roots = clamp(roots + .30 * (resilience / 100))
             elif active_count > 0:
-                resilience = clamp(resilience - .025 * active_count, 35, 100)
+                resilience = clamp(resilience - .10 * active_count, 35, 100)
                 recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
         phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], bloom_age)
@@ -321,7 +324,11 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         elif flower_count and season_state != "dormant":
             phase = "flowering"
         if phase == "flowering" and previous_phase != "flowering" and not flower_count:
-            flower_count += max(1, int(round(health / 35)))
+            try:
+                lost_blooms = active_issue_effects(conn, plant["id"])["bloom_yield_loss"]
+            except (AttributeError, TypeError, sqlite3.OperationalError):
+                lost_blooms = 0
+            flower_count += max(1, int(round(health / 35)) - lost_blooms)
         previous_phase = phase
         if phase == "dead":
             alive, reason = 0, "植物达到寿命并自然衰老"
