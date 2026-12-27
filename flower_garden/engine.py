@@ -105,6 +105,18 @@ def shared_pot_canopy_status(conn, pot_id: int):
 
 
 def simulate_plant(conn, plant, now=None, weather=None):
+    from . import irrigation
+    now = now or now_utc()
+    if irrigation.available(conn) and conn.execute(
+            "SELECT 1 FROM pot_drips WHERE pot_id=?", (plant["pot_id"],)).fetchone():
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        if plant["id"] in irrigation.advance_connected(conn, now, weather):
+            return
+    _simulate_plant(conn, plant, now, weather)
+
+
+def _simulate_plant(conn, plant, now=None, weather=None):
     """Advance every elapsed hour; never discard time after a long offline period."""
     now = now or now_utc()
     last = parse_dt(plant["last_simulated_at"])
@@ -157,6 +169,9 @@ def simulate_plant(conn, plant, now=None, weather=None):
         support_item=support_row["item_id"] if support_row else None
     except (sqlite3.OperationalError,KeyError,TypeError,AttributeError):
         pass
+    from . import irrigation
+    drip_installed = irrigation.available(conn) and bool(conn.execute(
+        "SELECT 1 FROM pot_drips WHERE pot_id=? AND enabled=1", (plant["pot_id"],)).fetchone())
     # Hourly deterministic environment means the same start/end state is reproducible.
     for hour_index in range(elapsed_hours):
         instant = last + timedelta(hours=hour_index + 1)
@@ -209,6 +224,8 @@ def simulate_plant(conn, plant, now=None, weather=None):
         water_use = (0.22 + sp["water_need"] * 0.42) * (.32 if dormant else 1.0)
         nutrient_use = (0.012 + sp["nutrient_need"] * 0.018) * (.25 if dormant else 1.0)
         water = clamp(water - water_use + float(current_weather.get("rain_to_pot", 0)))
+        if drip_installed:
+            water = irrigation.supply(conn, plant, instant, water)
         nutrients = clamp(nutrients - nutrient_use)
         factors = suitability_factors(sp, current_weather, water, nutrients)
         # Shared-pot foliage competes for daylight; nights remain neutral.
@@ -338,9 +355,13 @@ def simulate_plant(conn, plant, now=None, weather=None):
 def simulate_all():
     from .db import connect
     now = now_utc()
+    from . import irrigation
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        connected = irrigation.advance_connected(conn, now)
         for plant in conn.execute("SELECT * FROM plants WHERE alive=1").fetchall():
-            simulate_plant(conn, plant, now)
+            if plant["id"] not in connected:
+                _simulate_plant(conn, plant, now)
         from .seedlings import advance_seedling
         for seedling in conn.execute("SELECT * FROM seedlings WHERE status='active'").fetchall():
             advance_seedling(conn, seedling, now)
