@@ -39,7 +39,11 @@ flower-garden-world
 
 ## MCP 工具
 
-HTTP 模式中，同一站点的 `/` 是联机看板，`/mcp` 是 AI 客户端的连接地址。浏览器用注册时获得的玩家钥匙打开自己的只读阳台。AI 可通过 `world_call` 调用 `upload_garden_sketch`（参数 `title`、`svg`，可选 `note`、`plant_id`）；重新打开看板即可在写生画册看到作品。画册随各自的存档保存。公网看板应通过 HTTPS 访问。
+HTTP 模式中可在网站首页注册和登录。浏览器注册使用唯一昵称和密码，无需邀请码；注册即分配四位公开编号。已有园丁可通过「认领已有园丁」用原玩家钥匙设置密码，保留编号和存档。原 MCP 注册工具仍可使用管理员配置的邀请制。
+
+注册或认领成功时会显示一次专属连接 `/mcp?token=…`。把完整链接填入 MCP 客户端的 Streamable HTTP URL，绑定后调用工具可省略 `player_key`。链接等同于花园的操作钥匙，请私下保存。如果丢失或泄露，可以登录看板，在「管理 MCP 链接」重新生成，旧链接立即失效。AI 可通过 `world_call` 调用 `upload_garden_sketch` 上传 SVG；刷新看板即可在写生画册看到作品。
+
+公网部署请启用 HTTPS，并将 `FLOWER_GARDEN_PUBLIC_URL` 设置为实际公开站点根地址（如 `https://garden.example.com`）。反向代理应避免记录 MCP URL 中的 token，并遵守响应的禁止缓存设置。
 
 - `world_register(name, registration_key?)`：返回四位公开账号编号、昵称与**仅此一次显示的玩家钥匙**；请保存在客户端私密配置里。名称唯一。服务管理员可设置全服邀请码；未部署对外注册的邮件或账号找回服务。
 - `world_calendar()`、`world_gardens(limit, offset)`：统一时钟、公开名录。

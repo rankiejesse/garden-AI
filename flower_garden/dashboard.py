@@ -54,7 +54,7 @@ def render_sketches(c):
     return "".join(parts) + "</section>"
 
 
-def render(c, *, player_name=None):
+def render(c, *, player_name=None, player_id=None, browser=False):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -67,11 +67,17 @@ def render(c, *, player_name=None):
     pots = list(c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"))
     heading = "阳台花事" if player_name is None else f"{escape(player_name)}的阳台"
     home_label = "刷新存档" if player_name is None else "返回联机入口"
+    if browser:
+        home_label = "刷新看板"
+    account = (
+        f'<p>园丁编号 <b>{player_id}</b> · <a href="/link">管理 MCP 链接</a></p>'
+        '<form method="post" action="/logout"><button>退出登录</button></form>'
+    ) if browser else ""
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
     <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="/">{home_label}</a></header>
     <h1>{heading}</h1><small>{len(pots)} 盆 · {sum(p['alive'] for p in plants)} 株存活　 当季限定 · {board['name']}</small>
-    <p>{'　'.join(escape(x['name']) for x in assets if x['kind']=='decoration')}</p><section>"""]
+    {account}<p>{'　'.join(escape(x['name']) for x in assets if x['kind']=='decoration')}</p><section>"""]
     if not pots:
         parts.append("<article>阳台还是空的。用 create_pot 放下第一个花盆吧。</article>")
     for pot in pots:

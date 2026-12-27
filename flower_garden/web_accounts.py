@@ -1,0 +1,168 @@
+"""Browser entry point for the multiplayer world."""
+
+from collections import OrderedDict
+from functools import partial
+from html import escape
+import os
+from time import monotonic
+from urllib.parse import parse_qs
+
+import anyio
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse
+
+from .dashboard import STYLE
+
+SESSION_LIFETIME = 7 * 86400
+COOKIE = "garden_session"
+HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
+NAME = '<label for="name">园丁昵称</label><input id="name" name="name" maxlength="24" autocomplete="username" required>'
+OLD_KEY = '<label for="old">原玩家钥匙</label><input id="old" name="player_key" type="password" maxlength="128" required>'
+
+
+def password_field(new=False):
+    autocomplete = "new-password" if new else "current-password"
+    return (
+        '<label for="password">密码</label><input id="password" name="password" '
+        f'type="password" autocomplete="{autocomplete}" minlength="8" maxlength="128" required>'
+    )
+
+
+def page(title, content, status=200):
+    return HTMLResponse(
+        f'<!doctype html><html lang="zh"><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>{title} · 阳台花事</title><style>{STYLE}</style>'
+        f'<main><h1>{title}</h1>{content}</main></html>',
+        status_code=status,
+        headers=HEADERS,
+    )
+
+
+def form(action, fields, button):
+    return f'<form method="post" action="/{action}">{fields}<button>{button}</button></form>'
+
+
+FORMS = {
+    "login": ("园丁登录", NAME + password_field(), "登录"),
+    "register": ("注册园丁", NAME + password_field(new=True), "注册并领取编号"),
+    "claim": ("认领已有园丁", OLD_KEY + password_field(new=True), "设置密码并认领"),
+    "link": ("重新生成 MCP 链接", password_field(), "生成新链接"),
+}
+NAV = '<p><a href="/">登录</a> · <a href="/register">注册</a> · <a href="/claim">认领已有园丁</a></p>'
+
+
+def show_form(action, error="", status=200):
+    title, fields, button = FORMS[action]
+    message = f'<p role="alert">{escape(error)}</p>' if error else ""
+    return page(title, NAV + message + form(action, fields, button), status)
+
+
+def base_url(request):
+    return os.getenv("FLOWER_GARDEN_PUBLIC_URL", str(request.base_url)).rstrip("/")
+
+
+def link_page(request, token, player_id):
+    url = escape(f"{base_url(request)}/mcp?token={token}")
+    return page(
+        "你的 MCP 连接",
+        f'<p>园丁编号 <b>{player_id}</b></p><label for="mcp-url">专属 MCP 链接</label>'
+        f'<input id="mcp-url" readonly value="{url}">'
+        '<p>复制并保存这条链接，配置到你的 MCP 客户端。链接只在生成时显示，请私下保存。</p>'
+        '<p><a href="/">打开我的阳台</a></p>',
+    )
+
+
+def register_pages(mcp, world, world_error):
+    attempts = OrderedDict()
+    workers = anyio.CapacityLimiter(2)
+
+    async def run(method, *args, **kwargs):
+        return await anyio.to_thread.run_sync(partial(method, *args, **kwargs), limiter=workers)
+
+    @mcp.custom_route("/", methods=["GET"])
+    async def home(request: Request):
+        token = request.cookies.get(COOKIE, "")
+        if token:
+            try:
+                html = await run(world().render_dashboard, token, browser=True)
+                return HTMLResponse(html, headers=HEADERS)
+            except world_error:
+                pass
+        return show_form("login")
+
+    @mcp.custom_route("/login", methods=["POST"])
+    @mcp.custom_route("/register", methods=["GET", "POST"])
+    @mcp.custom_route("/claim", methods=["GET", "POST"])
+    @mcp.custom_route("/link", methods=["GET", "POST"])
+    @mcp.custom_route("/logout", methods=["POST"])
+    async def account(request: Request):
+        action = request.url.path.lstrip("/")
+        if request.method == "GET":
+            return show_form(action) if action in FORMS else RedirectResponse("/", 303)
+        origin = request.headers.get("origin")
+        if (origin and origin != base_url(request)) or request.headers.get("sec-fetch-site") == "cross-site":
+            return page("请从花园网站提交表单", NAV, 403)
+
+        session = request.cookies.get(COOKIE, "")
+        if action == "logout":
+            await run(world().close_browser_session, session)
+            response = RedirectResponse("/", 303, headers=HEADERS)
+            response.delete_cookie(COOKIE)
+            return response
+
+        if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+            return show_form(action, "请使用网页表单。", 415)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 4096:
+                return show_form(action, "提交内容过长。", 413)
+            body.extend(chunk)
+
+        client = request.client.host if request.client else ""
+        if client == "127.0.0.1" and os.getenv("FLOWER_GARDEN_PUBLIC_URL"):
+            client = request.headers.get("cf-connecting-ip", client)
+        now = monotonic()
+        expiry, count = attempts.pop(client, (now + 300, 0))
+        if expiry <= now:
+            expiry, count = now + 300, 0
+        attempts[client] = expiry, count + 1
+        if len(attempts) > 4096:
+            attempts.popitem(last=False)
+        if count >= 20:
+            return show_form(action, "操作太频繁，请稍后再试。", 429)
+
+        try:
+            fields = {key: values[0] for key, values in parse_qs(body.decode(), max_num_fields=4).items()}
+        except ValueError:
+            return show_form(action, "提交内容无效。", 400)
+        name, password = fields.get("name", ""), fields.get("password", "")
+        try:
+            current = world()
+            if action == "link":
+                token, pid = await run(current.rotate_mcp_link, session, password)
+                return link_page(request, token, pid)
+            if action == "login":
+                session = await run(current.login_browser, name, password)
+                response = RedirectResponse("/", 303, headers=HEADERS)
+            else:
+                old_key = fields.get("player_key", "") if action == "claim" else ""
+                if action == "claim" and not old_key:
+                    return show_form(action, "请输入原来的玩家钥匙。", 400)
+                session, token, pid = await run(current.open_browser_account, name, password, old_key)
+                response = link_page(request, token, pid)
+            response.set_cookie(
+                COOKIE, session, max_age=SESSION_LIFETIME, httponly=True,
+                secure=base_url(request).startswith("https://"), samesite="strict",
+            )
+            return response
+        except world_error as error:
+            return show_form(action, str(error), 401 if action in ("login", "link") else 400)

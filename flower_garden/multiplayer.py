@@ -10,22 +10,25 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import secrets
 import sqlite3
 import tempfile
+import time
 import unicodedata
 import zlib
-from urllib.parse import parse_qs
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse
+from starlette.responses import PlainTextResponse
 from . import dashboard, db, engine, server as solo, storage, bees
+from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
 from .plant_health import active_issue_effects
@@ -57,6 +60,8 @@ CREATE TABLE IF NOT EXISTS world_monotonic(id INTEGER PRIMARY KEY CHECK(id=1), l
 CREATE TABLE IF NOT EXISTS market_sales(id INTEGER PRIMARY KEY, seller INTEGER NOT NULL REFERENCES players(id), source TEXT NOT NULL, ref INTEGER NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL CHECK(qty>0), sold_at TEXT NOT NULL, UNIQUE(seller,source,ref));
 CREATE INDEX IF NOT EXISTS market_sales_window ON market_sales(item,sold_at);
 CREATE TABLE IF NOT EXISTS request_results(actor INTEGER REFERENCES players(id), request_id TEXT NOT NULL, signature TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor,request_id));
+CREATE TABLE IF NOT EXISTS web_accounts(player_id INTEGER PRIMARY KEY REFERENCES players(id), salt BLOB NOT NULL, password_hash BLOB NOT NULL, link_hash TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES web_accounts(player_id), expires_at INTEGER NOT NULL);
 '''
 
 class WorldError(Exception):
@@ -70,6 +75,10 @@ def require(ok, message):
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=3, maxmem=64 * 1024**2)
 
 
 def public_id(pid):
@@ -162,7 +171,13 @@ class World:
 
     def _actor(self,c,token):
         require(isinstance(token,str) and 20<=len(token)<=128,'无效玩家钥匙')
-        row=c.execute('SELECT id,name,created_at FROM players WHERE token_hash=?',(digest(token),)).fetchone()
+        if token.startswith("link_"):
+            row = c.execute(
+                "SELECT p.id,p.name,p.created_at FROM players p JOIN web_accounts a ON a.player_id=p.id WHERE a.link_hash=?",
+                (digest(token),),
+            ).fetchone()
+        else:
+            row=c.execute('SELECT id,name,created_at FROM players WHERE token_hash=?',(digest(token),)).fetchone()
         require(row is not None,'无效玩家钥匙')
         return row
 
@@ -208,14 +223,16 @@ class World:
             db.init_db() # additive migrations; foreign flowers excluded from discovery backfill
         return path
 
-    def render_dashboard(self, token):
+    def render_dashboard(self, token, *, browser=False):
         with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
             c.execute("BEGIN")
-            actor = self._actor(c, token)
+            actor = self.browser_actor(c, token) if browser else self._actor(c, token)
             now = self._read_clock(c)
             path = self._load(c, now, actor["id"], folder)
             with self._using(c, now, path), closing(sqlite3.connect(path)) as local:
-                return dashboard.render(local, player_name=actor["name"])
+                return dashboard.render(
+                    local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
+                )
 
     def _save(self,c,pid,path):
         # Consistent snapshot, including any future journal mode changes.
@@ -266,12 +283,16 @@ class World:
     def register(self,name,registration_key=None):
         if self.registration_key is not None:
             require(isinstance(registration_key,str) and secrets.compare_digest(self.registration_key,registration_key),'注册邀请码错误')
+        with self._transaction() as (c, now):
+            return self._create_player(c, now, name)
+
+    def _create_player(self, c, now, name):
         require(isinstance(name,str),'名字无效')
         name=unicodedata.normalize('NFKC',name).strip()
         require(1<=len(name)<=24 and not any(unicodedata.category(ch).startswith('C') for ch in name),'名字须为1至24字且不含控制字符')
         require(not (len(name)==4 and name.isascii() and name.isdecimal()),'四位纯数字保留为园丁编号，请换一个昵称')
         normalized=name.casefold()
-        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder:
             require(not c.execute('SELECT 1 FROM players WHERE normalized=?',(normalized,)).fetchone(),'园丁名已存在')
             require(c.execute('SELECT COALESCE(max(id),0) FROM players').fetchone()[0]<MAX_PLAYERS,'本世界园丁编号已用完')
             token=secrets.token_urlsafe(32)
@@ -286,6 +307,79 @@ class World:
             pid=c.execute('INSERT INTO players(name,normalized,token_hash,created_at,save) VALUES(?,?,?,?,?)',(name,normalized,digest(token),now.isoformat(),b'')).lastrowid
             self._save(c,pid,path)
             return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
+
+    def open_browser_account(self, name, password, old_key=""):
+        require(8 <= len(password) <= 128, "密码须为 8 至 128 个字符。")
+        salt = secrets.token_bytes(16)
+        hashed = password_hash(password, salt)
+        link = "link_" + secrets.token_urlsafe(32)
+        with self._transaction() as (c, now):
+            if old_key:
+                require(not old_key.startswith("link_"), "请输入原来的玩家钥匙。")
+                actor = self._actor(c, old_key)
+                pid = actor["id"]
+                require(not c.execute("SELECT 1 FROM web_accounts WHERE player_id=?", (pid,)).fetchone(),
+                        "此园丁已经设置过密码，请直接登录。")
+            else:
+                player = self._create_player(c, now, name)
+                pid = int(player["player_id"]) + 1
+            c.execute("INSERT INTO web_accounts VALUES(?,?,?,?)", (pid, salt, hashed, digest(link)))
+            session = self._new_browser_session(c, pid)
+        return session, link, public_id(pid)
+
+    def _new_browser_session(self, c, pid):
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        c.execute("DELETE FROM web_sessions WHERE expires_at<=?", (now,))
+        c.execute("INSERT INTO web_sessions VALUES(?,?,?)", (digest(token), pid, now + SESSION_LIFETIME))
+        return token
+
+    def login_browser(self, name, password):
+        require(8 <= len(password) <= 128 and len(name) <= 96, "昵称或密码错误。")
+        normalized = unicodedata.normalize("NFKC", name).strip().casefold()
+        with closing(self._connect()) as c, c:
+            account = c.execute(
+                "SELECT a.* FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE p.normalized=?",
+                (normalized,),
+            ).fetchone()
+            hashed = password_hash(password, account["salt"] if account else bytes(16))
+            require(account is not None and secrets.compare_digest(hashed, account["password_hash"]),
+                    "昵称或密码错误。")
+            return self._new_browser_session(c, account["player_id"])
+
+    def browser_actor(self, c, token):
+        actor = c.execute(
+            "SELECT p.id,p.name FROM players p JOIN web_sessions s ON s.player_id=p.id "
+            "WHERE s.token_hash=? AND s.expires_at>?",
+            (digest(token), int(time.time())),
+        ).fetchone()
+        require(actor is not None, "请先登录。")
+        return actor
+
+    def close_browser_session(self, token):
+        with closing(self._connect()) as c, c:
+            c.execute("DELETE FROM web_sessions WHERE token_hash=?", (digest(token),))
+
+    def rotate_mcp_link(self, session, password):
+        require(8 <= len(password) <= 128, "密码错误。")
+        link = "link_" + secrets.token_urlsafe(32)
+        with closing(self._connect()) as c:
+            actor = self.browser_actor(c, session)
+            account = c.execute("SELECT salt,password_hash FROM web_accounts WHERE player_id=?",
+                                (actor["id"],)).fetchone()
+            require(secrets.compare_digest(password_hash(password, account["salt"]), account["password_hash"]),
+                    "密码错误。")
+            with c:
+                c.execute("BEGIN IMMEDIATE")
+                self.browser_actor(c, session)
+                c.execute("UPDATE web_accounts SET link_hash=? WHERE player_id=?", (digest(link), actor["id"]))
+        return link, public_id(actor["id"])
+
+    def valid_mcp_link(self, token):
+        if not token.startswith("link_") or len(token) != 48:
+            return False
+        with closing(self._connect()) as c:
+            return c.execute("SELECT 1 FROM web_accounts WHERE link_hash=?", (digest(token),)).fetchone() is not None
 
     def calendar(self):
         with self._transaction() as (c,now):return world_result(now)
@@ -530,64 +624,67 @@ class World:
             return dict(ok=True,window_flower_days=7,minimum_multiplier=.55,items=rows,calendar=world_result(now))
 
 
-mcp=FastMCP('阳台花事联机世界',host=os.getenv('FLOWER_GARDEN_WORLD_HOST','127.0.0.1'),port=int(os.getenv('FLOWER_GARDEN_WORLD_PORT','8765')))
-_world=None
+class GardenMCP(FastMCP):
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            schema = tool.inputSchema
+            if "player_key" in schema.get("required", []):
+                tool.inputSchema = {
+                    **schema,
+                    "required": [key for key in schema["required"] if key != "player_key"],
+                }
+        return tools
+
+    async def call_tool(self, name, arguments):
+        context = self.get_context()
+        try:
+            request = context.request_context.request
+        except ValueError:
+            request = None
+        token = getattr(request.state, "garden_link", None) if isinstance(request, Request) else None
+        tool = self._tool_manager.get_tool(name)
+        if token and tool and "player_key" in tool.parameters.get("properties", {}):
+            arguments = {**arguments, "player_key": token}
+        return await super().call_tool(name, arguments)
+
+    def streamable_http_app(self):
+        app = super().streamable_http_app()
+
+        async def bind_link(request, call_next):
+            if request.url.path == self.settings.streamable_http_path and "token" in request.query_params:
+                tokens = request.query_params.getlist("token")
+                if len(tokens) != 1 or not await run_in_threadpool(world().valid_mcp_link, tokens[0]):
+                    return PlainTextResponse("Invalid MCP link", 401, headers={"Cache-Control": "no-store"})
+                request.state.garden_link = tokens[0]
+            result = await call_next(request)
+            if request.url.path == self.settings.streamable_http_path:
+                result.headers["Cache-Control"] = "no-store"
+                result.headers["Referrer-Policy"] = "no-referrer"
+            return result
+
+        app.add_middleware(BaseHTTPMiddleware, dispatch=bind_link)
+        return app
+
+
+mcp = GardenMCP(
+    "阳台花事联机世界",
+    host=os.getenv("FLOWER_GARDEN_WORLD_HOST", "127.0.0.1"),
+    port=int(os.getenv("FLOWER_GARDEN_WORLD_PORT", "8765")),
+    stateless_http=True,
+    json_response=True,
+)
+_world = None
+
 
 def world():
     global _world
-    if _world is None:_world=World(registration_key=os.getenv('FLOWER_GARDEN_REGISTRATION_KEY'))
+    if _world is None:
+        _world = World(registration_key=os.getenv("FLOWER_GARDEN_REGISTRATION_KEY"))
     return _world
 
 
-PAGE_HEADERS = {
-    "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
-        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-    ),
-}
-
-
-def dashboard_login(error="", status=200):
-    message = f'<p role="alert">{error}</p>' if error else ""
-    return HTMLResponse(
-        f"""<!doctype html><html lang="zh"><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>阳台花事 · 联机花园</title><style>{dashboard.STYLE}</style>
-        <main><h1>阳台花事</h1><p>用联机园丁的玩家钥匙打开你的阳台和写生画册。</p>
-        {message}<form method="post" action="/">
-        <label for="player-key">玩家钥匙</label>
-        <input id="player-key" name="player_key" type="password" maxlength="128"
-        autocomplete="off" required>
-        <button type="submit">查看我的阳台</button>
-        </form></main></html>""",
-        headers=PAGE_HEADERS,
-        status_code=status,
-    )
-
-
-@mcp.custom_route("/", methods=["GET", "POST"])
-async def world_dashboard(request: Request):
-    if request.method == "GET":
-        return dashboard_login()
-    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
-        return dashboard_login("请使用页面表单提交玩家钥匙。", 415)
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > 2048:
-            return dashboard_login("提交内容过长。", 413)
-        body.extend(chunk)
-    try:
-        fields = parse_qs(body.decode("utf-8"), max_num_fields=4)
-        token = fields.get("player_key", [""])[0]
-        html = await run_in_threadpool(lambda: world().render_dashboard(token))
-    except WorldError:
-        return dashboard_login("玩家钥匙无效。", 401)
-    except ValueError:
-        return dashboard_login("提交内容无效。", 400)
-    return HTMLResponse(html, headers=PAGE_HEADERS)
+register_pages(mcp, world, WorldError)
 
 def response(fn,*args,**kwargs):
     try:return fn(*args,**kwargs)
@@ -690,6 +787,8 @@ def main():
     world()
     transport=os.getenv('FLOWER_GARDEN_WORLD_TRANSPORT','stdio')
     if transport not in ('stdio','streamable-http'):raise ValueError('Unsupported multiplayer transport')
+    if transport == "streamable-http":
+        logging.getLogger("uvicorn.access").disabled = True
     mcp.run(transport=transport)
 
 if __name__=='__main__':main()

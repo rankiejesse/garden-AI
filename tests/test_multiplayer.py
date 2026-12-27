@@ -2,6 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
+import re
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
@@ -42,20 +43,56 @@ class Multiplayer(unittest.TestCase):
         result = self.call(1, "upload_garden_sketch", title="<写生>", svg=svg)
         self.assertTrue(result["ok"])
 
-        with patch.object(mp, "_world", self.w), TestClient(mp.mcp.streamable_http_app()) as client:
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
             self.assertNotIn("&lt;写生&gt;", client.get("/").text)
-            self.assertEqual(client.post("/", data={"player_key": "wrong"}).status_code, 401)
-
-            owner = client.post("/", data={"player_key": self.keys[1]})
+            self.assertEqual(client.post("/claim", data={"player_key": "wrong", "password": "sample-password"}).status_code, 400)
+            claim = client.post("/claim", data={"player_key": self.keys[1], "password": "sample-password"})
+            self.assertEqual(claim.status_code, 200)
+            self.assertIn("0000", claim.text)
+            owner = client.get("/")
             self.assertEqual(owner.status_code, 200)
             self.assertEqual(owner.headers["cache-control"], "no-store")
             self.assertIn("&lt;写生&gt;", owner.text)
             self.assertIn("data:image/svg+xml;base64,", owner.text)
             self.assertNotIn(self.keys[1], owner.text)
 
-            other = client.post("/", data={"player_key": self.keys[2]})
+            client.post("/logout")
+            other_account = client.post("/register", data={"name": "新园丁", "password": "sample-password"})
+            self.assertEqual(other_account.status_code, 200)
+            self.assertIn("0003", other_account.text)
+            other = client.get("/")
             self.assertEqual(other.status_code, 200)
             self.assertNotIn("&lt;写生&gt;", other.text)
+
+    def test_browser_login_and_bound_mcp_link_rotation(self):
+        self.w.registration_key = "legacy-invite"
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            registered = client.post("/register", data={"name": "新园丁", "password": "sample-password"})
+            self.assertEqual(registered.status_code, 200)
+            token = re.search(r"token=(link_[\w-]+)", registered.text)[1]
+            client.post("/logout")
+            self.assertEqual(client.post("/login", data={"name": "新园丁", "password": "bad-password"}).status_code, 401)
+            login = client.post("/login", data={"name": "新园丁", "password": "sample-password"})
+            self.assertIn("0003", login.text)
+
+            def call(link, arguments):
+                return client.post(
+                    "/mcp", params={"token": link},
+                    headers={"accept": "application/json, text/event-stream"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "world_call", "arguments": arguments}},
+                )
+
+            args = {"action": "get_garden_status"}
+            bound = call(token, args)
+            self.assertEqual(bound.status_code, 200)
+            self.assertFalse(bound.json()["result"]["isError"], bound.text)
+            result = client.post("/link", data={"password": "sample-password"})
+            replacement = re.search(r"token=(link_[\w-]+)", result.text)[1]
+            self.assertEqual(call(token, args).status_code, 401)
+            self.assertFalse(call(replacement, args).json()["result"]["isError"])
     def test_clock_isolation_retry_and_restart(self):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
         self.assertEqual(self.w.calendar()['speed'],5)
