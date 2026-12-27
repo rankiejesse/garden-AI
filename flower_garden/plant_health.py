@@ -1,18 +1,52 @@
 """Deterministic game model for common ornamental-plant diseases and pests."""
 from datetime import datetime, timezone
+import sqlite3
 
 ISSUES = {
-    "powdery_mildew": {"name":"白粉病","type":"disease","symptoms":["叶片出现白色粉状斑","叶片卷曲、光合能力下降"],"risk":"闷热、通风差、昼夜温差明显","treatment":"fungicide_sulfur","progress":2.2,"health_loss":0.035},
-    "gray_mold": {"name":"灰霉病","type":"disease","symptoms":["花瓣或嫩叶出现褐色水渍斑","潮湿处出现灰色霉层"],"risk":"高湿、花叶长期潮湿、通风差","treatment":"fungicide_bio","progress":2.8,"health_loss":0.045},
-    "leaf_spot": {"name":"叶斑病","type":"disease","symptoms":["叶片出现褐色或黑色斑点","病斑扩大后叶片黄化"],"risk":"高湿、叶面长时间潮湿","treatment":"fungicide_copper","progress":1.8,"health_loss":0.025},
-    "root_rot": {"name":"根腐病","type":"disease","symptoms":["叶片萎蔫但盆土仍湿","根系褐变、植株生长停滞"],"risk":"长期积水、排水不良、土壤病原负荷高","treatment":"biofungicide_trichoderma","progress":3.0,"health_loss":0.055},
-    "damping_off": {"name":"猝倒病","type":"disease","symptoms":["幼苗茎基部变细褐化","幼苗倒伏、根颈腐烂"],"risk":"幼苗期高湿、通风差、基质带菌","treatment":"biofungicide_trichoderma","progress":3.2,"health_loss":0.06},
-    "aphids": {"name":"蚜虫","type":"pest","symptoms":["嫩梢和花苞聚集细小软体虫","叶片卷曲并出现黏性蜜露"],"risk":"嫩梢多、温暖、通风不足","treatment":"insecticidal_soap","progress":3.0,"health_loss":0.035},
-    "spider_mites": {"name":"红蜘蛛（叶螨）","type":"pest","symptoms":["叶片出现密集失绿小点","叶背可见细网和微小螨体"],"risk":"高温、干燥、空气流动差","treatment":"miticide_soap","progress":3.5,"health_loss":0.04},
-    "whiteflies": {"name":"白粉虱","type":"pest","symptoms":["触碰植株时有白色小虫飞起","叶背有若虫并伴随蜜露"],"risk":"温暖、植株密集、通风差","treatment":"insecticidal_soap","progress":2.8,"health_loss":0.03},
-    "thrips": {"name":"蓟马","type":"pest","symptoms":["花瓣出现褪色擦伤状斑纹","嫩叶畸形、花苞受损"],"risk":"温暖干燥、花苞密集","treatment":"insecticidal_soap","progress":2.6,"health_loss":0.035},
-    "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"sticky_traps","progress":2.2,"health_loss":0.025},
+    "powdery_mildew": {"name":"白粉病","type":"disease","symptoms":["叶片出现白色粉状斑","叶片卷曲、光合能力下降"],"risk":"闷热、通风差、昼夜温差明显","treatment":"fungicide_sulfur","progress":2.2,"health_loss":0.7},
+    "gray_mold": {"name":"灰霉病","type":"disease","symptoms":["花瓣或嫩叶出现褐色水渍斑","潮湿处出现灰色霉层"],"risk":"高湿、花叶长期潮湿、通风差","treatment":"fungicide_bio","progress":2.8,"health_loss":0.9},
+    "leaf_spot": {"name":"叶斑病","type":"disease","symptoms":["叶片出现褐色或黑色斑点","病斑扩大后叶片黄化"],"risk":"高湿、叶面长时间潮湿","treatment":"fungicide_copper","progress":1.8,"health_loss":0.5},
+    "root_rot": {"name":"根腐病","type":"disease","symptoms":["叶片萎蔫但盆土仍湿","根系褐变、植株生长停滞"],"risk":"长期积水、排水不良、土壤病原负荷高","treatment":"biofungicide_trichoderma","progress":3.0,"health_loss":1.1},
+    "damping_off": {"name":"猝倒病","type":"disease","symptoms":["幼苗茎基部变细褐化","幼苗倒伏、根颈腐烂"],"risk":"幼苗期高湿、通风差、基质带菌","treatment":"biofungicide_trichoderma","progress":3.2,"health_loss":1.2},
+    "aphids": {"name":"蚜虫","type":"pest","symptoms":["嫩梢和花苞聚集细小软体虫","叶片卷曲并出现黏性蜜露"],"risk":"嫩梢多、温暖、通风不足","treatment":"insecticidal_soap","progress":3.0,"health_loss":0.7},
+    "spider_mites": {"name":"红蜘蛛（叶螨）","type":"pest","symptoms":["叶片出现密集失绿小点","叶背可见细网和微小螨体"],"risk":"高温、干燥、空气流动差","treatment":"miticide_soap","progress":3.5,"health_loss":0.8},
+    "whiteflies": {"name":"白粉虱","type":"pest","symptoms":["触碰植株时有白色小虫飞起","叶背有若虫并伴随蜜露"],"risk":"温暖、植株密集、通风差","treatment":"insecticidal_soap","progress":2.8,"health_loss":0.6},
+    "thrips": {"name":"蓟马","type":"pest","symptoms":["花瓣出现褪色擦伤状斑纹","嫩叶畸形、花苞受损"],"risk":"温暖干燥、花苞密集","treatment":"insecticidal_soap","progress":2.6,"health_loss":0.7},
+    "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"sticky_traps","progress":2.2,"health_loss":0.5},
 }
+
+# Daily organ damage at severity 100, plus current bloom quality penalty.
+# Existing damage persists in the plant's root_health and leaf_damage fields.
+ORGAN_DAMAGE = {
+    "powdery_mildew": (0, 6, 10),
+    "gray_mold": (0, 4, 45),
+    "leaf_spot": (0, 7, 8),
+    "root_rot": (3.0, 0, 20),
+    "damping_off": (3.6, 0, 20),
+    "aphids": (0, 4, 30),
+    "spider_mites": (0, 8, 12),
+    "whiteflies": (0, 5, 15),
+    "thrips": (0, 3, 50),
+    "fungus_gnats": (1.5, 0, 5),
+}
+
+
+def active_issue_effects(conn, plant_id):
+    """Current aggregate disease effects; read-only, with no new save columns."""
+    rows = conn.execute(
+        "SELECT issue_id,severity FROM plant_issues WHERE plant_id=? AND status='active'",
+        (plant_id,)).fetchall()
+    roots = leaves = flowers = 0.0
+    for row in rows:
+        severity = max(0.0, min(100.0, float(row["severity"]))) / 100
+        root, leaf, flower = ORGAN_DAMAGE[row["issue_id"]]
+        roots += root * severity
+        leaves += leaf * severity
+        flowers += flower * severity
+    return {"active_count": len(rows), "root_loss_daily": roots,
+            "leaf_damage_daily": leaves, "flower_damage": min(65.0, flowers),
+            "bloom_yield_loss": min(2, int(flowers // 25))}
+
 
 def issue_risk(issue_id, weather, water, ventilation, soil_state, age_hours):
     humidity=float(weather.get("humidity",55))

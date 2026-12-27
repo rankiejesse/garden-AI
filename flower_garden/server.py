@@ -11,7 +11,7 @@ import sqlite3
 from .facilities import FLOWERHOUSE_TIERS
 from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
-from .plant_health import ISSUES
+from .plant_health import ISSUES, active_issue_effects
 from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
@@ -1295,6 +1295,8 @@ def inspect_plant(plant_id: int) -> dict:
         } for row in c.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()]
         for issue in result["active_issues"]:
             discovery.discover_issue(c,issue["issue_id"],now_utc())
+        result["disease_impact"] = {key: round(value, 2) for key, value in
+                                    active_issue_effects(c, plant_id).items()}
         return result
 
 @mcp.tool()
@@ -1362,10 +1364,14 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
             return dict(ok=False,error="仓库空间不足，花仍留在植株上",warehouse=room)
         scores=[]
         flower_ids=[]
+        flower_damage = active_issue_effects(c, plant_id)["flower_damage"]
         for i in range(flower_count):
             variation=((plant_id*17+(p["flower_count"]-1-i)*13)%15)-7
-            score=harvest_score(p["species_id"],p["health"],damage=max(0,8-variation),
-              openness=82+variation,form=84+variation,color=86+variation,size=80+variation)
+            score=harvest_score(p["species_id"],p["health"],
+              damage=min(100, max(0,8-variation)+flower_damage),
+              openness=82+variation-.20*flower_damage,
+              form=84+variation-.25*flower_damage,
+              color=86+variation-.15*flower_damage,size=80+variation)
             scores.append(score)
             c.execute("INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,?)",
                       (plant_id,p["species_id"],now_utc().isoformat(),score))

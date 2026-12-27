@@ -34,8 +34,16 @@ def _prepare_scenario(tmp_path, monkeypatch, species_id, days, lease=False):
     return clock,pot["pot_id"],planted["plant_id"]
 
 
-def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False):
+def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False, disease_free=False, treat_diseases=False):
+    # Economic baselines isolate rent and yield from the independent disease system.
+    if disease_free:
+        monkeypatch.setattr(engine, "advance_plant_health",
+                            lambda conn, plant_id, age, weather, water, soil, ventilation, health: health)
     clock,pot_id,plant_id=_prepare_scenario(tmp_path,monkeypatch,species_id,days,lease)
+    if treat_diseases:
+        # Supply emergency working capital so this comparison tests treatment, not bankruptcy.
+        with db.connect() as conn:
+            conn.execute("UPDATE account SET coins=coins+1000 WHERE id=1")
     harvests=[]
     fertilizer_purchases=0
     for day in range(1,days+1):
@@ -46,6 +54,15 @@ def _run_care_simulation(tmp_path, monkeypatch, species_id, days, lease=False):
         plant=server.inspect_plant(plant_id)
         if not plant["alive"]:
             break
+        if treat_diseases:
+            for issue in plant["active_issues"]:
+                item_id = issue["recommended_treatment"]
+                treated = server.treat_plant(plant_id,item_id,issue["issue_id"])
+                if not treated["ok"]:
+                    assert server.buy_item(item_id,1)["ok"]
+                    treated = server.treat_plant(plant_id,item_id,issue["issue_id"])
+                assert treated["ok"],treated
+            plant = server.inspect_plant(plant_id)
         if plant["stage"]=="flowering" and plant["flower_count"]>0:
             count=min(3,int(plant["flower_count"]))
             harvested=server.harvest_flowers(plant_id,count)
@@ -104,7 +121,7 @@ def test_30_day_marigold_care_harvest_and_sales_loop(tmp_path,monkeypatch):
 
 
 def test_90_day_mini_rose_rebloom_and_rent_cashflow(tmp_path,monkeypatch):
-    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90,lease=True)
+    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90,lease=True,disease_free=True)
     print("P3_90_DAY_REPORT="+json.dumps(report,ensure_ascii=False,sort_keys=True))
     assert report["harvests"],report
     assert len(report["harvests"])>=2,report
@@ -115,7 +132,7 @@ def test_90_day_mini_rose_rebloom_and_rent_cashflow(tmp_path,monkeypatch):
 
 
 def test_90_day_mini_rose_free_balcony_baseline(tmp_path,monkeypatch):
-    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90,lease=False)
+    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90,lease=False,disease_free=True)
     print("P3_90_DAY_FREE_BALCONY_REPORT="+json.dumps(report,ensure_ascii=False,sort_keys=True))
     assert report["alive"],report
     assert len(report["harvests"])==3,report
@@ -124,3 +141,18 @@ def test_90_day_mini_rose_free_balcony_baseline(tmp_path,monkeypatch):
     assert report["economic_net"]>0
     assert report["economic_net"]==round(report["revenue"]-report["cash_expenses"],2)
 
+
+
+
+def test_90_day_untreated_mini_rose_disease_is_fatal(tmp_path,monkeypatch):
+    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90)
+    assert not report["alive"],report
+    assert report["days_completed"] < 90,report
+    assert report["health"] == 0,report
+
+
+def test_90_day_treated_mini_rose_survives(tmp_path,monkeypatch):
+    report=_run_care_simulation(tmp_path,monkeypatch,"mini_rose",90,treat_diseases=True)
+    assert report["alive"],report
+    assert report["days_completed"] == 90,report
+    assert len(report["harvests"]) >= 3,report
