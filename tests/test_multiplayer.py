@@ -16,7 +16,10 @@ class Multiplayer(unittest.TestCase):
         self.path=Path(self.tmp)/'world.db'
         self.w=mp.World(self.path,lambda:self.real)
         self.a=self.w.register('甲');self.b=self.w.register('乙');self.c=self.w.register('丙')
-        self.keys={p['player_id']:p['player_key'] for p in (self.a,self.b,self.c)}
+        self.keys={int(p['player_id'])+1:p['player_key'] for p in (self.a,self.b,self.c)}
+    def befriend(self,a,b):
+        self.w.friendship(self.keys[a],b)
+        self.w.friendship(self.keys[b],a,'accept')
     def call(self,who,action,**args):return self.w.call(self.keys[who],action,args)
     def raw(self,pid,fn):
         # Test-only fixtures, never accessible to a public tool.
@@ -78,6 +81,7 @@ class Multiplayer(unittest.TestCase):
         self.w=mp.World(self.path,lambda:self.real);self.assertEqual(self.call(2,'get_collection')['colors']['unlocked'],0)
     def test_theft_per_day_full_inventory_and_race(self):
         p=self.plant(1,2);p3=self.plant(3,3)
+        self.befriend(1,2);self.befriend(1,3);self.befriend(2,3)
         self.assertEqual(self.w.visit(self.keys[2],1)['plants'][0]['flower_count'],2)
         result=self.w.transfer_flower(self.keys[2],1,'steal',plant_id=p,request_id='s1');self.assertTrue(result['ok'])
         self.assertEqual(self.w.visit(self.keys[2],1)['plants'][0]['flower_count'],1)
@@ -98,7 +102,7 @@ class Multiplayer(unittest.TestCase):
         with self.assertRaisesRegex(mp.WorldError,'仓库空间不足'):self.w.transfer_flower(self.keys[1],3,'steal',plant_id=p3)
         self.assertEqual(self.w.visit(self.keys[1],3)['plants'][-1]['flower_count'],2)
     def test_help_and_market(self):
-        p=self.plant(2,3);self.assertTrue(self.w.help(self.keys[1],2,'water',p)['ok'])
+        p=self.plant(2,3);self.befriend(1,2);self.assertTrue(self.w.help(self.keys[1],2,'water',p)['ok'])
         with self.assertRaises(mp.WorldError):self.w.help(self.keys[1],2,'water',p)
         self.assertLessEqual(self.w.visit(self.keys[1],2)['plants'][0]['water'],75)
         self.assertTrue(self.call(2,'buy_item',item_id='beehive')['ok']);self.assertTrue(self.call(2,'install_beehive',x_cm=100,y_cm=100)['ok'])
@@ -115,8 +119,62 @@ class Multiplayer(unittest.TestCase):
         self.call(2,'get_warehouse');self.call(2,'get_warehouse')
         after=next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold');self.assertEqual(after['sold_last_7_days'],1);self.assertLess(after['market_price'],before['market_price'])
         self.real+=timedelta(minutes=288*8);self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],0)
+    def test_public_ids_names_and_friend_permissions(self):
+        self.assertEqual([x['player_id'] for x in (self.a,self.b,self.c)],['0000','0001','0002'])
+        self.assertEqual(self.w.list_gardens()['gardens'][0]['player_id'],'0000')
+        self.assertEqual(self.w.visit(self.keys[2],'甲')['player_id'],'0000')
+        self.assertEqual(self.w.visit(self.keys[2],'0000')['name'],'甲')
+        with self.assertRaises(mp.WorldError):self.w.register('0003')
+        with self.assertRaises(mp.WorldError):self.w.visit(self.keys[1],'0000')
+        p=self.plant(1,2)
+        for kind in ('steal','water','feed','gift'):
+            with self.assertRaisesRegex(mp.WorldError,'好友'):
+                if kind in ('steal','gift'):self.w.transfer_flower(self.keys[2],'甲',kind,plant_id=p,flower_id=1)
+                else:self.w.help(self.keys[2],'甲',kind,plant_id=p)
+        self.w.friendship(self.keys[2],'0000')
+        with self.assertRaisesRegex(mp.WorldError,'好友'):self.w.help(self.keys[2],'甲','water',p)
+        self.w.friendship(self.keys[1],'乙','accept')
+        self.assertEqual(self.w.friends(self.keys[1])['friends'][0]['player_id'],'0001')
+        self.assertTrue(self.w.help(self.keys[2],'0000','water',p)['ok'])
+        self.assertTrue(self.w.transfer_flower(self.keys[2],'甲','steal',plant_id=p)['ok'])
+        self.w.friendship(self.keys[1],'乙','remove')
+        with self.assertRaisesRegex(mp.WorldError,'好友'):self.w.help(self.keys[2],'甲','water',p)
+        self.w=mp.World(self.path,lambda:self.real)
+        self.assertEqual(self.w.register('丁')['player_id'],'0003')
+
+    def test_visitors_messages_privacy_pagination_and_limits(self):
+        self.w.visit(self.keys[2],'0000')
+        first=self.w.leave_message(self.keys[2],'甲','你好！','m1')
+        self.assertEqual(first,self.w.leave_message(self.keys[2],'0000','你好！','m1'))
+        self.w.leave_message(self.keys[2],'甲','第二条')
+        self.w.leave_message(self.keys[2],'甲','第三条')
+        with self.assertRaisesRegex(mp.WorldError,'3条'):self.w.leave_message(self.keys[2],'甲','第四条')
+        with self.assertRaises(mp.WorldError):self.w.leave_message(self.keys[3],'甲','x'*301)
+        self.assertEqual(self.w.messages(self.keys[3])['messages'],[])
+        self.assertEqual(self.w.visitors(self.keys[3])['events'],[])
+        with self.assertRaises(mp.WorldError):self.w.delete_message(self.keys[3],first['message_id'])
+        page=self.w.visitors(self.keys[1],limit=2)
+        self.assertEqual([e['kind'] for e in page['events']],['message','message'])
+        older=self.w.visitors(self.keys[1],limit=2,before_id=page['next_before_id'])
+        self.assertEqual([e['kind'] for e in older['events']],['message','visit'])
+        self.assertEqual(older['events'][1]['actor_id'],'0001')
+        self.assertEqual(older['events'][1]['flower_date'],'花历1年3月1日 00:00')
+        self.assertEqual(older['events'][0]['detail']['body'],'你好！')
+        self.assertIsNone(older['next_before_id'])
+        self.assertEqual(len(self.w.messages(self.keys[2])['messages']),3)
+        self.w.delete_message(self.keys[1],first['message_id'])
+        self.assertEqual(len(self.w.messages(self.keys[2])['messages']),2)
+        event=next(e for e in self.w.visitors(self.keys[1])['events'] if e['detail'].get('message_id')==first['message_id'])
+        self.assertTrue(event['detail']['deleted']);self.assertNotIn('body',event['detail'])
+        with self.assertRaises(mp.WorldError):self.w.leave_message(self.keys[2],'甲','删除也不重置额度')
+        self.real+=timedelta(minutes=288)
+        self.assertTrue(self.w.leave_message(self.keys[2],'甲','新的一天')['ok'])
+        self.w=mp.World(self.path,lambda:self.real)
+        self.assertEqual(len(self.w.messages(self.keys[1])['messages']),3)
+
     def test_mcp_entrypoint(self):
         with patch.object(mp,'_world',self.w):
             r=asyncio.run(mp.mcp.call_tool('world_calendar',{}));self.assertIn('花历1年',str(r))
             result=asyncio.run(mp.mcp.call_tool('world_call',{'player_key':self.keys[1],'action':'get_inventory'}));self.assertIn('pot_small',str(result))
             result=asyncio.run(mp.mcp.call_tool('world_call',{'player_key':self.keys[1],'action':'set_game_speed','args':{'speed':0}}));self.assertIn('不允许',str(result))
+
