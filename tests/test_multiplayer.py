@@ -158,6 +158,9 @@ class Multiplayer(unittest.TestCase):
             self.assertIn("万寿菊种子", shop.text)
             self.assertIn("<strong>10</strong><small>花币 / 包", shop.text)
             self.assertIn("<strong>3</strong><small>花币 / L", shop.text)
+            self.assertIn('value="all" checked', shop.text)
+            self.assertIn('name="shop-filter" value="bees"', shop.text)
+            self.assertNotIn('href="#bees"', shop.text)
 
         plant_id = self.plant(1)
         self.raw(1, lambda c, now: discovery.record_bloom(c, plant_id, now))

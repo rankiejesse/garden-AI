@@ -82,8 +82,13 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .metric.nutrients meter::-webkit-meter-optimum-value{background:#a48048}
 #sketchbook{scroll-margin-top:18px}
 .quick-links,.catalog-nav{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
-.catalog-nav{margin:18px 0 6px}
-.catalog-nav a{background:var(--paper);padding:5px 10px;border:1px solid var(--line);border-radius:10px;text-decoration:none}
+.catalog-nav{margin:18px 0 6px;padding:0;border:0}
+.catalog-filter{position:relative}
+.catalog-filter input{position:absolute;inline-size:1px;block-size:1px;margin:0;opacity:0}
+.catalog-filter label{background:var(--paper);padding:5px 10px;border:1px solid var(--line);
+  border-radius:10px;cursor:pointer;font-weight:500}
+.catalog-filter input:checked+label{background:var(--leaf);border-color:var(--leaf);color:white}
+.catalog-filter input:focus-visible+label{outline:3px solid #a56b30;outline-offset:3px}
 .shop-grid{grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr))}
 .shop-card{min-height:105px;display:flex;flex-direction:column;justify-content:space-between;gap:10px}
 .shop-price{display:flex;align-items:baseline;gap:6px;color:var(--leaf);font-variant-numeric:tabular-nums}
@@ -177,7 +182,17 @@ def render_shop(*, private=False):
     if others:
         grouped.append(("other", "其他商品", others))
     grouped = [group for group in grouped if group[2]]
-    navigation = "".join(f'<a href="#{key}">{label}</a>' for key, label, _ in grouped)
+    filters = [("all", "全部"), *((key, label) for key, label, _ in grouped)]
+    controls = "".join(
+        f'<div class="catalog-filter"><input id="shop-filter-{key}" type="radio" name="shop-filter" '
+        f'value="{key}"{" checked" if key == "all" else ""}><label for="shop-filter-{key}">{label}</label></div>'
+        for key, label in filters
+    )
+    filter_style = "".join(
+        f'.shop-browser:has(#shop-filter-{key}:checked) .shop-category:not([data-category="{key}"])'
+        '{display:none}'
+        for key, _, _ in grouped
+    )
     sections = []
     for key, label, items in grouped:
         cards = "".join(
@@ -185,17 +200,19 @@ def render_shop(*, private=False):
             f'<strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div></article>'
             for item in items
         )
-        sections.append(f'<h2 class="shop-title" id="{key}">{label}</h2>'
-                        f'<section class="shop-grid" aria-labelledby="{key}">{cards}</section>')
+        sections.append(f'<div class="shop-category" data-category="{key}">'
+                        f'<h2 class="shop-title" id="{key}">{label}</h2>'
+                        f'<section class="shop-grid" aria-labelledby="{key}">{cards}</section></div>')
     return (
         '<!doctype html><html lang="zh"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>园艺商店 · 阳台花事</title><style>{STYLE}</style><main>'
+        f'<title>园艺商店 · 阳台花事</title><style>{STYLE}{filter_style}</style><main>'
         f'<header class="brandbar"><a class="brand" href="{back}">阳台花事</a>'
         f'<a href="{back}">返回阳台</a></header>'
         '<div class="hero"><div class="botanical" aria-hidden="true"></div><div><h1>园艺商店</h1>'
         f'<small>{len(ITEMS)} 件商品 · 价格以花币计</small></div></div>'
-        f'<nav class="catalog-nav" aria-label="商品分类">{navigation}</nav>{"".join(sections)}</main></html>'
+        f'<div class="shop-browser"><fieldset class="catalog-nav" aria-label="商品分类">'
+        f'{controls}</fieldset>{"".join(sections)}</div></main></html>'
     )
 
 
