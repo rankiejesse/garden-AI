@@ -34,3 +34,9 @@ SQLite 数据库属于运行数据，不要提交到公开 Git 仓库。
 ## 自动滴灌
 
 在商店分别购买 `water_tank_3l` / `water_tank_8l` / `water_tank_20l` / `water_tank_50l`（30 / 65 / 130 / 280 花币），以及每盆一件 `drip_kit`（20 花币）。用 `install_water_tank` 部署永久水箱、`refill_water_tank` 免费补水、`install_drip(pot_id,tank_id)` 连接。滴灌使用五个游戏自然月后到期；`get_irrigation_status` 查看状态、`configure_drip` 调节水分阈值和开关。默认40%以下补到65%，缺水或到期停止。
+
+## 蜜蜂许愿
+
+花园有真正开放花朵时 `capture_bee()` 免费尝试捕蜂，30%成功率，成败均冷却5游戏日。也可买 `beehive`（120花币）、`bee_sugar`（6花币/份）后 `install_beehive()`，每5游戏日产1只蜜蜂，缺花蜜和糖时蜂群及未使用的养蜂蜜蜂离开；`feed_bees()` 每次喂糖维持5游戏日，`restart_beehive()` 用捕获蜜蜂及食物重启永久蜂箱。
+
+`use_bee(plant_id)` 只显示颜色代号和稀有规则，不消耗蜜蜂；`use_bee(plant_id, color_code)` 对普通未开花植株许愿，目标概率加2个百分点，每株限一次。

@@ -9,7 +9,7 @@ from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar, genes
-from . import discovery, irrigation
+from . import discovery, irrigation, bees
 from .fair import fresh
 from .growth import describe as growth_description, illustration
 
@@ -79,6 +79,14 @@ def render(c):
         states={"ready":"待命","empty_tank":"缺水","disabled":"关闭","expired":"到期"}
         for line in watering["drips"]:
             parts.append(f'<article><b>花盆 #{line["pot_id"]} · {states[line["status"]]}</b><p>水箱 #{line["tank_id"]} · {line["trigger_pct"]:g}% → {line["target_pct"]:g}%</p><small>剩余 {line["remaining_hours"]/24:.1f} 游戏天</small></article>')
+    apiary=bees.status(c,now)
+    if apiary["hive"] or apiary["available_bees"]:
+        parts.append("</section><h2>蜜蜂花园</h2><section>")
+        h=apiary["hive"]
+        parts.append(f'<article><b>可用蜜蜂 {apiary["available_bees"]} 只</b><p>捕获 {apiary["wild_bees"]} · 养殖 {apiary["raised_bees"]}</p></article>')
+        if h:
+            hive_label="蜂群在园" if h["active"] else "蜂群已离开"
+            parts.append(f'<article><b>{hive_label}</b><p>糖剩余 {h["sugar_remaining_hours"]:g} 小时</p><p>已产出 {h["produced_total"]} 只</p></article>')
     room = storage(c,now)
     parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
     for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):
