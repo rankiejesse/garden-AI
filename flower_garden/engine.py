@@ -109,6 +109,12 @@ def simulate_plant(conn, plant, now=None, weather=None):
     now = now or now_utc()
     last = parse_dt(plant["last_simulated_at"])
     elapsed_hours = max(0, int((now-last).total_seconds() // 3600))
+    from .discovery import has_bloom, record_bloom
+    # Remember an already-flowering legacy plant before advancing past its bloom.
+    discovered = not isinstance(conn, sqlite3.Connection) or has_bloom(conn, plant["id"])
+    if not discovered and plant["alive"] and plant["stage"] == "flowering":
+        record_bloom(conn, plant["id"], last, "legacy_flowering")
+        discovered = True
     if elapsed_hours == 0 or not plant["alive"]:
         return
     sp = SPECIES[plant["species_id"]]
@@ -301,6 +307,9 @@ def simulate_plant(conn, plant, now=None, weather=None):
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
             break
+        if not discovered and phase == "flowering" and flower_count:
+            record_bloom(conn, plant["id"], instant)
+            discovered = True
     # Persist hourly chemistry changes once the elapsed interval is complete.
     if soil_state and soil_batch_id:
         try:
