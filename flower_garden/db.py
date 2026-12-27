@@ -181,6 +181,9 @@ CREATE TABLE IF NOT EXISTS facility_lease (
 );
 """
 
+from .discovery import SCHEMA as discovery_schema
+SCHEMA += discovery_schema
+
 def connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -193,6 +196,7 @@ def init_db():
     with connect() as conn:
         from .storage import SCHEMA as storage_schema
         from .aid import SCHEMA as aid_schema
+        from .discovery import backfill, backfill_legacy_issues
         conn.executescript(SCHEMA + storage_schema + aid_schema)
         # Additive migrations preserve existing gardens and their history.
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
@@ -259,3 +263,5 @@ def init_db():
             conn.execute("UPDATE inventory SET quantity=2 WHERE item_id='seed_marigold'")
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='nutrient_balanced'")
 
+        backfill(conn)
+        backfill_legacy_issues(conn)

@@ -9,6 +9,7 @@ from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar, genes
+from . import discovery
 from .fair import fresh
 from .growth import describe as growth_description, illustration
 
@@ -53,18 +54,18 @@ def render(c):
         rows = [p for p in plants if p["pot_id"]==pot["id"]]
         parts.append('<article><div class="bed">')
         for p in rows:
-            parts.append(illustration(p,genes(c,p["id"])[0]))
+            parts.append(illustration(p,discovery.public_color(c,p["id"])))
         parts.append('</div>')
         parts.append(f'<small>花盆 #{pot["id"]} · 土量 {pot["soil_l"]:g} L</small>')
         for p in rows:
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
             stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
             parts.append(f'<p><b>{name}</b>　{stage}</p>')
-            view=growth_description(p,genes(c,p["id"])[0])
+            view=growth_description(p,discovery.public_color(c,p["id"]))
             parts.append(f'<small>{escape(view["description"])} · {escape(view["color"])} · {view["height_cm"]:g} cm · {view["leaves"]} 片叶 · {view["flowers"]} 朵留花</small>')
             if view["symptoms"]:
                 parts.append('<p>'+escape(" · ".join(view["symptoms"]))+'</p>')
-            if p["name"]:
+            if p["name"] and discovery.has_bloom(c,p["id"]):
                 parts.append(f'<small>{escape(p["form"])} · {escape(p["scent"])} · 抗性 {p["resistance"]}%</small>')
             for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
                 parts.append(f'<div>{label} <meter max="100" value="{p[k]}"></meter> {p[k]:.0f}</div>')
@@ -79,6 +80,24 @@ def render(c):
                            ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
         state = "待售" if not b["due"] else "寄售 · "+escape(b["due"][:10])+" UTC 到期"
         parts.append(f'<p>{escape(b["recipe_name"])} · 存档初评 {b["score"]:g} 分 · {state}</p>')
+    book=discovery.summary(c)
+    parts.append("<h2>发现图鉴</h2><section>")
+    for key,label in [("flowers","花卉"),("colors","花色"),("rare_colors","稀有色"),
+                      ("seasonal_cultivars","四季限定"),("forms","花型"),("scents","香气"),
+                      ("bouquets","花束"),("orders","订单"),("shows","花展"),("medals","奖章"),("issues","病虫害")]:
+        item=book[key]
+        parts.append(f'<article><b>{label} · {item["unlocked"]}/{item["total"]}</b><p>未解锁 {item["locked"]}</p>')
+        for entry in item["entries"]:
+            title=entry.get("name",str(entry)) if isinstance(entry,dict) else entry
+            if isinstance(entry,dict) and "colors" in entry:
+                title += " · " + str(entry["colors"]["unlocked"]) + "/" + str(entry["colors"]["total"]) + " 花色"
+            elif isinstance(entry,dict) and "color" in entry:
+                title=entry["species"]+" · "+entry["color"]
+            parts.append(f'<small>{escape(str(title))}</small><br>')
+        parts.append('</article>')
+    stats=book["achievements"]
+    parts.append(f'<article><b>园丁经历</b><p>移栽 {stats["seedlings_transplanted"]} · 繁殖 {stats["propagations"]} · 杂交开花 {stats["hybrids_bloomed"]}/{stats["hybrids_created"]} · 干花 {stats["dried_flowers"]}</p></article>')
+    parts.append("</section>")
     parts.append("<h2>花园小屋</h2>" if room["cottage"] else "<h2>永久干花束</h2>")
     for k in c.execute("SELECT * FROM keepsakes"):
         state = "小屋陈列" if k["displayed"] else "收藏册"

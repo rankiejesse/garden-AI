@@ -3,6 +3,7 @@ from datetime import date as calendar_date, timedelta, timezone
 from random import Random
 
 from .db import connect
+from . import discovery
 from .fair import PALETTES, draw_color, fresh, premiums, qualifies, rush_orders, shows
 from .catalog import SPECIES
 from .lifecycle import garden_season
@@ -55,7 +56,10 @@ def register_seasons(mcp, plant, ledger, clock):
         """查看当季限定、订单、可用鲜花和已培育品种。"""
         now = clock()
         board = calendar(now)
+        from .engine import simulate_all
+        simulate_all()
         with connect() as c:
+            discovery.backfill(c)
             for show in board["shows"]:
                 show["entered"] = bool(c.execute("SELECT 1 FROM fair_results WHERE event=?", (show["id"],)).fetchone())
             board["results"] = [dict(r) for r in c.execute("SELECT * FROM fair_results ORDER BY entered DESC LIMIT 10")]
@@ -66,7 +70,20 @@ def register_seasons(mcp, plant, ledger, clock):
                 "SELECT id,plant_id,species_id,score,harvested_at FROM flowers WHERE status='inventory'")]
             for flower in board["flowers"]:
                 flower["color"] = genes(c,flower["plant_id"])[0]
-            board["cultivars"] = [dict(r) for r in c.execute("SELECT * FROM cultivars")]
+            board["cultivars"] = []
+            for row in c.execute("SELECT * FROM cultivars"):
+                cultivar = dict(row)
+                if not discovery.has_bloom(c, row["plant_id"]):
+                    for key in ("color", "form", "scent", "resistance"):
+                        cultivar[key] = None
+                    cultivar["discovered"] = False
+                else:
+                    cultivar["discovered"] = True
+                board["cultivars"].append(cultivar)
+            # The season name/species is a current planting option; appearance stays hidden until discovered.
+            if not c.execute("SELECT 1 FROM flower_discoveries WHERE origin='seasonal' AND cultivar_name=?",
+                             (board["name"],)).fetchone():
+                board["traits"] = None
         return board
 
     @mcp.tool()
@@ -110,7 +127,7 @@ def register_seasons(mcp, plant, ledger, clock):
                 c.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,?,?)",
                           (result["plant_id"], name, *traits, resistance, *parents))
                 c.execute("UPDATE flowers SET status='bred' WHERE id IN (?,?)", (first_id,second_id))
-                result.update(mutated=mutated,cultivar=name, traits=traits, resistance=resistance, parents=parents)
+                result.update(mutated=mutated,cultivar=name, traits=None, resistance=None, parents=parents, discovered=False)
             return result
 
     @mcp.tool()
@@ -133,11 +150,27 @@ def register_seasons(mcp, plant, ledger, clock):
 
     @mcp.tool()
     def color_guide(species_id: str = "") -> dict:
-        """查看各品种普通植株花色百分比。杂交有10%概率从双亲以外花色按权重抽取。"""
+        """查看已发现普通花色及概率，未知颜色仅返回数量。"""
         if species_id and species_id not in PALETTES:
             return dict(ok=False,error="未知品种")
-        return {k:dict(name=SPECIES[k]["name"],percent=v) for k,v in PALETTES.items()
-                if not species_id or k==species_id}
+        from .engine import simulate_all
+        simulate_all()
+        with connect() as c:
+            discovery.backfill(c)
+            known = {(r["species_id"],r["color"]) for r in c.execute(
+                "SELECT species_id,color FROM flower_discoveries")}
+        result = {}
+        for k,v in PALETTES.items():
+            if species_id and k != species_id:
+                continue
+            percent={color:pct for color,pct in v.items() if (k,color) in known}
+            if species_id or percent:
+                result[k]=dict(name=SPECIES[k]["name"],percent=percent,
+                               unlocked=len(percent),total=len(v),locked=len(v)-len(percent))
+        return {"summary":{"unlocked":sum((k,color) in known for k,v in PALETTES.items() for color in v),
+                           "total":sum(map(len,PALETTES.values())),
+                           "locked":sum((k,color) not in known for k,v in PALETTES.items() for color in v)},
+                **result}
 
     def select(c, ids, count, now):
         if len(ids)!=count or len(set(ids))!=count:

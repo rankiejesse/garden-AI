@@ -66,15 +66,18 @@ def premiums(now):
     return {}
 
 
+RUSH_TEMPLATES = [
+    ("街角咖啡馆",72,2,70,10), ("婚礼花门",48,3,78,24),
+    ("收藏家急件",24,3,84,48)]
+
+
 def rush_orders(now):
     local = now.astimezone(CN)
     epoch = datetime(2026, 1, 1, tzinfo=CN)
     slot = (local-epoch).days // 5
     start = epoch + timedelta(days=slot*5)
     rng = Random(f"rush-{slot}")
-    title, hours, count, score, bonus = rng.choice([
-        ("街角咖啡馆",72,2,70,10), ("婚礼花门",48,3,78,24),
-        ("收藏家急件",24,3,84,48)])
+    title, hours, count, score, bonus = rng.choice(RUSH_TEMPLATES)
     # Open at a random hour within each five-day slot.
     opens = start + timedelta(hours=rng.randint(0,120-hours))
     if not opens <= local < opens+timedelta(hours=hours):
