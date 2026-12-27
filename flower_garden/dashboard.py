@@ -86,6 +86,12 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .sketch-caption small{display:block}
 .sketch{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#f0ece1;border-radius:10px}
 .empty-state{grid-column:1/-1;padding:36px 22px;text-align:center;border-style:dashed;color:var(--muted)}
+.visitor-list{list-style:none;margin:0;padding:0;background:var(--paper);border:1px solid var(--line);border-radius:16px}
+.visitor-list li{padding:13px 18px;overflow-wrap:anywhere}
+.visitor-list li+li{border-top:1px solid var(--line)}
+.visitor-event{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.visitor-event time{margin-left:auto;color:var(--muted);font-size:.85rem}
+.visitor-detail{margin:4px 0 0;color:var(--muted);white-space:pre-wrap}
 form{margin:0}
 label,input,select,button{font:inherit}
 label{display:block;font-weight:600}
@@ -145,7 +151,61 @@ def render_sketches(c):
     return "".join(parts) + "</section>"
 
 
-def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, garden_time=None, time_label=None):
+VISITOR_ACTIONS = {
+    "visit": "来访", "gift": "赠送鲜花", "steal": "摘走鲜花",
+    "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言",
+}
+
+
+def visitor_detail(event):
+    detail = event["detail"]
+    kind = event["kind"]
+    if kind == "message":
+        return "留言已删除" if detail.get("deleted") else detail.get("body") or ""
+    if kind in ("gift", "steal"):
+        species = SPECIES.get(detail.get("species_id"), {}).get("name", "")
+        return " · ".join(filter(None, (species, detail.get("color"))))
+    if kind == "water" and "water_ml" in detail:
+        return f'植株 #{detail["plant_id"]} · {detail["water_ml"]:g} mL'
+    return ""
+
+
+def render_visitor_events(events):
+    if not events:
+        return '<article class="empty-state">这里还没有访客活动。</article>'
+    items = []
+    for event in events:
+        detail = visitor_detail(event)
+        caption = f'<p class="visitor-detail">{escape(detail)}</p>' if detail else ""
+        action = VISITOR_ACTIONS.get(event["kind"], "访客活动")
+        items.append(
+            f'<li><div class="visitor-event"><b>{escape(event["actor"])}</b>'
+            f'<small>#{escape(event["actor_id"])}</small><span>{action}</span>'
+            f'<time datetime="{escape(event["event_at"])}">{escape(event["flower_date"])}</time>'
+            f'</div>{caption}</li>'
+        )
+    return '<ol class="visitor-list">' + "".join(items) + '</ol>'
+
+
+def render_visitor_page(history, *, older_page=False):
+    links = ['<a href="/#visitors">返回联机阳台</a>']
+    if older_page:
+        links.append('<a href="/visitors">回到最新记录</a>')
+    if history["next_before_id"] is not None:
+        links.append(f'<a href="/visitors?before={history["next_before_id"]}">更早的记录</a>')
+    return (
+        '<!doctype html><html lang="zh"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>访客簿 · 阳台花事</title><style>{STYLE}</style><main>'
+        '<header class="brandbar"><a class="brand" href="/">阳台花事</a></header>'
+        '<div class="section-heading"><h1>访客簿</h1></div>'
+        f'{render_visitor_events(history["events"])}<nav class="balcony-bar">{"".join(links)}</nav>'
+        '</main></html>'
+    )
+
+
+def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,
+           garden_time=None, time_label=None, visitor_events=None):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -182,11 +242,12 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     if garden_time is not None:
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
+    visitor_link = '<a href="#visitors">访客活动</a>' if visitor_events is not None else ""
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
     <style>{STYLE}</style><main>
     <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
-    <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a>{account_links}</nav></header>
+    <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a>{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}</span>
     <h1>{heading}</h1><small>{escape(board['name'])}</small></div>
@@ -301,6 +362,12 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
         parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
     parts.extend(["</details>", render_sketches(c)])
+    if visitor_events is not None:
+        parts.extend([
+            '<div class="section-heading"><h2 id="visitors">访客活动</h2>'
+            '<a href="/visitors">查看访客簿</a></div>',
+            render_visitor_events(visitor_events),
+        ])
     return "".join(parts)+'<small>读档快照 · 离线生长请在 MCP 内更新</small></main></html>'
 
 

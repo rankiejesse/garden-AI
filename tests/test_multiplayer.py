@@ -124,6 +124,30 @@ class Multiplayer(unittest.TestCase):
             self.assertEqual(call(token, args).status_code, 401)
             self.assertFalse(call(replacement, args).json()["result"]["isError"])
 
+    def test_browser_visitor_book_is_private_and_paginates(self):
+        _, host, host_id = self.w.open_browser_account("主人", "sample-password")
+        self.w.leave_message(self.keys[1], host_id, "<来串门>")
+        for _ in range(20):
+            self.w.visit(self.keys[2], host_id)
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            self.assertEqual(client.get("/visitors", follow_redirects=False).status_code, 303)
+            owner = client.post("/login", data={"name": "主人", "password": "sample-password"})
+            self.assertIn("访客活动", owner.text)
+            self.assertIn("来访", owner.text)
+            self.assertNotIn("访客活动", client.get("/solo").text)
+            latest = client.get("/visitors")
+            self.assertEqual(latest.headers["cache-control"], "no-store")
+            next_page = re.search(r'href="(/visitors\?before=\d+)"', latest.text)[1]
+            older = client.get(next_page)
+            self.assertIn("&lt;来串门&gt;", older.text)
+            message_id = self.w.messages(host)["messages"][0]["id"]
+            self.w.delete_message(host, message_id)
+            self.assertIn("留言已删除", client.get(next_page).text)
+            self.assertNotIn("&lt;来串门&gt;", client.get(next_page).text)
+            client.post("/register", data={"name": "旁人", "password": "sample-password"})
+            self.assertNotIn("留言已删除", client.get(next_page).text)
+
     def test_solo_balcony_has_independent_speed_and_save(self):
         self.assertEqual(self.w.solo_call(self.keys[1], "get_game_speed")["speed"], 1)
         self.assertEqual(self.w.solo_call(self.keys[1], "set_game_speed", {"speed": 0})["speed"], 0)

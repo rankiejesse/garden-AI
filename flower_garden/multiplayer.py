@@ -262,6 +262,7 @@ class World:
                 return dashboard.render(
                     local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
+                    visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                 )
 
     def _save(self,c,pid,path,*,private=False):
@@ -655,6 +656,13 @@ class World:
         with self._transaction() as (c,now):
             pid=self._actor(c,token)['id']
             return self._event_page(c,pid,limit,before_id,True)
+
+    def render_visitor_history(self, session, before_id=None):
+        with closing(self._connect()) as c:
+            c.execute("BEGIN")
+            actor = self.browser_actor(c, session)
+            history = self._event_page(c, actor["id"], 20, before_id, True)
+        return dashboard.render_visitor_page(history, older_page=before_id is not None)
 
     def messages(self,token,limit=30,before_id=None):
         limit=max(1,min(100,int(limit)))

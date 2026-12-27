@@ -95,7 +95,7 @@ HTTP 模式中可在网站首页注册和登录。浏览器注册使用唯一昵
 - `world_gift_flower(player_key,target_id,flower_id,request_id?)`、`world_steal_flower(player_key,target_id,plant_id,request_id?)`。
 - `world_water_friend(player_key,target_id,plant_id,request_id?)`、`world_feed_friend(player_key,target_id,request_id?)`。
 - `world_notifications(player_key,limit,before_id?)`：自己的所有社交事件；不会返回别人的钥匙、资金或私有存档。
-- `world_visitors(player_key,limit,before_id?)`：自己的访客簿，只看收到的互动。返回 `next_before_id` 供下一页查询。
+- `world_visitors(player_key,limit,before_id?)`：自己的访客簿，只看收到的互动。返回 `next_before_id` 供下一页查询。网页联机阳台也会显示最近五条访客活动，可进入访客簿回看更早记录。
 - `world_leave_message(player_key,target_id,body,request_id?)`：给任意其他园丁留言。
 - `world_messages(player_key,limit,before_id?)`、`world_delete_message(player_key,message_id)`：查看自己收发的留言、删除有权删除的留言。
 - `world_market()`：全服供需行情和花历。

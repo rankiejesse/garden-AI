@@ -134,6 +134,22 @@ def register_pages(mcp, world, world_error):
                 pass
         return show_form("login")
 
+    @mcp.custom_route("/visitors", methods=["GET"])
+    async def visitors(request: Request):
+        raw_cursor = request.query_params.get("before")
+        before = None
+        if raw_cursor is not None:
+            if not raw_cursor.isascii() or not raw_cursor.isdecimal() or len(raw_cursor) > 19:
+                return page("访客簿", '<a href="/visitors">查看最新记录</a>', 400)
+            before = int(raw_cursor)
+            if not 0 < before <= 2**63 - 1:
+                return page("访客簿", '<a href="/visitors">查看最新记录</a>', 400)
+        try:
+            html = await run(world().render_visitor_history, request.cookies.get(COOKIE, ""), before)
+        except world_error:
+            return RedirectResponse("/", 303, headers=HEADERS)
+        return HTMLResponse(html, headers=HEADERS)
+
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])
     @mcp.custom_route("/link", methods=["GET", "POST"])
