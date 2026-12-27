@@ -2,11 +2,18 @@
 from datetime import timedelta
 from random import Random
 import sqlite3
+import math
+import json
 
-HIVE_ITEM = {"name":"蜂箱（含首群蜜蜂）","kind":"beehive","price":120,"unit":"个"}
+HIVE_WIDTH_CM = 40
+HIVE_ITEM = {"name":"蜂箱（含蜂王与首群蜜蜂）","kind":"beehive","price":120,"unit":"个",
+             "footprint_cm2":HIVE_WIDTH_CM**2}
+QUEEN_ITEM = {"name":"蜂王（重建蜂群）","kind":"bee_queen","price":40,"unit":"只"}
 SUGAR_ITEM = {"name":"养蜂糖（5游戏日）","kind":"bee_sugar","price":6,"unit":"份"}
 FOOD_HOURS = 5 * 24
 CAPTURE_CHANCE = .30
+QUEEN_GIVEN_CAPTURE = .10
+HONEY_DOMINANCE = .70
 WISH_BONUS = 2.0
 
 SCHEMA = """
@@ -22,7 +29,13 @@ CREATE TABLE IF NOT EXISTS bee_hive (
  active INTEGER NOT NULL CHECK(active IN (0,1)),
  installed_at TEXT NOT NULL, last_checked_at TEXT NOT NULL,
  sugar_until TEXT, fed_hours INTEGER NOT NULL DEFAULT 0,
- departed_at TEXT, produced_total INTEGER NOT NULL DEFAULT 0
+ departed_at TEXT, produced_total INTEGER NOT NULL DEFAULT 0,
+ x_cm REAL, y_cm REAL, honey_hours INTEGER NOT NULL DEFAULT 0,
+ nectar_mix TEXT NOT NULL DEFAULT '{}', honey_produced_total INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS bee_honey_stock (
+ honey_type TEXT PRIMARY KEY, quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity>=0),
+ produced_total INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS bee_wishes (
  plant_id INTEGER PRIMARY KEY REFERENCES plants(id),
@@ -38,7 +51,103 @@ def available(conn):
         "SELECT 1 FROM sqlite_master WHERE name='bee_hive'").fetchone())
 
 def active_hive(conn):
-    return available(conn) and conn.execute("SELECT * FROM bee_hive WHERE id=1 AND active=1").fetchone()
+    return available(conn) and conn.execute(
+        "SELECT * FROM bee_hive WHERE id=1 AND active=1 AND x_cm IS NOT NULL AND y_cm IS NOT NULL").fetchone()
+
+
+def hive_position(conn):
+    if not available(conn):return None
+    h=conn.execute("SELECT x_cm,y_cm FROM bee_hive WHERE id=1").fetchone()
+    if not h or h["x_cm"] is None or h["y_cm"] is None:return None
+    return float(h["x_cm"]),float(h["y_cm"])
+
+
+def _overlaps(x,y,width,other_x,other_y,other_width):
+    return not (x+width<=other_x or other_x+other_width<=x or
+                y+width<=other_y or other_y+other_width<=y)
+
+
+def overlaps_hive(conn,x,y,width):
+    location=hive_position(conn)
+    return location is not None and _overlaps(x,y,width,*location,HIVE_WIDTH_CM)
+
+
+def choose_hive_position(conn,x=None,y=None):
+    """Explicit placement or deterministic first free rectangle. Ignores old hive position when moving."""
+    from .environment import balcony_settings
+    side=math.sqrt(float(balcony_settings(conn)["floor_area_m2"])*10000)
+    pots=[(float(p["x_cm"]),float(p["y_cm"]),math.sqrt(float(p["footprint_cm2"])))
+          for p in conn.execute("SELECT x_cm,y_cm,footprint_cm2 FROM pots")]
+    def valid(a,b):
+        return (math.isfinite(a) and math.isfinite(b) and a>=0 and b>=0 and
+                a+HIVE_WIDTH_CM<=side and b+HIVE_WIDTH_CM<=side and
+                not any(_overlaps(a,b,HIVE_WIDTH_CM,*pot) for pot in pots))
+    if x is not None or y is not None:
+        return (x,y) if x is not None and y is not None and valid(x,y) else None
+    xs=sorted({0.0,*(a+w for a,b,w in pots)})
+    ys=sorted({0.0,*(b+w for a,b,w in pots)})
+    return next(((a,b) for b in ys for a in xs if valid(a,b)),None)
+
+
+def migrate(conn):
+    """Add layout and honey state to pre-honey test saves without discarding bees."""
+    columns={r["name"] for r in conn.execute("PRAGMA table_info(bee_hive)")}
+    for name,definition in {
+        "x_cm":"REAL","y_cm":"REAL","honey_hours":"INTEGER NOT NULL DEFAULT 0",
+        "nectar_mix":"TEXT NOT NULL DEFAULT '{}'",
+        "honey_produced_total":"INTEGER NOT NULL DEFAULT 0"
+    }.items():
+        if name not in columns:conn.execute(f"ALTER TABLE bee_hive ADD COLUMN {name} {definition}")
+    h=conn.execute("SELECT * FROM bee_hive WHERE id=1").fetchone()
+    if h and (h["x_cm"] is None or h["y_cm"] is None):
+        loc=choose_hive_position(conn)
+        if loc:conn.execute("UPDATE bee_hive SET x_cm=?,y_cm=? WHERE id=1",loc)
+
+
+def honey_catalog():
+    from .catalog import SPECIES
+    # All 26 flower types, with a small specialty premium for larger or fragrant blooms.
+    price={"marigold":12,"calendula":12,"zinnia":12,"cosmos":12,"celosia":12,"balsam":12,
+           "sunflower_dwarf":14,"daisy":14,"snapdragon":14,"impatiens":14,"petunia":14,
+           "geranium":14,"begonia":14,"african_daisy":14,"chrysanthemum":14,
+           "lavender":16,"hydrangea":16,"mini_rose":16,"tulip":14,"hyacinth":16,
+           "narcissus":14,"freesia":16,"cyclamen":14,"rose":18,"jasmine":20,"gardenia":20}
+    return {"wildflower":{"name":"百花蜜","price":10},
+            **{sp:{"name":data["name"]+"蜜","price":price[sp]} for sp,data in SPECIES.items()}}
+
+
+def honey_inventory(conn):
+    catalog=honey_catalog()
+    if not available(conn):return []
+    return [{"honey_type":r["honey_type"],**catalog[r["honey_type"]],
+             "quantity":r["quantity"],"produced_total":r["produced_total"]}
+            for r in conn.execute("SELECT * FROM bee_honey_stock ORDER BY honey_type")]
+
+
+def nectar_counts(conn):
+    return {r["species_id"]:int(r["flowers"]) for r in conn.execute(
+        """SELECT species_id,SUM(flower_count) flowers FROM plants
+        WHERE alive=1 AND uprooted=0 AND stage='flowering' AND flower_count>0
+        GROUP BY species_id ORDER BY species_id""")}
+
+
+def _advance_honey(conn,h,instant,nectar):
+    # One nectar-hour per hour, split in proportion to actual open flower counts.
+    # Missing nectar resets this incomplete batch even when sugar maintains the bees.
+    if not nectar:return 0,"{}",0
+    mix=json.loads(h["nectar_mix"])
+    total=sum(nectar.values())
+    for sp,n in nectar.items():mix[sp]=mix.get(sp,0.0)+n/total
+    hours=int(h["honey_hours"])+1
+    if hours<FOOD_HOURS:return hours,json.dumps(mix,sort_keys=True),0
+    winner=max(mix,key=mix.get)
+    kind=winner if mix[winner]>=HONEY_DOMINANCE*hours-1e-9 else "wildflower"
+    conn.execute("""INSERT INTO bee_honey_stock(honey_type,quantity,produced_total) VALUES(?,1,1)
+        ON CONFLICT(honey_type) DO UPDATE SET quantity=quantity+1,produced_total=produced_total+1""",(kind,))
+    name=honey_catalog()[kind]["name"]
+    conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,NULL,?,?)",
+                 (instant.isoformat(),"honey_produced",f"连续5游戏日采蜜，产出1罐{name}"))
+    return 0,"{}",1
 
 def ensure_stock(conn):
     conn.execute("INSERT OR IGNORE INTO bee_stock(id) VALUES(1)")
@@ -54,12 +163,13 @@ def tick(conn, instant):
     h=active_hive(conn)
     if not h:return
     sugar=bool(h["sugar_until"] and instant<=parse_dt(h["sugar_until"]))
-    if not sugar and not has_nectar(conn):
+    nectar=nectar_counts(conn)
+    if not sugar and not nectar:
         ensure_stock(conn)
         lost=conn.execute("SELECT raised_bees FROM bee_stock WHERE id=1").fetchone()[0]
         conn.execute("UPDATE bee_stock SET raised_bees=0 WHERE id=1")
         conn.execute("""UPDATE bee_hive SET active=0,last_checked_at=?,departed_at=?,
-            fed_hours=0,sugar_until=NULL WHERE id=1""",(instant.isoformat(),instant.isoformat()))
+            fed_hours=0,sugar_until=NULL,honey_hours=0,nectar_mix='{}' WHERE id=1""",(instant.isoformat(),instant.isoformat()))
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,NULL,?,?)",
                      (instant.isoformat(),"bee_departure",f"没有花蜜或糖，蜂群离开，未用养蜂蜜蜂{lost}只随之离开"))
         return
@@ -70,8 +180,10 @@ def tick(conn, instant):
         conn.execute("UPDATE bee_stock SET raised_bees=raised_bees+? WHERE id=1",(produced,))
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,NULL,?,?)",
                      (instant.isoformat(),"bee_produced",f"养蜂满5游戏日，新增{produced}只可用蜜蜂"))
-    conn.execute("""UPDATE bee_hive SET fed_hours=?,last_checked_at=?,
-        produced_total=produced_total+? WHERE id=1""",(hours,instant.isoformat(),produced))
+    honey_hours,mix,honey=_advance_honey(conn,h,instant,nectar)
+    conn.execute("""UPDATE bee_hive SET fed_hours=?,last_checked_at=?,produced_total=produced_total+?,
+        honey_hours=?,nectar_mix=?,honey_produced_total=honey_produced_total+? WHERE id=1""",
+        (hours,instant.isoformat(),produced,honey_hours,mix,honey))
 
 def next_tick(conn):
     from .engine import parse_dt
@@ -82,6 +194,11 @@ def capture_roll(conn, attempts):
     """One draw for each persisted attempt; reloading does not reroll it."""
     created=conn.execute("SELECT created_at FROM account WHERE id=1").fetchone()[0]
     return Random(f"bee-capture:{created}:{attempts}").random()<CAPTURE_CHANCE
+
+def capture_queen_roll(conn,attempts):
+    created=conn.execute("SELECT created_at FROM account WHERE id=1").fetchone()[0]
+    return Random(f"bee-queen:{created}:{attempts}").random()<QUEEN_GIVEN_CAPTURE
+
 
 def ranked_palette(species_id):
     from .fair import PALETTES
@@ -125,6 +242,7 @@ def status(conn,now):
     wild=int(stock["wild_bees"]) if stock else 0
     raised=int(stock["raised_bees"]) if stock else 0
     next_capture=(parse_dt(stock["last_capture_at"])+timedelta(hours=FOOD_HOURS)) if stock and stock["last_capture_at"] else None
+    queen=conn.execute("SELECT quantity FROM inventory WHERE item_id='bee_queen'").fetchone()
     hive=None
     if h:
         until=parse_dt(h["sugar_until"]) if h["sugar_until"] else None
@@ -132,8 +250,13 @@ def status(conn,now):
               "last_checked_at":h["last_checked_at"],"departed_at":h["departed_at"],
               "sugar_until":h["sugar_until"],"sugar_remaining_hours":round(max(0,(until-now).total_seconds()/3600),2) if until else 0,
               "fed_hours":h["fed_hours"],"hours_to_next_bee":FOOD_HOURS-h["fed_hours"] if h["active"] else None,
-              "produced_total":h["produced_total"]}
+              "produced_total":h["produced_total"],"queen_present":bool(h["active"]),
+              "x_cm":h["x_cm"],"y_cm":h["y_cm"],"footprint_cm2":HIVE_WIDTH_CM**2,
+              "placement_required":h["x_cm"] is None or h["y_cm"] is None,
+              "honey_hours":h["honey_hours"],"hours_to_next_honey":FOOD_HOURS-h["honey_hours"] if h["active"] else None,
+              "honey_produced_total":h["honey_produced_total"]}
     return {"hive":hive,"wild_bees":wild,"raised_bees":raised,"available_bees":wild+raised,
+            "queen_stock":int(queen["quantity"]) if queen else 0,"honey":honey_inventory(conn),
             "has_nectar":has_nectar(conn),"capture_attempts":stock["capture_attempts"] if stock else 0,
             "next_capture_at":next_capture.isoformat() if next_capture else None,
             "capture_ready":next_capture is None or now>=next_capture}

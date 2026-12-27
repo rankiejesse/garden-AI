@@ -21,7 +21,7 @@ def garden(tmp_path,monkeypatch):
 def plant(species="marigold"):
     assert server.buy_item("pot_medium")["ok"]
     with db.connect() as c:n=c.execute("SELECT COUNT(*) FROM pots").fetchone()[0]
-    pot=server.create_pot("pot_medium",x_cm=35*n,y_cm=0)["pot_id"]
+    pot=server.create_pot("pot_medium",x_cm=0,y_cm=40*n)["pot_id"]
     assert server.buy_item("soil_basic",8)["ok"]
     assert server.fill_pot(pot,8)["ok"]
     assert server.buy_item("seed_"+species)["ok"]
@@ -77,6 +77,7 @@ def test_capture_requires_actual_flower_and_failed_attempt_cooldown(garden,monke
     assert not server.capture_bee()["ok"]
     garden[0]+=timedelta(hours=1)
     monkeypatch.setattr(bees,"capture_roll",lambda c,n:True)
+    monkeypatch.setattr(bees,"capture_queen_roll",lambda c,n:False)
     success=server.capture_bee()
     assert success["caught"] and success["wild_bees"]==1
     assert state()["capture_attempts"]==2
@@ -131,17 +132,20 @@ def test_offline_gap_before_later_bloom_not_backfilled(garden):
     assert r["hive"]["produced_total"]==1 and r["raised_bees"]==0
     assert server.inspect_plant(pid)["stage"]=="flowering"
 
-def test_restart_reuses_box_but_needs_captured_bee_and_food(garden):
+def test_restart_reuses_box_but_needs_queen_and_food(garden):
     install()
     garden[0]+=timedelta(days=6)
     assert not state()["hive"]["active"]
     assert not server.restart_beehive()["ok"]
     stock(wild=1)
-    assert not server.restart_beehive()["ok"] # no sugar or flowers; don't consume bee
+    assert not server.restart_beehive()["ok"] # worker cannot replace queen
     assert state()["wild_bees"]==1
+    assert server.buy_item("bee_queen")["ok"]
+    assert not server.restart_beehive()["ok"] # no sugar or flowers; don't consume queen
+    assert state()["queen_stock"]==1
     assert server.buy_item("bee_sugar")["ok"]
     r=server.restart_beehive()
-    assert r["ok"] and r["used_sugar"] and r["wild_bees"]==0
+    assert r["ok"] and r["used_sugar"] and r["wild_bees"]==1 and r["queen_stock"]==0
     assert r["hive"]["active"] and r["hive"]["fed_hours"]==0
     garden[0]+=timedelta(days=5)
     assert state()["raised_bees"]==1

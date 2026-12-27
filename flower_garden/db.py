@@ -265,5 +265,7 @@ def init_db():
             conn.execute("UPDATE inventory SET quantity=2 WHERE item_id='seed_marigold'")
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='nutrient_balanced'")
 
+        from .bees import migrate as migrate_bees
+        migrate_bees(conn)
         backfill(conn)
         backfill_legacy_issues(conn)

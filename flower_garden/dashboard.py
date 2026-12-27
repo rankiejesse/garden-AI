@@ -83,10 +83,14 @@ def render(c):
     if apiary["hive"] or apiary["available_bees"]:
         parts.append("</section><h2>蜜蜂花园</h2><section>")
         h=apiary["hive"]
-        parts.append(f'<article><b>可用蜜蜂 {apiary["available_bees"]} 只</b><p>捕获 {apiary["wild_bees"]} · 养殖 {apiary["raised_bees"]}</p></article>')
+        parts.append(f'<article><b>可用蜜蜂 {apiary["available_bees"]} 只</b><p>捕获 {apiary["wild_bees"]} · 养殖 {apiary["raised_bees"]} · 待用蜂王 {apiary["queen_stock"]}</p></article>')
         if h:
             hive_label="蜂群在园" if h["active"] else "蜂群已离开"
-            parts.append(f'<article><b>{hive_label}</b><p>糖剩余 {h["sugar_remaining_hours"]:g} 小时</p><p>已产出 {h["produced_total"]} 只</p></article>')
+            location="待安放" if h["placement_required"] else f'({h["x_cm"]:g}, {h["y_cm"]:g}) cm'
+            parts.append(f'<article><b>{hive_label}</b><p>蜂箱 {location} · 40×40cm</p><p>糖剩余 {h["sugar_remaining_hours"]:g} 小时</p><p>连续采蜜 {h["honey_hours"]}/120 小时 · 已产蜂蜜 {h["honey_produced_total"]} 罐</p></article>')
+        for honey in apiary["honey"]:
+            if honey["quantity"]:
+                parts.append(f'<article><b>{escape(honey["name"])}</b><p>{honey["quantity"]}罐 · {honey["price"]}花币/罐</p></article>')
     room = storage(c,now)
     parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
     for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):
