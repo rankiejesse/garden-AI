@@ -5,14 +5,14 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
 
-from .catalog import SPECIES
+from .catalog import ITEMS, SPECIES
 from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar, genes
 from . import discovery, irrigation, bees
 from .fair import fresh
-from .growth import describe as growth_description, illustration
+from .growth import COLORS, describe as growth_description, illustration
 
 STYLE = """
 :root{color-scheme:light;--ink:#24392f;--muted:#54655b;--leaf:#28513d;--paper:#fffdf7;
@@ -81,6 +81,34 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .metric.water meter::-webkit-meter-optimum-value{background:#548494}
 .metric.nutrients meter::-webkit-meter-optimum-value{background:#a48048}
 #sketchbook{scroll-margin-top:18px}
+.quick-links,.catalog-nav{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.catalog-nav{margin:18px 0 6px}
+.catalog-nav a{background:var(--paper);padding:5px 10px;border:1px solid var(--line);border-radius:10px;text-decoration:none}
+.shop-grid{grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr))}
+.shop-card{min-height:105px;display:flex;flex-direction:column;justify-content:space-between;gap:10px}
+.shop-price{display:flex;align-items:baseline;gap:6px;color:var(--leaf);font-variant-numeric:tabular-nums}
+.shop-price strong{font-family:var(--serif);font-size:1.5rem;line-height:1}
+.shop-title{margin-top:30px;scroll-margin-top:15px}
+.index-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));
+  gap:12px;align-items:start}
+.index-card,.index-entry,.unknown-list{margin:0}
+.index-card>summary,.index-entry>summary,.unknown-list>summary{list-style:none}
+.index-card>summary::-webkit-details-marker,.index-entry>summary::-webkit-details-marker,
+.unknown-list>summary::-webkit-details-marker{display:none}
+.index-card>summary{display:grid;grid-template-columns:1fr auto 1em;gap:4px 10px;align-items:center}
+.index-card>summary::after,.index-entry>summary::after,.unknown-list>summary::after{content:"+";color:var(--leaf)}
+.index-card[open]>summary::after,.index-entry[open]>summary::after,
+.unknown-list[open]>summary::after{content:"−"}
+.index-card progress{display:block;width:100%;height:7px;grid-column:1/3;accent-color:#608956;grid-row:2}
+.index-card>small{display:block;margin-top:10px}
+.index-card>ul,.index-entry ul{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:5px}
+.index-entry,.unknown-list,.index-item{background:#eef0e5;border-radius:9px;padding:7px 10px;border:0}
+.index-entry>summary,.unknown-list>summary{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.index-item small{display:block}
+.swatch{display:inline-block;width:.85em;height:.85em;border-radius:50%;border:1px solid #0003;margin-right:.38em}
+.unknown-list{margin-top:10px;background:transparent;border:1px dashed var(--line)}
+.unknown-list>div{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.unknown-list>div span{border-radius:7px;background:#f3f0e8;color:var(--muted);padding:2px 8px;font-size:.8rem}
 .sketch-card{padding:10px 10px 14px}
 .sketch-caption{padding:9px 8px 0}
 .sketch-caption small{display:block}
@@ -123,6 +151,104 @@ button:hover{background:#1d3f2d}
 STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative":"生长",
           "flowering":"开花","dormancy":"休眠","budding":"花苞","senescence":"衰老"}
 SPEEDS = {0: "暂停", 1: "1 倍", 5: "5 倍", 10: "10 倍"}
+SHOP_GROUPS = (
+    ("plants", "种子与种苗", {"seed", "cutting", "bulb"}),
+    ("soil", "花盆与土壤", {"pot", "soil"}),
+    ("fertilizer", "肥料与营养液", {"nutrient", "solid_fertilizer"}),
+    ("tools", "园艺工具", {"tool", "plant_support", "pot_cover"}),
+    ("care", "病虫害护理", {"treatment", "prevention"}),
+    ("water", "储水与滴灌", {"water_tank", "drip_kit"}),
+    ("bees", "养蜂用品", {"beehive", "bee_sugar", "bee_queen"}),
+)
+DISCOVERY_GROUPS = (
+    ("flowers", "花卉"), ("colors", "花色"), ("rare_colors", "稀有色"),
+    ("seasonal_cultivars", "四季限定"), ("forms", "花型"), ("scents", "香气"),
+    ("bouquets", "花束"), ("orders", "订单"), ("shows", "花展"), ("medals", "奖章"),
+    ("issues", "病虫害"),
+)
+
+
+def render_shop(*, private=False):
+    back = "/solo" if private else "/"
+    grouped = [(key, label, [item for item in ITEMS.values() if item["kind"] in kinds])
+               for key, label, kinds in SHOP_GROUPS]
+    known = set().union(*(kinds for _, _, kinds in SHOP_GROUPS))
+    others = [item for item in ITEMS.values() if item["kind"] not in known]
+    if others:
+        grouped.append(("other", "其他商品", others))
+    grouped = [group for group in grouped if group[2]]
+    navigation = "".join(f'<a href="#{key}">{label}</a>' for key, label, _ in grouped)
+    sections = []
+    for key, label, items in grouped:
+        cards = "".join(
+            f'<article class="shop-card"><b>{escape(item["name"])}</b><div class="shop-price">'
+            f'<strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div></article>'
+            for item in items
+        )
+        sections.append(f'<h2 class="shop-title" id="{key}">{label}</h2>'
+                        f'<section class="shop-grid" aria-labelledby="{key}">{cards}</section>')
+    return (
+        '<!doctype html><html lang="zh"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>园艺商店 · 阳台花事</title><style>{STYLE}</style><main>'
+        f'<header class="brandbar"><a class="brand" href="{back}">阳台花事</a>'
+        f'<a href="{back}">返回阳台</a></header>'
+        '<div class="hero"><div class="botanical" aria-hidden="true"></div><div><h1>园艺商店</h1>'
+        f'<small>{len(ITEMS)} 件商品 · 价格以花币计</small></div></div>'
+        f'<nav class="catalog-nav" aria-label="商品分类">{navigation}</nav>{"".join(sections)}</main></html>'
+    )
+
+
+def render_unknown(count):
+    if not count:
+        return ""
+    return (
+        f'<details class="unknown-list"><summary>未知 · {count} 项</summary>'
+        f'<div>{"<span>未知</span>" * count}</div></details>'
+    )
+
+
+def render_discovery_entry(entry):
+    if isinstance(entry, str):
+        return f'<li class="index-item">{escape(entry)}</li>'
+    if "colors" in entry:
+        colors = entry["colors"]
+        rows = "".join(render_discovery_entry(color) for color in colors["entries"])
+        return (
+            f'<li><details class="index-entry"><summary>{escape(entry["name"])}'
+            f'<small>花色 {colors["unlocked"]}/{colors["total"]}</small></summary>'
+            f'<ul>{rows}</ul>{render_unknown(colors["locked"])}</details></li>'
+        )
+    if "color" in entry:
+        color = entry["color"]
+        name = f'{entry["species"]} · {color}' if "species" in entry else color
+        tint = COLORS.get(color)
+        swatch = f'<span class="swatch" style="background:{tint}" aria-hidden="true"></span>' if tint else ""
+        tag = "稀有花色" if entry.get("rare") else "四季限定" if entry["kind"] == "seasonal" else ""
+        badge = f'<small>{tag}</small>' if tag else ""
+        return f'<li class="index-item">{swatch}{escape(name)}{badge}</li>'
+    caption = ""
+    if "cured" in entry:
+        caption = "<small>已治愈</small>" if entry["cured"] else "<small>已发现</small>"
+    elif "best_grade" in entry:
+        caption = f'<small>最佳成绩 · {escape(entry["best_grade"])} · {entry["best_score"]:g} 分</small>'
+    return f'<li class="index-item">{escape(entry["name"])}{caption}</li>'
+
+
+def render_discovery(book):
+    cards = []
+    for key, label in DISCOVERY_GROUPS:
+        item = book[key]
+        entries = "".join(render_discovery_entry(entry) for entry in item["entries"])
+        cards.append(
+            f'<details class="index-card"><summary><span>{label}</span>'
+            f'<small>{item["unlocked"]}/{item["total"]}</small>'
+            f'<progress aria-label="{label}解锁进度" value="{item["unlocked"]}" '
+            f'max="{max(1, item["total"])}"></progress></summary>'
+            + (f"<ul>{entries}</ul>" if entries else "<small>还没有解锁记录。</small>")
+            + render_unknown(item["locked"]) + '</details>'
+        )
+    return '<h2 id="discovery">发现图鉴</h2><section class="index-grid">' + "".join(cards) + '</section>'
 
 
 def speed_field(speed):
@@ -243,11 +369,13 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
     visitor_link = '<a href="#visitors">访客活动</a>' if visitor_events is not None else ""
+    shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
     <style>{STYLE}</style><main>
     <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
-    <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a>{visitor_link}{account_links}</nav></header>
+    <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a><a href="{shop_url}">商店</a>
+    <a href="#discovery">图鉴</a>{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}</span>
     <h1>{heading}</h1><small>{escape(board['name'])}</small></div>
@@ -311,23 +439,9 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         state = "待售" if not b["due"] else "寄售 · "+escape(b["due"][:10])+" UTC 到期"
         parts.append(f'<p>{escape(b["recipe_name"])} · 存档初评 {b["score"]:g} 分 · {state}</p>')
     book=discovery.summary(c)
-    parts.append("<h2>发现图鉴</h2><section>")
-    for key,label in [("flowers","花卉"),("colors","花色"),("rare_colors","稀有色"),
-                      ("seasonal_cultivars","四季限定"),("forms","花型"),("scents","香气"),
-                      ("bouquets","花束"),("orders","订单"),("shows","花展"),("medals","奖章"),("issues","病虫害")]:
-        item=book[key]
-        parts.append(f'<article><b>{label} · {item["unlocked"]}/{item["total"]}</b><p>未解锁 {item["locked"]}</p>')
-        for entry in item["entries"]:
-            title=entry.get("name",str(entry)) if isinstance(entry,dict) else entry
-            if isinstance(entry,dict) and "colors" in entry:
-                title += " · " + str(entry["colors"]["unlocked"]) + "/" + str(entry["colors"]["total"]) + " 花色"
-            elif isinstance(entry,dict) and "color" in entry:
-                title=entry["species"]+" · "+entry["color"]
-            parts.append(f'<small>{escape(str(title))}</small><br>')
-        parts.append('</article>')
+    parts.append(render_discovery(book))
     stats=book["achievements"]
     parts.append(f'<article><b>园丁经历</b><p>移栽 {stats["seedlings_transplanted"]} · 繁殖 {stats["propagations"]} · 杂交开花 {stats["hybrids_bloomed"]}/{stats["hybrids_created"]} · 干花 {stats["dried_flowers"]}</p></article>')
-    parts.append("</section>")
     parts.append("<h2>花园小屋</h2>" if room["cottage"] else "<h2>永久干花束</h2>")
     for k in c.execute("SELECT * FROM keepsakes"):
         state = "小屋陈列" if k["displayed"] else "收藏册"
@@ -373,14 +487,17 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/":
+        if self.path == "/shop":
+            body = render_shop().encode()
+        elif self.path != "/":
             return self.send_error(404)
-        try:
-            with closing(sqlite3.connect(DB_PATH.resolve().as_uri()+"?mode=ro", uri=True)) as c:
-                c.execute("BEGIN")
-                body = render(c).encode()
-        except sqlite3.OperationalError:
-            return self.send_error(503, "Start flower-garden first or retry later")
+        else:
+            try:
+                with closing(sqlite3.connect(DB_PATH.resolve().as_uri()+"?mode=ro", uri=True)) as c:
+                    c.execute("BEGIN")
+                    body = render(c).encode()
+            except sqlite3.OperationalError:
+                return self.send_error(503, "Start flower-garden first or retry later")
         self.send_response(200)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store")

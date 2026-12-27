@@ -44,7 +44,7 @@ def test_empty_counts_and_no_spoiler(garden):
     with db.connect() as c:
         c.execute("PRAGMA query_only=ON")
         page=render(c)
-        assert "发现图鉴" in page and "花色 · 0/145" in page and "未解锁" in page
+        assert "发现图鉴" in page and "花色</span><small>0/145" in page and "未知 · 145 项" in page
         assert all(col not in page for col in PALETTES["marigold"])
 
 

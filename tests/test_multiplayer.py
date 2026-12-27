@@ -11,6 +11,7 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from flower_garden import db, multiplayer as mp
+from flower_garden import discovery
 
 class Multiplayer(unittest.TestCase):
     def setUp(self):
@@ -147,6 +148,26 @@ class Multiplayer(unittest.TestCase):
             self.assertNotIn("&lt;来串门&gt;", client.get(next_page).text)
             client.post("/register", data={"name": "旁人", "password": "sample-password"})
             self.assertNotIn("留言已删除", client.get(next_page).text)
+
+    def test_shop_and_discovery_hide_undiscovered_entries(self):
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            shop = client.get("/shop?balcony=solo")
+            self.assertEqual(shop.status_code, 200)
+            self.assertIn('href="/solo">返回阳台', shop.text)
+            self.assertIn("万寿菊种子", shop.text)
+            self.assertIn("<strong>10</strong><small>花币 / 包", shop.text)
+            self.assertIn("<strong>3</strong><small>花币 / L", shop.text)
+
+        plant_id = self.plant(1)
+        self.raw(1, lambda c, now: discovery.record_bloom(c, plant_id, now))
+        rendered = self.w.render_dashboard(self.keys[1])
+        book = rendered.split('id="discovery"', 1)[1].split("</section>", 1)[0]
+        self.assertIn('class="index-entry"><summary>万寿菊', book)
+        self.assertIn("未知", book)
+        self.assertNotIn("矮生向日葵", book)
+        locked = self.w.render_dashboard(self.keys[2]).split('id="discovery"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn("万寿菊", locked)
 
     def test_solo_balcony_has_independent_speed_and_save(self):
         self.assertEqual(self.w.solo_call(self.keys[1], "get_game_speed")["speed"], 1)
