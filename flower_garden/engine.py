@@ -8,6 +8,16 @@ from .environment import environment_at, suitability_factors, balcony_settings
 from .plant_health import advance_plant_health, active_issue_effects
 from .soil import soil_condition, soil_suitability
 
+BLOOM_BOOST_MAX_HOURS = 72.0
+BLOOM_BOOST_EXTRA_RATE = .5
+
+
+def flowering_phase(species_id, bloom_age):
+    # Perennial lifetime is checked against actual age later, not accelerated flower time.
+    if species_id in LIFESPANS and bloom_age >= LIFESPANS[species_id]:
+        return phase_for_age(species_id, bloom_age, False)
+    return phase_for_age(species_id, bloom_age)
+
 def clock_at(row, real_now):
     if row is None:
         return real_now
@@ -155,6 +165,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
     held = int(plant["held_hours"]) if "held_hours" in plant.keys() else 0
+    bloom_boost = float(plant["bloom_boost_hours"]) if "bloom_boost_hours" in plant.keys() else 0.0
+    bloom_bonus = float(plant["bloom_bonus_hours"]) if "bloom_bonus_hours" in plant.keys() else 0.0
     soil_state = None
     soil_batch_id = None
     try:
@@ -196,7 +208,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         # Freeze the reproductive clock only. Weather, water and health keep advancing.
         if sp["growth_type"] != "annual" and flower_count and previous_phase == "flowering":
             held += 1
-        bloom_age = (age-held)/24
+        bloom_age = (age-held+bloom_bonus)/24
         local_instant = instant + timedelta(hours=8)
         season = garden_season(local_instant, hemisphere)
         winter_month = season == "winter"
@@ -224,7 +236,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
             roots -= min(.008, cold_excess*.0003)
         elif season in ("spring", "summer") and winter_damage > 0:
             winter_damage = max(0.0, winter_damage - .006)
-        lifecycle_dormant = seasonal["geophyte"] and phase_for_age(plant["species_id"], bloom_age) == "dormancy"
+        natural_phase = flowering_phase(plant["species_id"], bloom_age)
+        lifecycle_dormant = seasonal["geophyte"] and natural_phase == "dormancy"
         dormant = season_state == "dormant" or lifecycle_dormant
         water_use = (0.22 + sp["water_need"] * 0.42) * (.32 if dormant else 1.0)
         nutrient_use = (0.012 + sp["nutrient_need"] * 0.018) * (.25 if dormant else 1.0)
@@ -249,12 +262,21 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         if soil_state:
             soil_factor = 0.55 + 0.45 * soil_suitability(soil_state, plant["species_id"])
         suitability = factors["combined"] * soil_factor
+        # Boost lasts in game time and cannot force dormant plants or held flowers to advance.
+        if bloom_boost > 0:
+            tick = min(1.0, bloom_boost)
+            bloom_boost -= tick
+            if (not dormant and not flower_count and natural_phase in ("vegetative","bud")
+                    and suitability >= .55 and health >= 50):
+                bloom_bonus += tick * BLOOM_BOOST_EXTRA_RATE
+                bloom_age = (age-held+bloom_bonus)/24
         if soil_state:
             demand = float(sp["nutrient_need"])
-            soil_state["nitrogen"] = max(0.0,soil_state["nitrogen"]-demand*.13/24)
-            soil_state["phosphorus"] = max(0.0,soil_state["phosphorus"]-demand*.075/24)
-            soil_state["potassium"] = max(0.0,soil_state["potassium"]-demand*.15/24)
-            soil_state["organic_matter"] = max(0.0,soil_state["organic_matter"]-(.008+demand*.012)/24)
+            soil_use = .25 if dormant else 1.0
+            soil_state["nitrogen"] = max(0.0,soil_state["nitrogen"]-demand*.13/24*soil_use)
+            soil_state["phosphorus"] = max(0.0,soil_state["phosphorus"]-demand*.075/24*soil_use)
+            soil_state["potassium"] = max(0.0,soil_state["potassium"]-demand*.15/24*soil_use)
+            soil_state["organic_matter"] = max(0.0,soil_state["organic_matter"]-(.008+demand*.012)/24*soil_use)
         if dormant:
             # Dormancy is a normal seasonal state, not environmental stress.
             stress = max(0, stress-.15)
@@ -315,7 +337,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
                 resilience = clamp(resilience - .10 * active_count, 35, 100)
                 recovery_progress = max(0.0, recovery_progress - .5)
         health, roots = clamp(health), clamp(roots)
-        phase = "dormancy" if season_state == "dormant" else phase_for_age(plant["species_id"], bloom_age)
+        phase = "dormancy" if season_state == "dormant" else flowering_phase(plant["species_id"], bloom_age)
         if plant["species_id"] in LIFESPANS and age/24 >= LIFESPANS[plant["species_id"]]:
             phase = "dead"
             flower_count = 0
@@ -352,11 +374,11 @@ def _simulate_plant(conn, plant, now=None, weather=None):
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
       recovery_progress=?,resilience=?,leaf_damage=?,season_state=?,dormancy_hours=?,
-      winter_damage=?,last_season_year=?,
+      winter_damage=?,last_season_year=?,bloom_boost_hours=?,bloom_bonus_hours=?,
       death_reason=COALESCE(?,death_reason) WHERE id=?""",
       (now.isoformat(), age, held, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
-       season_state, dormancy_hours, winter_damage, last_season_year, reason, plant["id"]))
+       season_state, dormancy_hours, winter_damage, last_season_year, bloom_boost, bloom_bonus, reason, plant["id"]))
     if reason:
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "death", reason))
