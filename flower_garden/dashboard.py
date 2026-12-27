@@ -14,6 +14,7 @@ from .seasons import calendar, genes
 from . import achievements, discovery, irrigation, bees
 from .fair import fresh
 from .growth import COLORS, describe as growth_description, illustration
+from .gallery import frames as view_frames
 from .shop_usage import usage
 
 STYLE = """
@@ -74,6 +75,15 @@ main:has(#compact-pots:checked) .pot-grid .pot-content{padding:8px;font-size:.82
 .album-track{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:12px 0}
 .album-track>.sketch-card{flex:0 0 min(86%,500px);scroll-snap-align:start;min-width:0}
 .album-track .sketch-caption .picture-number{color:var(--leaf);font-variant-numeric:tabular-nums}
+.gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));gap:12px}
+.gallery-frame{margin:0;padding:10px}
+.gallery-frame[open]{grid-column:1/-1}
+.gallery-frame summary{display:grid;gap:6px;list-style:none}
+.gallery-frame summary::-webkit-details-marker{display:none}
+.gallery-art{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#efeadc;
+  border:5px solid #aa8861;border-radius:7px}
+.gallery-frame[open] .gallery-art{max-width:850px;margin-inline:auto}
+.gallery-meta{padding:3px 8px 6px;overflow-wrap:anywhere}
 .discovery-panel>summary{font:600 clamp(22px,3vw,30px) var(--serif)}
 .discovery-panel[open]>summary{margin-bottom:12px}
 article,details{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;overflow-wrap:anywhere}
@@ -210,7 +220,7 @@ SHOP_GROUPS = (
     ("care", "病虫害护理", {"treatment", "prevention", "trap"}),
     ("water", "储水与滴灌", {"water_tank", "drip_kit"}),
     ("bees", "养蜂用品", {"beehive", "bee_sugar", "bee_queen"}),
-    ("albums", "画册", {"album"}),
+    ("albums", "画册与画框", {"album","frame"}),
 )
 
 
@@ -289,7 +299,8 @@ def render_gardeners(gardens, total, offset, limit):
     cards = "".join(
         f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
         f'<small>#{escape(garden["player_id"])}</small>'
-        f'{badge_chips(garden["badges"])}</div></article>' for garden in gardens
+        f'{badge_chips(garden["badges"])}</div>'
+        f'<a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a></article>' for garden in gardens
     ) or '<article class="empty-state">还没有园丁。</article>'
     links = []
     if offset:
@@ -424,7 +435,9 @@ def render_sketches(c):
         columns = {row[1] for row in c.execute("PRAGMA table_info(garden_sketches)")}
         album = "album" if "album" in columns else "1"
         sketches = c.execute(f"SELECT {album},title,svg,note,plant_id FROM garden_sketches ORDER BY id").fetchall()
-    numbers = [1, *(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))]
+    numbers = [1]
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='sketch_albums'").fetchone():
+        numbers.extend(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))
     for number in numbers:
         cards = [row for row in sketches if row[0] == number]
         opened = " open" if number == 1 else ""
@@ -444,6 +457,34 @@ def render_sketches(c):
             )
         parts.append('</div></details>' if cards else '</details>')
     return "".join(parts)
+
+
+def render_gallery(works):
+    if not works:
+        return '<article class="empty-state">这里还没有装裱的写生。</article>'
+    cards = []
+    for work in works:
+        image = b64encode(work["svg"].encode()).decode("ascii")
+        title = escape(work["title"])
+        plant = work.get("plant")
+        associated = ""
+        if plant:
+            associated = f'<small>关联植株 #{plant["plant_id"]} · {escape(plant.get("name") or plant["species"])}</small>'
+        stamp = escape(work["created_at"][:10])
+        cards.append(
+            f'<details class="gallery-frame"><summary><img class="gallery-art" loading="lazy" '
+            f'src="data:image/svg+xml;base64,{image}" alt="{title}">'
+            f'<span>{title} <small>· 点击放大</small></span></summary>'
+            f'<div class="gallery-meta"><p>{escape(work["note"])}</p><p><small>创作日期 {stamp}</small></p>'
+            f'{associated}</div></details>'
+        )
+    return '<div class="gallery-grid">' + "".join(cards) + '</div>'
+
+
+def render_public_gallery(showcase):
+    owner = escape(showcase["name"])
+    return badge_page(f"{owner}的写生画廊", render_gallery(showcase["frames"]),
+                      hero_link='<a class="hero-link" href="/gardeners">返回名录</a>')
 
 
 VISITOR_ACTIONS = {
@@ -592,7 +633,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     {account}{decorations}
     <div class="section-heading"><h2 id="pots">花盆与植株</h2>
     <label class="pot-options"><input id="compact-pots" type="checkbox">紧凑排列</label>
-    <a href="#sketchbook">写生画册 ↓</a></div>
+    <div><a href="#gallery">写生画廊</a> · <a href="#sketchbook">写生画册 ↓</a></div></div>
     <section class="pot-grid" aria-labelledby="pots">"""]
     if not pots:
         parts.append('<article class="empty-state">阳台还是空的。请 AI 帮你放下第一个花盆吧。</article>')
@@ -641,8 +682,12 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
                 parts.append(f'<article><b>{escape(honey["name"])}</b><p>{honey["quantity"]}罐 · {honey["price"]}花币/罐</p></article>')
     room = storage(c,now)
     parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
-    inventory = c.execute("SELECT i.*,coalesce(o.remaining,0) AS opened FROM inventory i "
-                          "LEFT JOIN opened_supplies o USING(item_id) WHERE quantity>0 OR o.remaining>0")
+    has_frames = c.execute("SELECT 1 FROM sqlite_master WHERE name='sketch_frames'").fetchone()
+    frames_row = ("UNION ALL SELECT 'sketch_frame',count(*),0 FROM sketch_frames HAVING count(*)>0"
+                  if has_frames else "UNION ALL SELECT 'sketch_frame',2,0")
+    inventory = c.execute("SELECT i.item_id,i.quantity,coalesce(o.remaining,0) AS opened FROM inventory i "
+                          "LEFT JOIN opened_supplies o USING(item_id) WHERE quantity>0 OR o.remaining>0 "
+                          + frames_row)
     parts.append('<section class="shop-grid" aria-label="商品库存">')
     for row in inventory:
         item = ITEMS.get(row["item_id"])
@@ -698,7 +743,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     parts.append('</details><details><summary>最近 20 笔流水</summary>')
     for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
         parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
-    parts.extend(["</details>", render_sketches(c)])
+    works = view_frames(c, public=True, include_svg=True) if has_frames else []
+    parts.extend(["</details>", '<h2 id="gallery">写生画廊</h2>', render_gallery(works), render_sketches(c)])
     if visitor_events is not None:
         parts.extend([
             '<div class="section-heading"><h2 id="visitors">访客活动</h2>'

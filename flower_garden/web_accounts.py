@@ -11,7 +11,8 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from .dashboard import SPEEDS, STYLE, render_announcement_history, render_badge_collection, render_gardeners, render_shop, speed_field
+from .dashboard import (SPEEDS, STYLE, render_announcement_history, render_badge_collection,
+                        render_gardeners, render_public_gallery, render_shop, speed_field)
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
@@ -146,6 +147,18 @@ def register_pages(mcp, world, world_error):
         offset, limit = int(raw), 24
         roster = await run(world().list_gardens, limit, offset)
         return HTMLResponse(render_gardeners(roster["gardens"], roster["total"], offset, limit), headers=HEADERS)
+
+    @mcp.custom_route("/gallery/{player_id}", methods=["GET"])
+    async def public_gallery(request: Request):
+        number = request.path_params["player_id"]
+        if len(number) == 4 and number.isascii() and number.isdecimal():
+            try:
+                showcase = await run(world().public_gallery, number, include_all_svg=True)
+            except world_error:
+                pass
+            else:
+                return HTMLResponse(render_public_gallery(showcase), headers=HEADERS)
+        return page("找不到该园丁的画廊", '<a href="/gardeners">返回园丁名录</a>', 404)
 
     @mcp.custom_route("/visitors", methods=["GET"])
     async def visitors(request: Request):

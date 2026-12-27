@@ -224,6 +224,46 @@ class Multiplayer(unittest.TestCase):
         self.assertIn("第 100 张 / 共 100 张", page)
         self.assertIn("第 2 本", page)
 
+    def test_frames_preserve_sketches_and_publish_only_mounted_world_art(self):
+        svg = '<svg><circle cx="5" cy="5" r="2"/></svg>'
+        self.raw(1, lambda c, now: c.execute("DROP TABLE sketch_frames"))
+        self.assertEqual([r["frame_id"] for r in self.call(1, "list_sketch_frames")["frames"]], [1, 2])
+        self.assertEqual(self.call(1, "list_sketch_frames")["buy_remaining"], 10)
+        first = self.call(1, "upload_garden_sketch", title="走廊公开画", note="题记", svg=svg)["sketch_id"]
+        private = self.call(1, "upload_garden_sketch", title="私藏画", svg=svg)["sketch_id"]
+        self.assertTrue(self.call(1, "mount_garden_sketch", frame_id=1, sketch_id=first)["ok"])
+        frames = self.w.visit(self.keys[2], "0000")["gallery"]
+        self.assertEqual([r["title"] for r in frames], ["走廊公开画"])
+        self.assertNotIn("svg", frames[0])
+        self.assertIn("<circle", self.w.public_gallery("0000", 1)["frames"][0]["svg"])
+        with self.assertRaises(mp.WorldError):
+            self.w.public_gallery("0000", 2)
+        self.assertTrue(self.call(1, "mount_garden_sketch", frame_id=1, sketch_id=private)["ok"])
+        self.assertTrue(self.call(1, "unmount_garden_sketch", frame_id=1)["ok"])
+        self.assertEqual(len(self.call(1, "list_garden_sketches")["sketches"]), 2)
+        self.assertTrue(self.call(1, "mount_garden_sketch", frame_id=2, sketch_id=first)["ok"])
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            self.assertIn('href="/gallery/0000"', client.get("/gardeners").text)
+            page = client.get("/gallery/0000").text
+            self.assertIn("走廊公开画", page)
+            self.assertIn("点击放大", page)
+            self.assertIn("data:image/svg+xml;base64,", page)
+            self.assertNotIn("私藏画", page)
+            self.assertEqual(client.get("/gallery/9999").status_code, 404)
+            mcp_result = client.post("/mcp", headers={"accept":"application/json, text/event-stream"},
+                                     json={"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
+                                         "name":"garden_call","arguments":{"player_key":self.keys[2],
+                                             "action":"world_gallery","args":{"target_id":"0000","frame_id":2}}}}).json()["result"]
+            payload = mcp_result.get("structuredContent") or json.loads(mcp_result["content"][0]["text"])
+            self.assertIn("<circle", payload["frames"][0]["svg"])
+        self.assertTrue(self.call(1, "delete_garden_sketch", sketch_id=first, confirm=True)["ok"])
+        self.assertIsNone(self.call(1, "list_sketch_frames")["frames"][1]["sketch_id"])
+        self.raw(1, lambda c, now: c.execute("UPDATE account SET coins=600"))
+        self.assertEqual(self.call(1, "buy_item", item_id="sketch_frame", quantity=10)["frame_count"], 12)
+        self.assertFalse(self.call(1, "buy_item", item_id="sketch_frame")["ok"])
+        self.assertEqual(self.w.solo_call(self.keys[1], "list_sketch_frames")["buy_remaining"], 10)
+
     def test_shop_and_discovery_hide_undiscovered_entries(self):
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
               TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):

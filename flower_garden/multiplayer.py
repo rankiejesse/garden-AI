@@ -32,6 +32,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from .announcements import ANNOUNCEMENTS
+from . import gallery
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -637,9 +638,26 @@ class World:
                 with db.connect() as local:
                     plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id'])) for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
                     hive=bees.status(local,now)
+                    works=gallery.frames(local, public=True)
             self._save(c,target_id,p)
             self._log(c,now,a['id'],target_id,'visit',None,{})
-            return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants,bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+            return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works,
+                        bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+
+    def public_gallery(self, target_id, frame_id=None, *, include_all_svg=False):
+        if frame_id is not None:
+            require(type(frame_id) is int and 1 <= frame_id <= gallery.MAX_FRAMES, "画框编号无效")
+        with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN")
+            player = self._target(c, target_id, None)
+            path = self._load(c, self._read_clock(c), player["id"], folder)
+            with closing(sqlite3.connect(path)) as local:
+                local.row_factory = sqlite3.Row
+                works = gallery.frames(local, public=True, frame_id=frame_id,
+                                       include_svg=include_all_svg or frame_id is not None)
+        if frame_id is not None:
+            require(bool(works), "该画框没有公开展示的画作")
+        return {"ok": True, "player_id": public_id(player["id"]), "name": player["name"], "frames": works}
 
     def friendship(self,token,target_id,action='request'):
         with self._transaction() as (c,now):
@@ -1051,11 +1069,17 @@ def world_market()->dict:
     return world().market()
 
 
+@mcp.tool()
+def world_gallery(target_id: str | int, frame_id: int | None = None) -> dict:
+    """欣赏联机园丁公开装裱的画。传入 frame_id 可取得该画框展示作品的 SVG 原图。"""
+    return response(world().public_gallery, target_id, frame_id)
+
+
 SOCIAL_ACTIONS = (
     "world_calendar", "world_gardens", "world_visit", "world_friend", "world_friends",
     "world_gift_flower", "world_steal_flower", "world_water_friend", "world_feed_friend",
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
-    "world_delete_message", "world_market",
+    "world_delete_message", "world_market", "world_gallery",
 )
 
 

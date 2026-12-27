@@ -211,7 +211,8 @@ CREATE TABLE IF NOT EXISTS facility_lease (
 from .discovery import SCHEMA as discovery_schema
 from .irrigation import SCHEMA as irrigation_schema
 from .bees import SCHEMA as bee_schema
-SCHEMA += discovery_schema + irrigation_schema + bee_schema
+from .gallery import SCHEMA as gallery_schema
+SCHEMA += discovery_schema + irrigation_schema + bee_schema + gallery_schema
 
 # Multiplayer gateway binds one isolated save per request; the standalone default is unchanged.
 _ACTIVE_DB = ContextVar("flower_garden_db", default=None)

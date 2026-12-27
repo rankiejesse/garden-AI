@@ -16,7 +16,7 @@ from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
-from . import care, shop_usage
+from . import care, gallery, shop_usage
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
 from .seedlings import advance_seedling, seedling_stage
 
@@ -398,6 +398,9 @@ def get_inventory() -> list[dict]:
     """查看库存。"""
     with connect() as c:
         items = [dict(x) for x in c.execute("SELECT i.*,coalesce(o.remaining,0) AS opened_units FROM inventory i LEFT JOIN opened_supplies o USING(item_id) WHERE i.quantity>0 OR o.remaining>0 ORDER BY item_id")]
+        owned, mounted = c.execute("SELECT count(*),count(sketch_id) FROM sketch_frames").fetchone()
+        if owned:
+            items.append({"item_id":"sketch_frame","quantity":owned,"mounted":mounted,"available":owned-mounted})
         for item in items:
             definition = ITEMS.get(item["item_id"])
             if definition:
@@ -422,6 +425,16 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
     cost=round(float(item["price"])*quantity,2)
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        if item_id == "sketch_frame":
+            owned = c.execute("SELECT count(*) FROM sketch_frames").fetchone()[0]
+            if owned + quantity > gallery.MAX_FRAMES:
+                return {"ok": False, "error": "每座阳台最多额外购买10个写生画框"}
+            if balance(c) < cost:
+                return {"ok": False, "error": "花币不足", "required": cost, "balance": balance(c)}
+            c.executemany("INSERT INTO sketch_frames(id) VALUES(?)",
+                          [(number,) for number in range(owned+1,owned+int(quantity)+1)])
+            coins = ledger(c, "purchase", f"购买写生画框 × {quantity:g}", -cost)
+            return {"ok": True, "balance": coins, "cost": cost, "frame_count": owned+int(quantity)}
         if item_id == "sketch_album":
             owned = c.execute("SELECT count(*) FROM sketch_albums").fetchone()[0]
             if owned + quantity > 2:
@@ -2019,6 +2032,35 @@ def delete_garden_sketch(sketch_id: int, confirm: bool=False) -> dict:
         _sketch_table(c)
         cur=c.execute("DELETE FROM garden_sketches WHERE id=?",(sketch_id,))
         return {"ok":bool(cur.rowcount),"sketch_id":sketch_id}
+
+
+@mcp.tool()
+def list_sketch_frames() -> dict:
+    """查看本阳台所有写生画框，包括空框、已装裱的画和剩余购买数量。"""
+    with connect() as c:
+        frames = gallery.frames(c)
+        return {"ok": True, "frames": frames, "buy_remaining": gallery.MAX_FRAMES-len(frames)}
+
+
+@mcp.tool()
+def mount_garden_sketch(frame_id: int, sketch_id: int) -> dict:
+    """把自己的画装进指定画框。已装裱时会换下旧画，不消耗原作。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM garden_sketches WHERE id=?", (sketch_id,)).fetchone():
+            return {"ok": False, "error": "画作不存在"}
+        changed = c.execute("UPDATE sketch_frames SET sketch_id=? WHERE id=?", (sketch_id,frame_id))
+        if not changed.rowcount:
+            return {"ok": False, "error": "画框不存在"}
+        return {"ok": True, "frame": gallery.frames(c, frame_id=frame_id)[0]}
+
+
+@mcp.tool()
+def unmount_garden_sketch(frame_id: int) -> dict:
+    """撤下指定画框中的作品，原画仍保存在画册。"""
+    with connect() as c:
+        changed = c.execute("UPDATE sketch_frames SET sketch_id=NULL WHERE id=?", (frame_id,))
+        return {"ok": bool(changed.rowcount), "frame_id": frame_id}
 
 
 
