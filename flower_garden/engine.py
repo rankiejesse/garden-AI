@@ -71,7 +71,7 @@ def advance_dimensions(species_id, age_days, height, canopy, growth, health, sup
     fraction = .06 + .94 * progress
     h, c = MATURE_SIZE[species_id]
     vigor = clamp(health/100, .25, 1)
-    targets = (h*fraction*(1.18 if supported else 1), c*fraction*(.88 if supported else 1))
+    targets = (h*fraction*(1+.18*supported), c*fraction*(1-.12*supported))
     # A bounded catch-up rate repairs old saves without shrinking pruned plants.
     rate = clamp(growth, 0, 1)*vigor
     return tuple(value + min(max(0, target-value), maximum*rate/(max(1,maturity-emergence)*24)*2)
@@ -134,6 +134,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     last = parse_dt(plant["last_simulated_at"])
     elapsed_hours = max(0, int((now-last).total_seconds() // 3600))
     from .discovery import has_bloom, record_bloom
+    from .care import drainage, release_feed, support_effect
+    from .soil import iron_risk
     # Remember an already-flowering legacy plant before advancing past its bloom.
     discovered = not isinstance(conn, sqlite3.Connection) or has_bloom(conn, plant["id"])
     if not discovered and plant["alive"] and plant["stage"] == "flowering":
@@ -167,8 +169,17 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     held = int(plant["held_hours"]) if "held_hours" in plant.keys() else 0
     soil_state = None
     soil_batch_id = None
+    overhead = False
     try:
-        pot_row = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
+        pot_row = conn.execute("SELECT * FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
+        if pot_row:
+            width = pot_row["footprint_cm2"]**.5
+            for upper in conn.execute("SELECT * FROM pots WHERE hang_height_cm>?", (pot_row["hang_height_cm"],)):
+                above_width = upper["footprint_cm2"]**.5
+                if all(upper[k]+above_width > pot_row[k] and pot_row[k]+width > upper[k]
+                       for k in ("x_cm", "y_cm")):
+                    overhead = True
+                    break
         if pot_row and pot_row["soil_batch_id"]:
             soil_row = conn.execute("SELECT * FROM soil_batches WHERE id=?", (pot_row["soil_batch_id"],)).fetchone()
             if soil_row:
@@ -191,6 +202,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     for hour_index in range(elapsed_hours):
         instant = last + timedelta(hours=hour_index + 1)
         current_weather = dict(weather or environment_at(instant, conn=conn))
+        if overhead:
+            current_weather["light"] *= .86
         # Pot-level covers alter the microclimate for every plant sharing that pot.
         try:
             covers=conn.execute("SELECT item_id FROM pot_equipment WHERE pot_id=? AND durability>0",
@@ -241,6 +254,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         water = clamp(water - water_use + float(current_weather.get("rain_to_pot", 0)))
         if drip_installed:
             water = irrigation.supply(conn, plant, instant, water)
+        water = drainage(water, soil_state)
         nutrients = clamp(nutrients - nutrient_use)
         factors = suitability_factors(sp, current_weather, water, nutrients)
         # Shared-pot foliage competes for daylight; nights remain neutral.
@@ -257,6 +271,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
             factors["combined"] = (factors["temperature"]*.35 + factors["light"]*.25 + factors["water"]*.20 + factors["nutrients"]*.20)
         soil_factor = 1.0
         if soil_state:
+            release_feed(conn, soil_state, instant)
             soil_factor = 0.55 + 0.45 * soil_suitability(soil_state, plant["species_id"])
         suitability = factors["combined"] * soil_factor
         if soil_state:
@@ -288,8 +303,10 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         growth = 0.0 if dormant else max(0.0, (suitability-.18) / .82)
         age_days = age / 24
         if age_days >= min(2.0, sp["days_to_maturity"] * .10) and not dormant:
+            damage, guide = support_effect(support_item,height,current_weather.get("wind_factor",.7),plant["species_id"])
+            health -= damage
             height, canopy = advance_dimensions(plant["species_id"], age_days, height, canopy,
-                                                growth, health, support_item in ("trellis_small","trellis_large"))
+                                                growth, health, guide)
             branch_limit, leaf_limit, interval = organ_limits(plant["species_id"])
             if int(age) % 24 == 0 and int(age/24) % interval == 0 and growth > .35:
                 branches = min(branch_limit, branches + 1)
@@ -307,6 +324,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
             roots -= impacts["root_loss_daily"]
             previous_damage = leaf_damage
             leaf_damage = min(100.0, leaf_damage + impacts["leaf_damage_daily"])
+            if soil_state:
+                leaf_damage = min(100, leaf_damage + iron_risk(soil_state, plant["species_id"])*.7)
             # Loss of damaged leaves is incremental, not repeated at the cap.
             leaves = max(0, leaves - (int(leaf_damage // 20) - int(previous_damage // 20)))
             recovery_conditions = (active_count == 0 and suitability >= .65 and

@@ -1,0 +1,47 @@
+"""Canonical Chinese usage information shared by the shop and inventory."""
+
+GROUPS = {
+    "seed": ("播种育苗", ("plant_seed", "sow_seedling"), "发芽并长成对应植物", "需要有土的花盆或已填基质的育苗穴", "每次 1 包"),
+    "cutting": ("栽种扦插苗", ("plant_seed",), "建立一株对应植物", "需要有土的花盆及根区空间", "每次 1 株"),
+    "bulb": ("栽种球根", ("plant_seed",), "建立对应球根植株", "需要有土的花盆及根区空间", "每次 1 个"),
+    "pot": ("布置花盆", ("create_pot", "fill_pot"), "提供可种植容积", "受位置、空间及承重限制", "每次部署 1 个"),
+    "soil": ("填土及混土", ("fill_pot",), "按体积混合盆土性质", "不得超过盆容量", "按升"),
+    "nutrient": ("根区施肥", ("apply_nutrient",), "补充植株营养并改变盆土养分", "过量增加盐分，促花液有条件与时限", "每瓶购入，按毫升使用"),
+    "solid_fertilizer": ("整盆施肥", ("apply_solid_fertilizer",), "改变土壤养分或可用铁", "有土方可用，过量增加盐分", "整包装买入，按克使用"),
+    "treatment": ("针对已诊断病虫害用药", ("treat_plant", "get_medicine_stock"), "降低对应病虫害严重度", "每瓶三次，未开封90日，开封最多14日", "按次"),
+    "prevention": ("预防病虫害", ("apply_preventive_care",), "在有效期内降低对应新发风险", "不能治疗已有病虫害", "每次一剂"),
+    "plant_support": ("支撑植株", ("install_plant_support", "get_plant_support", "remove_equipment"), "降低风损，攀爬架引导株型", "一株一件，超过架高后保护减弱", "每株一件"),
+    "pot_cover": ("给盆内植株加防护", ("install_pot_cover", "get_pot_equipment", "remove_equipment"), "调节光照、低温或新发虫害风险", "一种罩同盆只装一件，可拆回换装", "每盆每种一件"),
+    "water_tank": ("储存滴灌用水", ("install_water_tank", "refill_water_tank", "get_irrigation_status", "remove_equipment"), "向连接的滴灌装置供水", "容量有限，连接滴灌时须先解除连接才可回收", "每个水箱一件，补水按毫升"),
+    "drip_kit": ("自动滴灌", ("install_drip", "configure_drip", "get_irrigation_status", "remove_equipment"), "湿度低于阈值时自动补水", "须有水箱，使用期五个花历月", "每盆一套"),
+    "beehive": ("建立蜂群", ("install_beehive", "move_beehive", "get_bee_status"), "让蜜蜂采蜜、积累蜂蜜", "每园一个，须放在不重叠的位置", "每园一箱"),
+    "bee_sugar": ("喂养蜂群", ("feed_bees",), "在缺少花蜜时维持蜂群", "每份供五个游戏日", "每次一份"),
+    "bee_queen": ("重建蜂群", ("restart_beehive",), "在已有蜂箱中恢复蜂群", "只用于离群后的蜂箱", "每次一只"),
+    "trap": ("捕捉蕈蚊成虫", ("install_sticky_trap", "get_pot_equipment", "remove_equipment"), "降低盆内新发蕈蚊风险", "同盆不叠加，七个花历日后失效", "每包10片，每盆一片"),
+    "amendment": ("改良盆土", ("amend_soil",), "提高排水与通气", "最多占盆土体积的20%，不够空间时不能添加", "按升"),
+}
+
+SPECIAL = {
+    "soil_seedling": ("填充育苗基质", ("fill_seedling_tray",), "为育苗穴提供无菌基质", "仅限育苗盘", "按升"),
+    "shears": ("剪除受损枝叶", ("prune_plant",), "缓解符合条件的病害", "永久工具，每株遵守修剪冷却", "不消耗"),
+    "watering_can": ("设定目标湿度并批量浇灌", ("water_with_can", "water_plant"), "按差值自动补水，达标跳过", "默认75%，同盆只扣一次；手动逐株免费", "每实际浇灌一盆扣1点耐久"),
+    "spray_bottle": ("给育苗穴雾化补水", ("mist_seedlings", "water_seedling"), "少量提高选中幼苗的基质水分", "单穴最多4毫升，一次最多12穴；免费单穴浇水仍可用", "永久工具，水免费"),
+    "soil_meter": ("分析盆土与历史趋势", ("inspect_soil_with_meter", "get_soil_status"), "给出物种适配和修改建议", "仪器永久，免费基础读数仍保留", "不消耗"),
+    "seedling_tray": ("部署及清理育苗盘", ("create_seedling_tray", "clean_seedling_tray", "get_seedling_tray_status"), "容纳72穴，可复用", "需要育苗基质", "部署一盘"),
+    "seedling_dome": ("幼苗保湿", ("install_seedling_dome", "remove_seedling_dome"), "蒸发乘0.72", "每盘一个，可拆回", "安装一罩"),
+    "plant_labels": ("给幼苗、成株或花盆命名", ("assign_seedling_label", "label_garden_item"), "记录名称或批次备注", "修改旧标签免费", "一包20枚，新标签一枚"),
+    "plant_stakes": ("竖直支撑高株", ("install_plant_support", "get_plant_support", "remove_equipment"), "降低风损，不改变攀爬株型", "每套5根，拆下可回收", "每株一根"),
+    "fertilizer_slow": ("分期补充氮磷钾", ("apply_solid_fertilizer", "get_soil_status"), "25个花历日内逐步释放", "重复施用会增加盐分", "每袋500克，按克使用"),
+    "fertilizer_iron": ("补充可利用铁", ("apply_solid_fertilizer", "inspect_soil_with_meter"), "改善缺铁限制与黄化风险", "效果有上限，过量仍会升盐", "每瓶100克，按克使用"),
+    "pot_hanging": ("部署低层或悬挂花盆", ("create_pot", "fill_pot"), "悬挂位置独立并影响下方光照", "仍受承重、边界和垂直净距限制", "部署一个"),
+}
+
+
+def usage(item_id, item, tools=None):
+    purpose, actions, effects, limits, consumption = SPECIAL.get(item_id) or GROUPS[item["kind"]]
+    entries = []
+    for name in actions:
+        tool = tools.get_tool(name) if tools else None
+        entries.append({"action": name, "required": tool.parameters.get("required", []) if tool else []})
+    return dict(purpose=purpose, use_actions=entries, effects=effects, limits=limits,
+                purchase_unit=item["unit"], consumption_unit=consumption, implemented=True)

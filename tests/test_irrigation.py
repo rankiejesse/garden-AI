@@ -107,10 +107,10 @@ def test_metered_shared_tank_and_same_pot(garden):
     snap=server.get_irrigation_status()
     plants,tanks=state()
     assert plants[0][1]==pytest.approx(65)
-    assert 30<plants[1][1]<65
-    assert tanks[0]==pytest.approx((0,600))
-    assert snap["drips"][0]["total_used_ml"]==600
-    assert snap["drips"][0]["status"]=="empty_tank"
+    assert plants[1][1]==pytest.approx(65)
+    assert 0 < tanks[0][1] < 600
+    assert snap["drips"][0]["total_used_ml"] == pytest.approx(tanks[0][1], abs=.001)
+    assert tanks[0][0] + tanks[0][1] == pytest.approx(600)
     server.get_irrigation_status()
     assert state()==(plants,tanks)
 

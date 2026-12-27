@@ -924,7 +924,13 @@ def world_gardens(limit:int=30,offset:int=0)->dict:
 def world_actions(query:str='',limit:int=35,offset:int=0,balcony:Literal["world","solo"]="world")->dict:
     """查找园艺指令。默认联机；balcony=solo 查询单机指令，包括调整倍速。"""
     excluded = ("set_game_speed", "configure_balcony", "purchase_market_report") if balcony == "world" else ()
-    items=[dict(action=t.name,description=t.description,parameters=t.parameters) for t in solo.mcp._tool_manager.list_tools() if t.name not in excluded and (query.casefold() in (t.name+' '+t.description).casefold())]
+    term = query.casefold()
+    matching = set()
+    for product in solo.get_shop_catalog():
+        words = " ".join(str(product[key]) for key in ("item_id", "name", "purpose", "effects"))
+        if term and term in words.casefold():
+            matching.update(action["action"] for action in product["use_actions"])
+    items=[dict(action=t.name,description=t.description,parameters=t.parameters) for t in solo.mcp._tool_manager.list_tools() if t.name not in excluded and (t.name in matching or term in (t.name+' '+t.description).casefold())]
     start=max(0,offset);end=start+max(1,min(100,limit))
     return dict(total=len(items),actions=items[start:end],next_offset=end if end<len(items) else None)
 

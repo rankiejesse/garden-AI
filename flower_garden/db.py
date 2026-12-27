@@ -9,6 +9,21 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY CHECK(id=1), coins REAL NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inventory (item_id TEXT PRIMARY KEY, quantity REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS watering_can_state (id INTEGER PRIMARY KEY CHECK(id=1), durability INTEGER NOT NULL CHECK(durability BETWEEN 0 AND 100));
+CREATE TABLE IF NOT EXISTS slow_feed (
+ id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES soil_batches(id),
+ started TEXT NOT NULL, ends TEXT NOT NULL, released REAL NOT NULL DEFAULT 0,
+ nitrogen REAL NOT NULL, phosphorus REAL NOT NULL, potassium REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sticky_traps (
+ pot_id INTEGER PRIMARY KEY REFERENCES pots(id), expires TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS opened_supplies (item_id TEXT PRIMARY KEY, remaining INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS garden_labels (
+ target TEXT NOT NULL, target_id INTEGER NOT NULL, label TEXT NOT NULL, PRIMARY KEY(target,target_id)
+);
+CREATE TABLE IF NOT EXISTS drip_pulses (
+ pot_id INTEGER PRIMARY KEY REFERENCES pots(id), instant TEXT NOT NULL, amount_ml REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pot_equipment (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  pot_id INTEGER NOT NULL REFERENCES pots(id),
@@ -266,6 +281,18 @@ def init_db():
         soil_columns = {row["name"] for row in conn.execute("PRAGMA table_info(soil_batches)").fetchall()}
         if "iron" not in soil_columns:
             conn.execute("ALTER TABLE soil_batches ADD COLUMN iron REAL NOT NULL DEFAULT 0")
+        if "hang_height_cm" not in {row["name"] for row in conn.execute("PRAGMA table_info(pots)")}:
+            conn.execute("ALTER TABLE pots ADD COLUMN hang_height_cm REAL NOT NULL DEFAULT 0")
+        legacy = conn.execute("SELECT 1 FROM sqlite_master WHERE name='medicine_bottles'").fetchone()
+        if legacy:
+            # Sealed bottles already exist in inventory; only opened uses need conversion.
+            count = conn.execute("SELECT coalesce(sum(uses_left),0) FROM medicine_bottles "
+                                 "WHERE item_id='sticky_traps' AND status='open'").fetchone()[0]
+            if count:
+                conn.execute("INSERT INTO opened_supplies VALUES('sticky_traps',?) ON CONFLICT(item_id) "
+                             "DO UPDATE SET remaining=remaining+excluded.remaining", (count,))
+            conn.execute("UPDATE medicine_bottles SET status='migrated',uses_left=0 "
+                         "WHERE item_id='sticky_traps' AND status IN ('sealed','open')")
         bouquet_columns = {row["name"] for row in conn.execute("PRAGMA table_info(bouquets)").fetchall()}
         if "recipe_id" not in bouquet_columns:
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")

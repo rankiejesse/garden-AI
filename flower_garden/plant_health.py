@@ -12,7 +12,7 @@ ISSUES = {
     "spider_mites": {"name":"红蜘蛛（叶螨）","type":"pest","symptoms":["叶片出现密集失绿小点","叶背可见细网和微小螨体"],"risk":"高温、干燥、空气流动差","treatment":"miticide_soap","progress":3.5,"health_loss":0.8},
     "whiteflies": {"name":"白粉虱","type":"pest","symptoms":["触碰植株时有白色小虫飞起","叶背有若虫并伴随蜜露"],"risk":"温暖、植株密集、通风差","treatment":"insecticidal_soap","progress":2.8,"health_loss":0.6},
     "thrips": {"name":"蓟马","type":"pest","symptoms":["花瓣出现褪色擦伤状斑纹","嫩叶畸形、花苞受损"],"risk":"温暖干燥、花苞密集","treatment":"insecticidal_soap","progress":2.6,"health_loss":0.7},
-    "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"sticky_traps","progress":2.2,"health_loss":0.5},
+    "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"insecticidal_soap","progress":2.2,"health_loss":0.5},
 }
 
 # Daily organ damage at severity 100, plus current bloom quality penalty.
@@ -145,6 +145,12 @@ def _debris_pressure(conn, plant_id, issue_id, day):
         return 0.0
 
 
+def sticky_trap_risk(conn, pot_id, timestamp, risk):
+    active = conn.execute("SELECT 1 FROM sticky_traps WHERE pot_id=? AND expires>?",
+                          (pot_id, timestamp)).fetchone()
+    return risk*.55 if active else risk
+
+
 def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, ventilation, health):
     """Daily deterministic progression, recurrence, prevention and nearby transmission."""
     day=int(age_hours//24)
@@ -190,6 +196,8 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         risk*=1+min(.6,int(previous)*.2)
         risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
         risk+=_debris_pressure(conn,plant_id,issue_id,day)
+        if issue_id == "fungus_gnats" and plant:
+            risk = sticky_trap_risk(conn, plant["pot_id"], timestamp, risk)
         protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
         risk*=1-min(.85,protection)
         if isolated:

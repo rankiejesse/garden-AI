@@ -13,6 +13,7 @@ from .seasons import calendar, genes
 from . import achievements, discovery, irrigation, bees
 from .fair import fresh
 from .growth import COLORS, describe as growth_description, illustration
+from .shop_usage import usage
 
 STYLE = """
 :root{color-scheme:light;--ink:#24392f;--muted:#54655b;--leaf:#28513d;--paper:#fffdf7;
@@ -183,10 +184,10 @@ STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative
 SPEEDS = {0: "暂停", 1: "1 倍", 5: "5 倍", 10: "10 倍"}
 SHOP_GROUPS = (
     ("plants", "种子与种苗", {"seed", "cutting", "bulb"}),
-    ("soil", "花盆与土壤", {"pot", "soil"}),
+    ("soil", "花盆与土壤", {"pot", "soil", "amendment"}),
     ("fertilizer", "肥料与营养液", {"nutrient", "solid_fertilizer"}),
     ("tools", "园艺工具", {"tool", "plant_support", "pot_cover"}),
-    ("care", "病虫害护理", {"treatment", "prevention"}),
+    ("care", "病虫害护理", {"treatment", "prevention", "trap"}),
     ("water", "储水与滴灌", {"water_tank", "drip_kit"}),
     ("bees", "养蜂用品", {"beehive", "bee_sugar", "bee_queen"}),
 )
@@ -283,10 +284,10 @@ def render_gardeners(gardens, total, offset, limit):
 
 def render_shop(*, private=False):
     back = "/solo" if private else "/"
-    grouped = [(key, label, [item for item in ITEMS.values() if item["kind"] in kinds])
+    grouped = [(key, label, [(item_id,item) for item_id,item in ITEMS.items() if item["kind"] in kinds])
                for key, label, kinds in SHOP_GROUPS]
     known = set().union(*(kinds for _, _, kinds in SHOP_GROUPS))
-    others = [item for item in ITEMS.values() if item["kind"] not in known]
+    others = [(item_id,item) for item_id,item in ITEMS.items() if item["kind"] not in known]
     if others:
         grouped.append(("other", "其他商品", others))
     grouped = [group for group in grouped if group[2]]
@@ -303,16 +304,17 @@ def render_shop(*, private=False):
     )
     sections = []
     for key, label, items in grouped:
-        cards = "".join(
-            f'<article class="shop-card"><b>{escape(item["name"])}</b>'
-            + (f'<p>耐久 {item["durability"]} · {escape(item["description"])}</p>' if "description" in item else "")
-            + '<div class="shop-price">'
-            f'<strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div></article>'
-            for item in items
-        )
+        cards = []
+        for item_id, item in items:
+            info = usage(item_id, item)
+            cards.append(
+                f'<article class="shop-card"><b>{escape(item["name"])}</b><p>{escape(info["purpose"])}</p>'
+                f'<div class="shop-price"><strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div>'
+                f'{product_details(info)}</article>'
+            )
         sections.append(f'<div class="shop-category" data-category="{key}">'
                         f'<h2 class="shop-title" id="{key}">{label}</h2>'
-                        f'<section class="shop-grid" aria-labelledby="{key}">{cards}</section></div>')
+                        f'<section class="shop-grid" aria-labelledby="{key}">{"".join(cards)}</section></div>')
     return (
         '<!doctype html><html lang="zh"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -324,6 +326,13 @@ def render_shop(*, private=False):
         f'<div class="shop-browser"><fieldset class="catalog-nav" aria-label="商品分类">'
         f'{controls}</fieldset>{"".join(sections)}</div></main></html>'
     )
+
+
+def product_details(info):
+    actions = " · ".join(x["action"] for x in info["use_actions"])
+    return (f'<details><summary>使用与效果</summary><p>{escape(info["effects"])}</p>'
+            f'<p>{escape(info["limits"])}</p><p>{escape(info["consumption_unit"])}</p>'
+            f'<p><code>{escape(actions)}</code></p></details>')
 
 
 def render_unknown(count):
@@ -559,6 +568,19 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
                 parts.append(f'<article><b>{escape(honey["name"])}</b><p>{honey["quantity"]}罐 · {honey["price"]}花币/罐</p></article>')
     room = storage(c,now)
     parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
+    inventory = c.execute("SELECT i.*,coalesce(o.remaining,0) AS opened FROM inventory i "
+                          "LEFT JOIN opened_supplies o USING(item_id) WHERE quantity>0 OR o.remaining>0")
+    parts.append('<section class="shop-grid" aria-label="商品库存">')
+    for row in inventory:
+        item = ITEMS.get(row["item_id"])
+        if not item:
+            continue
+        info = usage(row["item_id"],item)
+        opened = f' · 已开封剩 {row["opened"]} 枚/片' if row["opened"] else ""
+        parts.append(f'<article class="shop-card"><b>{escape(item["name"])}</b><small>'
+                     f'{row["quantity"]:g} {escape(item["unit"])}{opened}</small>'
+                     f'<p>{escape(info["purpose"])}</p>{product_details(info)}</article>')
+    parts.append('</section>')
     for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):
         f = fresh(row,now)
         parts.append(f'<p>#{f["id"]} {SPECIES[f["species_id"]]["name"]} · {escape(genes(c,f["plant_id"])[0])} · {f["score"]:g} 分</p>')

@@ -60,6 +60,12 @@ def soil_condition(soil):
     score+=(100-salinity)*.14+(100-disease)*.14+n_avg*.18
     return round(max(0,min(100,score)),2)
 
+def iron_risk(batch, species_id):
+    available = (float(dict(batch).get("iron", 0)) or 2.0) * max(.1, 1-max(0, float(batch["ph"])-6.2)*.35)
+    need = 2.5 if species_id in {"gardenia", "hydrangea"} else 1.4
+    return max(0.0, 1-available/need)
+
+
 def soil_suitability(soil,species_id):
     """Species-aware 0..1 suitability from pH, drainage, air, NPK, salt and disease."""
     low,high=species_ph_range(species_id)
@@ -75,7 +81,7 @@ def soil_suitability(soil,species_id):
     salt_score=max(.1,1-float(soil["salinity"])/115)
     disease_score=max(.1,1-float(soil["disease_load"])/110)
     return round(max(.05,min(1.0,ph_score*.22+drainage_score*.16+
-        aeration_score*.12+nutrient_score*.25+salt_score*.12+disease_score*.13)),4)
+        aeration_score*.12+nutrient_score*.25+salt_score*.12+disease_score*.13-iron_risk(soil,species_id)*.10)),4)
 
 def rotation_advice(conn,pot_id,next_species_id):
     family=family_for(next_species_id)
@@ -108,10 +114,11 @@ def blend_soil_batch(conn,pot,soil_item_id,volume_l):
         for key in ("ph","organic_matter","drainage","aeration","nitrogen","phosphorus","potassium","salinity","disease_load"):
             profile[key]=(float(batch[key])*old_volume+profile[key]*new_volume)/total
         conn.execute("""UPDATE soil_batches SET name=?,volume_l=?,ph=?,organic_matter=?,drainage=?,aeration=?,
-            nitrogen=?,phosphorus=?,potassium=?,salinity=?,disease_load=? WHERE id=?""",
+            nitrogen=?,phosphorus=?,potassium=?,salinity=?,disease_load=?,iron=? WHERE id=?""",
             (f"{batch['name']} + {profile['name']}",total,profile["ph"],profile["organic_matter"],
              profile["drainage"],profile["aeration"],profile["nitrogen"],profile["phosphorus"],
-             profile["potassium"],profile["salinity"],profile["disease_load"],batch["id"]))
+             profile["potassium"],profile["salinity"],profile["disease_load"],
+             ((batch["iron"] or 2)*old_volume+2*new_volume)/total,batch["id"]))
         batch_id=batch["id"]
     else:
         cur=conn.execute("""INSERT INTO soil_batches(name,volume_l,ph,organic_matter,drainage,aeration,

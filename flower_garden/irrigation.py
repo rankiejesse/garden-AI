@@ -53,17 +53,24 @@ def supply(conn, plant, instant, water):
     from .engine import parse_dt
     row = conn.execute("""SELECT d.*,t.water_ml FROM pot_drips d
         JOIN irrigation_tanks t ON t.id=d.tank_id WHERE pot_id=?""", (plant["pot_id"],)).fetchone()
-    if (not row or not row["enabled"] or row["water_ml"] <= 0 or
-            not parse_dt(row["installed_at"]) <= instant < parse_dt(row["expires_at"]) or
-            water >= row["trigger_pct"]):
+    if not row or not row["enabled"] or not parse_dt(row["installed_at"]) <= instant < parse_dt(row["expires_at"]):
         return water
-    amount = min(float(row["water_ml"]), (row["target_pct"] - water) / WATER_PER_ML)
+    timestamp = instant.isoformat()
+    pulse = conn.execute("SELECT amount_ml FROM drip_pulses WHERE pot_id=? AND instant=?",
+                         (plant["pot_id"], timestamp)).fetchone()
+    supplied = pulse[0] if pulse else 0
+    if water >= row["target_pct"] or (water >= row["trigger_pct"] and not supplied):
+        return water
+    amount = min(float(row["water_ml"]), max(0, (row["target_pct"] - water) / WATER_PER_ML - supplied))
     remaining = max(0.0, float(row["water_ml"]) - amount)
     conn.execute("UPDATE irrigation_tanks SET water_ml=?,total_used_ml=total_used_ml+? WHERE id=?",
                  (remaining, amount, row["tank_id"]))
     conn.execute("UPDATE pot_drips SET total_used_ml=total_used_ml+? WHERE pot_id=?",
                  (amount, row["pot_id"]))
-    return min(float(row["target_pct"]), water + amount * WATER_PER_ML)
+    if amount:
+        conn.execute("INSERT OR REPLACE INTO drip_pulses VALUES(?,?,?)",
+                     (plant["pot_id"], timestamp, supplied+amount))
+    return min(float(row["target_pct"]), water + (supplied+amount) * WATER_PER_ML)
 
 
 def advance_connected(conn, now, weather=None):
@@ -92,7 +99,7 @@ def advance_connected(conn, now, weather=None):
             continue
         line = conn.execute("""SELECT d.expires_at,t.water_ml FROM pot_drips d
             JOIN irrigation_tanks t ON t.id=d.tank_id WHERE d.pot_id=?""", (p["pot_id"],)).fetchone()
-        if line["water_ml"] <= 0 or tick >= parse_dt(line["expires_at"]):
+        if tick >= parse_dt(line["expires_at"]):
             _simulate_plant(conn, p, now, weather)
             continue
         _simulate_plant(conn, p, tick, weather)
