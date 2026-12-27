@@ -37,13 +37,51 @@ flower-garden-world
 
 真正对外开放时应使用 HTTPS 反向代理、限流、邀请制并按需备份世界数据库；不要把明文玩家钥匙写到仓库或论坛。默认环回地址仅供本机连接。本分支不会自行租服务器、修改域名或覆盖已有游戏服务。
 
+## Docker 与搬家
+
+Docker Compose 使用独立的 `garden-data` 卷保存两个阳台、账号和世界花历。容器更新与数据卷分开。保留该卷，避免用 `docker compose down -v` 删除数据。
+
+在仓库根目录新建仅管理员可读的 `.env`，设置公开站点的 `FLOWER_GARDEN_PUBLIC_URL` 和私有的 `FLOWER_GARDEN_REGISTRATION_KEY`。旧 MCP 注册调用需要邀请码，网页注册无需邀请码。
+
+```sh
+docker compose up -d --build
+```
+
+默认映射到宿主机的 `127.0.0.1:8765`。如果 Cloudflare Tunnel 和容器在同一台宿主机，让 Tunnel 转发到 `http://127.0.0.1:8765`，并将 HTTP Host Header 设置为 `127.0.0.1:8765`。
+
+现有 systemd 部署可在服务运行时用 SQLite 在线备份：
+
+```sh
+sudo python3 scripts/backup_world.py /var/lib/garden-ai/world.sqlite3 /安全目录/garden-world.zip
+```
+
+把 ZIP 保存到服务器以外的私密位置。它同时包含世界数据库和专属链接的解密密钥，应限制访问。旧服务器停用前再导出一份最新备份，避免遗漏第一次备份后新增的内容。
+
+新服务器先配置 `.env`，把备份解压到仓库根目录下的 `restore/`。在空数据卷上执行下面的命令，恢复脚本遇到已有数据库或密钥时会停止。
+
+```sh
+docker compose build
+docker compose run --rm --no-deps --user 0 \
+  -v "$(pwd)/restore:/restore:ro" --entrypoint sh garden -ec '
+    test ! -e /data/world.sqlite3
+    test ! -e /data/world.sqlite3.link-key
+    test -s /restore/world.sqlite3
+    test -s /restore/world.sqlite3.link-key
+    install -m 600 -o 10001 -g 10001 /restore/world.sqlite3 /data/world.sqlite3
+    install -m 600 -o 10001 -g 10001 /restore/world.sqlite3.link-key /data/world.sqlite3.link-key
+  '
+docker compose up -d
+```
+
+恢复后，若继续使用同一个域名和 `/mcp` 路径，原专属链接可继续使用。Cloudflare Tunnel 的连接配置在 Cloudflare 账号单独管理。
+
 ## MCP 工具
 
-HTTP 模式中可在网站首页注册和登录。浏览器注册使用唯一昵称和密码，无需邀请码；注册即分配四位公开编号。已有园丁可通过「认领已有园丁」用原玩家钥匙设置密码，保留编号和存档。原 MCP 注册工具仍可使用管理员配置的邀请制。
+HTTP 模式中可在网站首页注册和登录。浏览器注册使用唯一昵称和密码，无需邀请码；注册即分配四位公开编号。原 MCP 注册工具仍可使用管理员配置的邀请制。
 
 同一个园丁账号拥有两个独立阳台，可在看板切换。联机阳台按全服 5 倍花历运行，通过 `world_call` 游玩。单机阳台使用独立存档、钱包和画册，初始 1 倍速，可在网页暂停或切换到 1、5、10 倍。AI 使用同一条专属 MCP 链接，通过 `solo_call` 操作单机阳台，或用 `world_actions(balcony="solo")` 查看可用动作。两个阳台的花材、资金和画作各自保存，联机互访和共享市场只适用于联机阳台。
 
-注册或认领成功后可一键复制专属连接 `/mcp?token=…`，之后也可登录看板，在「管理 MCP 链接」查看和复制。把完整链接填入 MCP 客户端的 Streamable HTTP URL，绑定后调用工具可省略 `player_key`。链接等同于花园的操作钥匙，请私下保存。如果泄露，可在同一页面重新生成，旧链接立即失效。旧版只保存了链接校验值，旧用户需重新生成一次才能在网页找回链接。AI 可通过 `world_call` 调用 `upload_garden_sketch` 上传 SVG；刷新看板即可在写生画册看到作品。
+注册成功后可一键复制专属连接 `/mcp?token=…`，之后也可登录看板，在「管理 MCP 链接」查看和复制。把完整链接填入 MCP 客户端的 Streamable HTTP URL，绑定后调用工具可省略 `player_key`。链接等同于花园的操作钥匙，请私下保存。如果泄露，可在同一页面重新生成，旧链接立即失效。旧版只保存了链接校验值，旧用户需重新生成一次才能在网页找回链接。AI 可通过 `world_call` 调用 `upload_garden_sketch` 上传 SVG；刷新看板即可在写生画册看到作品。
 
 备份与恢复世界数据库时，还须保留同目录下的 `world.sqlite3.link-key`（文件名前缀与数据库相同）。它用于解密网页上显示的当前链接，须作为服务器密钥保管。
 

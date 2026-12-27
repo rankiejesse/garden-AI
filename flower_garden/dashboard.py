@@ -34,6 +34,7 @@ small{color:var(--muted)}
 .brandbar nav{gap:8px 20px}
 .brand{font:600 23px var(--serif);letter-spacing:.12em;color:var(--ink);text-decoration:none}
 .brandbar a:not(.brand),.brandbar button{font-size:.88rem}
+.garden-time{color:var(--muted);font-size:.88rem;font-variant-numeric:tabular-nums}
 .brandbar button{margin:0;padding:0;border:0;background:none;color:var(--leaf);text-decoration:underline}
 .hero{position:relative;isolation:isolate;overflow:hidden;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(200px,.7fr);
   align-items:end;gap:24px;background:#254b39;color:#fff9ea;border-radius:24px;padding:clamp(24px,5vw,58px)}
@@ -144,7 +145,7 @@ def render_sketches(c):
     return "".join(parts) + "</section>"
 
 
-def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None):
+def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, garden_time=None, time_label=None):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -177,10 +178,14 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         '<a href="/link">管理 MCP 链接</a>'
         '<form method="post" action="/logout"><button>退出登录</button></form>'
     ) if browser else ""
+    clock = ""
+    if garden_time is not None:
+        date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
+        clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
     <style>{STYLE}</style><main>
-    <header class="brandbar"><a class="brand" href="/">阳台花事</a>
+    <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
     <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a>{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}</span>

@@ -24,6 +24,7 @@ from typing import Literal
 
 from cryptography.fernet import Fernet
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -249,15 +250,18 @@ class World:
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
             if private:
                 with self._solo_snapshot(c, actor["id"], folder) as path, closing(sqlite3.connect(path)) as local:
+                    clock = solo.get_game_speed()
                     return dashboard.render(
                         local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
-                        private_speed=solo.get_game_speed()["speed"],
+                        private_speed=clock["speed"],
+                        garden_time=datetime.fromisoformat(clock["game_time"]).astimezone(CN),
                     )
             now = self._read_clock(c)
             path = self._load(c, now, actor["id"], folder)
             with self._using(c, now, path), closing(sqlite3.connect(path)) as local:
                 return dashboard.render(
                     local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
+                    garden_time=now.astimezone(CN), time_label=flower_date(now),
                 )
 
     def _save(self,c,pid,path,*,private=False):
@@ -338,21 +342,14 @@ class World:
             self._save(c,pid,path)
             return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
-    def open_browser_account(self, name, password, old_key=""):
+    def open_browser_account(self, name, password):
         require(8 <= len(password) <= 128, "密码须为 8 至 128 个字符。")
         salt = secrets.token_bytes(16)
         hashed = password_hash(password, salt)
         link = "link_" + secrets.token_urlsafe(32)
         with self._transaction() as (c, now):
-            if old_key:
-                require(not old_key.startswith("link_"), "请输入原来的玩家钥匙。")
-                actor = self._actor(c, old_key)
-                pid = actor["id"]
-                require(not c.execute("SELECT 1 FROM web_accounts WHERE player_id=?", (pid,)).fetchone(),
-                        "此园丁已经设置过密码，请直接登录。")
-            else:
-                player = self._create_player(c, now, name)
-                pid = int(player["player_id"]) + 1
+            player = self._create_player(c, now, name)
+            pid = int(player["player_id"]) + 1
             c.execute("INSERT INTO web_accounts VALUES(?,?,?,?)", (pid, salt, hashed, digest(link)))
             self._save_link(c, pid, link)
             session = self._new_browser_session(c, pid)
@@ -741,6 +738,11 @@ mcp = GardenMCP(
     port=int(os.getenv("FLOWER_GARDEN_WORLD_PORT", "8765")),
     stateless_http=True,
     json_response=True,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+    ),
 )
 _world = None
 

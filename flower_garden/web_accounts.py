@@ -43,7 +43,6 @@ copyButton.addEventListener('click', async () => {
 });
 """
 NAME = '<label for="name">园丁昵称</label><input id="name" name="name" maxlength="24" autocomplete="username" required>'
-OLD_KEY = '<label for="old">原玩家钥匙</label><input id="old" name="player_key" type="password" maxlength="128" required>'
 
 
 def password_field(new=False):
@@ -74,12 +73,11 @@ def form(action, fields, button):
 FORMS = {
     "login": ("园丁登录", NAME + password_field(), "登录"),
     "register": ("注册园丁", NAME + password_field(new=True), "注册并领取编号"),
-    "claim": ("认领已有园丁", OLD_KEY + password_field(new=True), "设置密码并认领"),
     "link": ("重新生成 MCP 链接", password_field(), "生成新链接"),
     "solo": ("设置单机倍速", speed_field(1), "保存倍速"),
 }
 NAV = ('<nav class="auth-nav" aria-label="账号入口"><a href="/">登录</a>'
-       '<a href="/register">注册</a><a href="/claim">认领已有园丁</a></nav>')
+       '<a href="/register">注册</a></nav>')
 
 
 def show_form(action, error="", status=200):
@@ -138,7 +136,6 @@ def register_pages(mcp, world, world_error):
 
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])
-    @mcp.custom_route("/claim", methods=["GET", "POST"])
     @mcp.custom_route("/link", methods=["GET", "POST"])
     @mcp.custom_route("/logout", methods=["POST"])
     @mcp.custom_route("/solo", methods=["GET", "POST"])
@@ -211,10 +208,7 @@ def register_pages(mcp, world, world_error):
                 session = await run(current.login_browser, name, password)
                 response = RedirectResponse("/", 303, headers=HEADERS)
             else:
-                old_key = fields.get("player_key", "") if action == "claim" else ""
-                if action == "claim" and not old_key:
-                    return show_form(action, "请输入原来的玩家钥匙。", 400)
-                session, token, pid = await run(current.open_browser_account, name, password, old_key)
+                session, token, pid = await run(current.open_browser_account, name, password)
                 response = link_page(request, token, pid)
             response.set_cookie(
                 COOKIE, session, max_age=SESSION_LIFETIME, httponly=True,

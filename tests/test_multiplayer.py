@@ -40,27 +40,27 @@ class Multiplayer(unittest.TestCase):
 
     def test_dashboard_displays_only_authenticated_players_sketches(self):
         svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="2"/></svg>'
-        result = self.call(1, "upload_garden_sketch", title="<写生>", svg=svg)
+        _, token, pid = self.w.open_browser_account("画家", "sample-password")
+        result = self.w.call(token, "upload_garden_sketch", {"title": "<写生>", "svg": svg})
         self.assertTrue(result["ok"])
 
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
               TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
             self.assertNotIn("&lt;写生&gt;", client.get("/").text)
-            self.assertEqual(client.post("/claim", data={"player_key": "wrong", "password": "sample-password"}).status_code, 400)
-            claim = client.post("/claim", data={"player_key": self.keys[1], "password": "sample-password"})
-            self.assertEqual(claim.status_code, 200)
-            self.assertIn("0000", claim.text)
-            owner = client.get("/")
+            self.assertEqual(client.get("/claim").status_code, 404)
+            owner = client.post("/login", data={"name": "画家", "password": "sample-password"})
             self.assertEqual(owner.status_code, 200)
+            self.assertIn(f"园丁 {pid}", owner.text)
+            self.assertIn("花历1年3月1日 00:00", owner.text)
             self.assertEqual(owner.headers["cache-control"], "no-store")
             self.assertIn("&lt;写生&gt;", owner.text)
             self.assertIn("data:image/svg+xml;base64,", owner.text)
-            self.assertNotIn(self.keys[1], owner.text)
+            self.assertNotIn(token, owner.text)
 
             client.post("/logout")
             other_account = client.post("/register", data={"name": "新园丁", "password": "sample-password"})
             self.assertEqual(other_account.status_code, 200)
-            self.assertIn("0003", other_account.text)
+            self.assertIn("0004", other_account.text)
             other = client.get("/")
             self.assertEqual(other.status_code, 200)
             self.assertNotIn("&lt;写生&gt;", other.text)
@@ -107,6 +107,7 @@ class Multiplayer(unittest.TestCase):
             )
             self.assertFalse(single.json()["result"]["isError"], single.text)
             self.assertIn("单机阳台", client.get("/solo").text)
+            self.assertIn("单机花历", client.get("/solo").text)
             speed = client.post("/solo", data={"speed": "10"}, follow_redirects=False)
             self.assertEqual(speed.headers["location"], "/solo")
             self.assertIn('<option value="10" selected>', client.get("/solo").text)
