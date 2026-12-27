@@ -30,3 +30,7 @@ pytest
 ```
 
 SQLite 数据库属于运行数据，不要提交到公开 Git 仓库。
+
+## 自动滴灌
+
+在商店分别购买 `water_tank_3l` / `water_tank_8l` / `water_tank_20l` / `water_tank_50l`（30 / 65 / 130 / 280 花币），以及每盆一件 `drip_kit`（20 花币）。用 `install_water_tank` 部署永久水箱、`refill_water_tank` 免费补水、`install_drip(pot_id,tank_id)` 连接。滴灌使用五个游戏自然月后到期；`get_irrigation_status` 查看状态、`configure_drip` 调节水分阈值和开关。默认40%以下补到65%，缺水或到期停止。

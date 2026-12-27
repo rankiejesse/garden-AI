@@ -19,6 +19,7 @@ Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看
 | 培育新品种 | 种两株同品种花，采花后用 `cross_flowers` 命名杂交后代 |
 | 查看不剧透图鉴 | `get_collection()` 查看已发现项目、总数与未解锁数量；无需花币 |
 | 收藏心爱的花 | `preserve_flower` 写寄语压干花，`make_dried_bouquet` 制作永久干花束 |
+| 自动滴灌 | `buy_item` 购买水箱与滴灌 → `install_water_tank` → `refill_water_tank` → `install_drip` |
 | 扩建与布置 | `rent_warehouse` 扩仓，`lease_flowerhouse` 租花房，`buy_cottage` 买小屋 |
 
 ### 一局怎么经营
@@ -37,6 +38,25 @@ Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看
 ## 花卉与收藏
 
 游戏包含 26 种花卉，涵盖草花、苗株和球根植物，例如万寿菊、百日草、薰衣草、月季、绣球和郁金香。通过 `get_species_catalog` 查看品种，通过 `color_guide` 查看已发现花色的概率。可以育苗、移栽、繁殖、杂交命名，也可以收藏干花与寄语。
+
+## 自动滴灌
+
+水箱与滴灌分开购买：水箱永久使用，初始为空，免费手动补水；滴灌 **20 花币/盆，安装后 5 个游戏自然月到期**（非现实月份，到期不自动扣费）。同盆多株共享一套滴灌，但每株按实际水分独立补水。多个盆可连接同一水箱，也可配置多个水箱。
+
+| 水箱商品 ID | 容量 | 价格 |
+|---|---:|---:|
+| `water_tank_3l` | 3 L | 30 |
+| `water_tank_8l` | 8 L | 65 |
+| `water_tank_20l` | 20 L | 130 |
+| `water_tank_50l` | 50 L | 280 |
+
+1. `buy_item("water_tank_8l")` → `install_water_tank("water_tank_8l")`，取得水箱编号。
+2. `refill_water_tank(tank_id=1)` 免费补满，或传 `amount_ml` 部分补水。
+3. `buy_item("drip_kit", quantity=2)` → 对每个盆分别 `install_drip(pot_id=1, tank_id=1)`。
+4. `get_irrigation_status()` 查看水量、耗水、状态及到期日；`configure_drip(pot_id=1, trigger_pct=40, target_pct=65)` 调整阈值、开关或水箱，不会延长寿命。
+5. 到期后购买并安装新滴灌，水箱及原阈值保留。
+
+每个游戏小时在蒸发及雨水结算后检查水分：低于40%默认补至65%，按实耗扣减水箱；缺水只供剩余水，不会产生负水量。暂停时不消耗期限或水；离线按照游戏倍速、时间顺序补算，补水及更改设置均不会倒补之前的时间。滴灌不自动施肥或防治病虫害。旧存档仅添加空滴灌表，没有强制消费。
 
 ## 不剧透的发现图鉴
 

@@ -9,7 +9,7 @@ from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
 from .seasons import calendar, genes
-from . import discovery
+from . import discovery, irrigation
 from .fair import fresh
 from .growth import describe as growth_description, illustration
 
@@ -71,6 +71,14 @@ def render(c):
                 parts.append(f'<div>{label} <meter max="100" value="{p[k]}"></meter> {p[k]:.0f}</div>')
         parts.append('</article>')
     now = now_utc()
+    watering=irrigation.status(c,now)
+    if watering["tanks"] or watering["drips"]:
+        parts.append("</section><h2>滴灌系统</h2><section>")
+        for tank in watering["tanks"]:
+            parts.append(f'<article><b>水箱 #{tank["id"]} · {escape(tank["name"])}</b><p>{tank["water_ml"]/1000:.2f} / {tank["capacity_ml"]/1000:g} L</p></article>')
+        states={"ready":"待命","empty_tank":"缺水","disabled":"关闭","expired":"到期"}
+        for line in watering["drips"]:
+            parts.append(f'<article><b>花盆 #{line["pot_id"]} · {states[line["status"]]}</b><p>水箱 #{line["tank_id"]} · {line["trigger_pct"]:g}% → {line["target_pct"]:g}%</p><small>剩余 {line["remaining_hours"]/24:.1f} 游戏天</small></article>')
     room = storage(c,now)
     parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
     for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):

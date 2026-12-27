@@ -113,3 +113,7 @@ ITEMS.update({
     "frost_cover": {"name":"防寒罩（盆用）","kind":"pot_cover","price":24,"durability":100,"unit":"个","temperature_bonus_c":3.0},
     "insect_net": {"name":"防虫网罩（盆用）","kind":"pot_cover","price":26,"durability":100,"unit":"个","pest_protection":0.45},
 })
+
+from .irrigation import TANK_ITEMS, DRIP_ITEM
+ITEMS.update(TANK_ITEMS)
+ITEMS["drip_kit"] = DRIP_ITEM
