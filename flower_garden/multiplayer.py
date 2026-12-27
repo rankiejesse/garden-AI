@@ -32,6 +32,8 @@ CN = timezone(timedelta(hours=8))
 # uses Flower Year 1, spring 1 March. No player's own clock can change it.
 EPOCH = datetime(2026, 3, 1, tzinfo=CN).astimezone(timezone.utc)
 SPEED = 5
+MAX_PLAYERS = 10000
+MAX_MESSAGE_LENGTH = 300
 HIDDEN_POT = -1
 WORLD_DB = Path(os.getenv('FLOWER_GARDEN_WORLD_DB', './world-data/world.sqlite3'))
 SCHEMA = '''
@@ -39,6 +41,11 @@ CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_
 CREATE TABLE IF NOT EXISTS players(id INTEGER PRIMARY KEY, name TEXT NOT NULL, normalized TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, save BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS friendships(a INTEGER NOT NULL REFERENCES players(id), b INTEGER NOT NULL REFERENCES players(id), requester INTEGER NOT NULL REFERENCES players(id), accepted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a,b), CHECK(a<b));
 CREATE TABLE IF NOT EXISTS social_log(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), kind TEXT NOT NULL, day TEXT NOT NULL, ref INTEGER, event_at TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS social_log_target_id ON social_log(target,id);
+CREATE INDEX IF NOT EXISTS social_log_actor_id ON social_log(actor,id);
+CREATE TABLE IF NOT EXISTS guestbook(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), body TEXT NOT NULL, day TEXT NOT NULL, event_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS guestbook_target_id ON guestbook(target,id);
+CREATE INDEX IF NOT EXISTS guestbook_actor_day ON guestbook(actor,day);
 CREATE UNIQUE INDEX IF NOT EXISTS one_theft_per_day ON social_log(actor,day) WHERE kind='steal';
 CREATE UNIQUE INDEX IF NOT EXISTS one_water_per_target_plant_day ON social_log(actor,target,day,ref) WHERE kind='water';
 CREATE TABLE IF NOT EXISTS pending_market_sellers(seller INTEGER PRIMARY KEY REFERENCES players(id), next_due TEXT NOT NULL);
@@ -61,10 +68,20 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def public_id(pid):
+    # Keep existing database primary keys stable; the public number starts at 0000.
+    return f'{pid-1:04d}'
+
+
+def flower_date(now):
+    local = now.astimezone(CN)
+    return f'花历{local.year-EPOCH.astimezone(CN).year+1}年{local.month}月{local.day}日 {local:%H:%M}'
+
+
 def world_result(now):
     local = now.astimezone(CN)
     return dict(ok=True, flower_year=local.year-EPOCH.astimezone(CN).year+1,
-                flower_date=f'花历{local.year-EPOCH.astimezone(CN).year+1}年{local.month}月{local.day}日 {local:%H:%M}',
+                flower_date=flower_date(now),
                 game_time=now.isoformat(), speed=SPEED, allowed_speeds=[SPEED],
                 real_minutes_per_flower_day=24*60//SPEED, offline_progress=True)
 
@@ -143,10 +160,24 @@ class World:
         return row
 
     def _target(self,c,target_id,actor_id):
-        require(type(target_id) is int and target_id!=actor_id,'请选择其他园丁')
-        row=c.execute('SELECT id,name,created_at FROM players WHERE id=?',(target_id,)).fetchone()
+        # Legacy integer identifiers are still accepted for existing clients.
+        if type(target_id) is int:
+            row=c.execute('SELECT id,name,created_at FROM players WHERE id=?',(target_id,)).fetchone()
+        elif isinstance(target_id,str):
+            key=unicodedata.normalize('NFKC',target_id).strip()
+            if len(key)==4 and key.isascii() and key.isdecimal():
+                row=c.execute('SELECT id,name,created_at FROM players WHERE id=?',(int(key)+1,)).fetchone()
+            else:
+                row=c.execute('SELECT id,name,created_at FROM players WHERE normalized=?',(key.casefold(),)).fetchone()
+        else:
+            raise WorldError('请提供四位园丁编号或昵称')
         require(row is not None,'园丁不存在')
+        require(row['id']!=actor_id,'请选择其他园丁')
         return row
+
+    def _require_friend(self,c,pid,target_id):
+        a,b=sorted((pid,target_id))
+        require(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone(),'仅互为好友才能进行此操作')
 
     def _count(self,c,now,item):
         return c.execute('SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE item=? AND sold_at>? AND sold_at<=?',(item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
@@ -222,9 +253,11 @@ class World:
         require(isinstance(name,str),'名字无效')
         name=unicodedata.normalize('NFKC',name).strip()
         require(1<=len(name)<=24 and not any(unicodedata.category(ch).startswith('C') for ch in name),'名字须为1至24字且不含控制字符')
+        require(not (len(name)==4 and name.isascii() and name.isdecimal()),'四位纯数字保留为园丁编号，请换一个昵称')
         normalized=name.casefold()
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
             require(not c.execute('SELECT 1 FROM players WHERE normalized=?',(normalized,)).fetchone(),'园丁名已存在')
+            require(c.execute('SELECT COALESCE(max(id),0) FROM players').fetchone()[0]<MAX_PLAYERS,'本世界园丁编号已用完')
             token=secrets.token_urlsafe(32)
             path=Path(folder)/'new.sqlite3'
             with self._using(c,now,path):
@@ -236,7 +269,7 @@ class World:
                     local.execute('INSERT OR REPLACE INTO garden_clock VALUES(1,?,?,?)',(anchor['real_anchor'],anchor['game_anchor'],SPEED))
             pid=c.execute('INSERT INTO players(name,normalized,token_hash,created_at,save) VALUES(?,?,?,?,?)',(name,normalized,digest(token),now.isoformat(),b'')).lastrowid
             self._save(c,pid,path)
-            return dict(ok=True,player_id=pid,name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
+            return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
     def calendar(self):
         with self._transaction() as (c,now):return world_result(now)
@@ -244,7 +277,7 @@ class World:
     def list_gardens(self,limit=30,offset=0):
         with self._transaction() as (c,now):
             rows=c.execute('SELECT id AS player_id,name,created_at FROM players ORDER BY id LIMIT ? OFFSET ?',(max(1,min(100,int(limit))),max(0,int(offset)))).fetchall()
-            return dict(ok=True,gardens=[dict(r) for r in rows],total=c.execute('SELECT count(*) FROM players').fetchone()[0],calendar=world_result(now))
+            return dict(ok=True,gardens=[dict(dict(r),player_id=public_id(r['player_id'])) for r in rows],total=c.execute('SELECT count(*) FROM players').fetchone()[0],calendar=world_result(now))
 
     def _validate_action(self,path,c,now,action,args):
         require(action not in {'set_game_speed','configure_balcony'},'联机统一花历和基础场地，不允许更改倍速或免费扩大阳台')
@@ -284,18 +317,19 @@ class World:
 
     def visit(self,token,target_id):
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
-            a=self._actor(c,token);target=self._target(c,target_id,a['id']);p=self._load(c,now,target_id,folder)
+            a=self._actor(c,token);target=self._target(c,target_id,a['id']);target_id=target['id'];p=self._load(c,now,target_id,folder)
             with self._using(c,now,p):
                 engine.simulate_all()
                 with db.connect() as local:
                     plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id'])) for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
                     hive=bees.status(local,now)
             self._save(c,target_id,p)
-            return dict(ok=True,player_id=target_id,name=target['name'],plants=plants,bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+            self._log(c,now,a['id'],target_id,'visit',None,{})
+            return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants,bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
 
     def friendship(self,token,target_id,action='request'):
         with self._transaction() as (c,now):
-            actor=self._actor(c,token);self._target(c,target_id,actor['id']);pid=actor['id'];a,b=sorted((pid,target_id))
+            actor=self._actor(c,token);pid=actor['id'];target_id=self._target(c,target_id,pid)['id'];a,b=sorted((pid,target_id))
             row=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
             if action=='request':
                 if row is None:c.execute('INSERT INTO friendships VALUES(?,?,?,0)',(a,b,pid))
@@ -311,7 +345,7 @@ class World:
     def friends(self,token):
         with self._transaction() as (c,now):
             a=self._actor(c,token)['id'];rows=c.execute('''SELECT p.id AS player_id,p.name,f.accepted,f.requester FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END WHERE f.a=? OR f.b=?''',(a,a,a)).fetchall()
-            return dict(ok=True,friends=[dict(player_id=r['player_id'],name=r['name'],status='friends' if r['accepted'] else 'sent' if r['requester']==a else 'received') for r in rows])
+            return dict(ok=True,friends=[dict(player_id=public_id(r['player_id']),name=r['name'],status='friends' if r['accepted'] else 'sent' if r['requester']==a else 'received') for r in rows])
 
     def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id):
         # A dead, uprooted archival parent retains exact traits for ordinary flower
@@ -327,10 +361,10 @@ class World:
     def transfer_flower(self,token,target_id,kind,flower_id=None,plant_id=None,request_id=None):
         require(kind in ('gift','steal'),'无效转移方式')
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
-            actor=self._actor(c,token);other=self._target(c,target_id,actor['id']);pid=actor['id']
+            actor=self._actor(c,token);other=self._target(c,target_id,actor['id']);pid=actor['id'];target_id=other['id']
             def execute():
+                self._require_friend(c,pid,target_id)
                 if kind=='gift':
-                    a,b=sorted((pid,target_id));require(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone(),'仅已互为好友才能赠花')
                     require(type(flower_id) is int and flower_id>0,'需指定库存鲜花编号')
                     sender,recipient=actor,other
                 else:
@@ -369,8 +403,9 @@ class World:
     def help(self,token,target_id,kind,plant_id=None,request_id=None):
         require(kind in ('water','feed'),'无效互助类型')
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
-            actor=self._actor(c,token);self._target(c,target_id,actor['id']);pid=actor['id']
+            actor=self._actor(c,token);pid=actor['id'];target_id=self._target(c,target_id,pid)['id']
             def execute():
+                self._require_friend(c,pid,target_id)
                 target=self._load(c,now,target_id,folder)
                 if kind=='water':
                     require(type(plant_id) is int and plant_id>0,'需指定植株')
@@ -397,10 +432,77 @@ class World:
                 self._save(c,target_id,target);self._log(c,now,pid,target_id,kind,plant_id,result);return result
             return self._once(c,pid,request_id,json_safe([kind,target_id,plant_id]),execute)
 
-    def notifications(self,token,limit=30):
+    def leave_message(self,token,target_id,body,request_id=None):
+        require(isinstance(body,str),'留言必须是文字')
+        body=body.strip()
+        require(1<=len(body)<=MAX_MESSAGE_LENGTH and not any(unicodedata.category(ch).startswith('C') and ch not in ('\n','\t','\u200d') for ch in body),'留言须为1至300字，不得含控制字符')
         with self._transaction() as (c,now):
-            pid=self._actor(c,token)['id'];rows=c.execute('''SELECT l.id,l.kind,l.event_at,l.detail,a.name AS actor,b.name AS target FROM social_log l JOIN players a ON a.id=l.actor JOIN players b ON b.id=l.target WHERE actor=? OR target=? ORDER BY l.id DESC LIMIT ?''',(pid,pid,max(1,min(100,int(limit))))).fetchall()
-            return dict(ok=True,events=[dict(dict(r),detail=json.loads(r['detail'])) for r in rows])
+            pid=self._actor(c,token)['id'];target_id=self._target(c,target_id,pid)['id']
+            def execute():
+                day=now.astimezone(CN).date().isoformat()
+                require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target=? AND day=?',(pid,target_id,day)).fetchone()[0]<3,'今天给这位园丁的留言已达3条')
+                require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND day=?',(pid,day)).fetchone()[0]<20,'今天的留言已达20条')
+                mid=c.execute('INSERT INTO guestbook(actor,target,body,day,event_at) VALUES(?,?,?,?,?)',(pid,target_id,body,day,now.isoformat())).lastrowid
+                self._log(c,now,pid,target_id,'message',mid,{'message_id':mid})
+                return dict(ok=True,message_id=mid,target_id=public_id(target_id),flower_date=flower_date(now))
+            return self._once(c,pid,request_id,json_safe(['message',target_id,body]),execute)
+
+    def _event_page(self,c,pid,limit,before_id,incoming):
+        limit=max(1,min(100,int(limit)))
+        require(before_id is None or (type(before_id) is int and before_id>0),'历史游标无效')
+        condition='l.target=?' if incoming else '(l.actor=? OR l.target=?)'
+        params=[pid] if incoming else [pid,pid]
+        if before_id is not None:
+            condition+=' AND l.id<?';params.append(before_id)
+        rows=c.execute(f"""SELECT l.id,l.kind,l.event_at,l.detail,l.actor AS actor_id,l.target AS target_id,
+           a.name AS actor,b.name AS target,g.body AS message_body,g.deleted AS message_deleted
+           FROM social_log l JOIN players a ON a.id=l.actor JOIN players b ON b.id=l.target
+           LEFT JOIN guestbook g ON l.kind='message' AND g.id=l.ref
+           WHERE {condition} ORDER BY l.id DESC LIMIT ?""",(*params,limit+1)).fetchall()
+        events=[]
+        for r in rows[:limit]:
+            event=dict(r);event['detail']=json.loads(event['detail'])
+            event['actor_id']=public_id(event['actor_id']);event['target_id']=public_id(event['target_id'])
+            event['flower_date']=flower_date(datetime.fromisoformat(event['event_at']))
+            body=event.pop('message_body');deleted=event.pop('message_deleted')
+            if event['kind']=='message':
+                event['detail']['deleted']=bool(deleted)
+                if not deleted:event['detail']['body']=body
+            events.append(event)
+        return dict(ok=True,events=events,next_before_id=events[-1]['id'] if len(rows)>limit else None)
+
+    def notifications(self,token,limit=30,before_id=None):
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)['id']
+            return self._event_page(c,pid,limit,before_id,False)
+
+    def visitors(self,token,limit=30,before_id=None):
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)['id']
+            return self._event_page(c,pid,limit,before_id,True)
+
+    def messages(self,token,limit=30,before_id=None):
+        limit=max(1,min(100,int(limit)))
+        require(before_id is None or (type(before_id) is int and before_id>0),'历史游标无效')
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)['id']
+            where='(g.actor=? OR g.target=?) AND g.deleted=0'
+            args=[pid,pid]
+            if before_id is not None:where+=' AND g.id<?';args.append(before_id)
+            rows=c.execute(f"""SELECT g.id,g.actor AS actor_id,g.target AS target_id,g.body,g.event_at,a.name AS actor,b.name AS target
+             FROM guestbook g JOIN players a ON a.id=g.actor JOIN players b ON b.id=g.target
+             WHERE {where} ORDER BY g.id DESC LIMIT ?""",(*args,limit+1)).fetchall()
+            result=[dict(dict(r),actor_id=public_id(r['actor_id']),target_id=public_id(r['target_id']),flower_date=flower_date(datetime.fromisoformat(r['event_at']))) for r in rows[:limit]]
+            return dict(ok=True,messages=result,next_before_id=result[-1]['id'] if len(rows)>limit else None)
+
+    def delete_message(self,token,message_id):
+        require(type(message_id) is int and message_id>0,'留言编号无效')
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)['id']
+            row=c.execute('SELECT actor,target FROM guestbook WHERE id=?',(message_id,)).fetchone()
+            require(row is not None and pid in (row['actor'],row['target']),'留言不存在或无权删除')
+            c.execute("UPDATE guestbook SET deleted=1,body='' WHERE id=?",(message_id,))
+            return dict(ok=True,message_id=message_id)
 
     def market(self):
         with self._transaction() as (c,now):
@@ -427,7 +529,7 @@ def response(fn,*args,**kwargs):
 
 @mcp.tool()
 def world_register(name:str,registration_key:str|None=None)->dict:
-    """注册一个新的联机阳台，返回一次性的玩家钥匙；不同于单机存档。"""
+    """注册唯一昵称，分配从0000起的四位公开编号及一次性玩家钥匙；不同于单机存档。"""
     return response(world().register,name,registration_key)
 
 @mcp.tool()
@@ -453,12 +555,12 @@ def world_call(player_key:str,action:str,args:dict|None=None,request_id:str|None
     return response(world().call,player_key,action,args,request_id)
 
 @mcp.tool()
-def world_visit(player_key:str,target_id:int)->dict:
-    """串门：只看对方正在生长的植物、已开花花色和蜂群是否需要帮助。"""
+def world_visit(player_key:str,target_id:str|int)->dict:
+    """串门：支持四位编号字符串或昵称，记录来访；陌生人也可观看。"""
     return response(world().visit,player_key,target_id)
 
 @mcp.tool()
-def world_friend(player_key:str,target_id:int,action:str='request')->dict:
+def world_friend(player_key:str,target_id:str|int,action:str='request')->dict:
     """好友申请、接受、解除（request/accept/remove）。互相申请自动成为好友。"""
     return response(world().friendship,player_key,target_id,action)
 
@@ -468,29 +570,49 @@ def world_friends(player_key:str)->dict:
     return response(world().friends,player_key)
 
 @mcp.tool()
-def world_gift_flower(player_key:str,target_id:int,flower_id:int,request_id:str|None=None)->dict:
+def world_gift_flower(player_key:str,target_id:str|int,flower_id:int,request_id:str|None=None)->dict:
     """送好友一朵库存鲜花，保留原始花色、评分与来源；不解锁花色图鉴。"""
     return response(world().transfer_flower,player_key,target_id,'gift',flower_id,None,request_id)
 
 @mcp.tool()
-def world_steal_flower(player_key:str,target_id:int,plant_id:int,request_id:str|None=None)->dict:
-    """每天最多成功偷一朵别家正在开放的花（全服共享限额，不要求主人授权）。"""
+def world_steal_flower(player_key:str,target_id:str|int,plant_id:int,request_id:str|None=None)->dict:
+    """只可偷好友正在开放的花；全服每天最多成功一朵，无需逐次授权。"""
     return response(world().transfer_flower,player_key,target_id,'steal',None,plant_id,request_id)
 
 @mcp.tool()
-def world_water_friend(player_key:str,target_id:int,plant_id:int,request_id:str|None=None)->dict:
-    """帮别人浇水，每株每天一次、最多200ml，只补到75%避免伤花。"""
+def world_water_friend(player_key:str,target_id:str|int,plant_id:int,request_id:str|None=None)->dict:
+    """帮好友浇水，每株每天一次、最多200ml，只补到75%避免伤花。"""
     return response(world().help,player_key,target_id,'water',plant_id,request_id)
 
 @mcp.tool()
-def world_feed_friend(player_key:str,target_id:int,request_id:str|None=None)->dict:
-    """用自己一份糖帮别人续蜂5游戏日；对方有有效糖或无蜂群不会扣糖。"""
+def world_feed_friend(player_key:str,target_id:str|int,request_id:str|None=None)->dict:
+    """用自己一份糖帮好友续蜂5游戏日；对方有有效糖或无蜂群不会扣糖。"""
     return response(world().help,player_key,target_id,'feed',None,request_id)
 
 @mcp.tool()
-def world_notifications(player_key:str,limit:int=30)->dict:
-    """自己参与的赠花、偷花、浇水和喂蜂记录；不读其他园丁私人信息。"""
-    return response(world().notifications,player_key,limit)
+def world_notifications(player_key:str,limit:int=30,before_id:int|None=None)->dict:
+    """自己参与的参观、赠花、偷花、浇水、喂蜂及留言记录，支持历史游标。"""
+    return response(world().notifications,player_key,limit,before_id)
+
+@mcp.tool()
+def world_visitors(player_key:str,limit:int=30,before_id:int|None=None)->dict:
+    """自己的访客簿：来访者名称、四位编号、花历时间及实际行为；支持历史游标。"""
+    return response(world().visitors,player_key,limit,before_id)
+
+@mcp.tool()
+def world_leave_message(player_key:str,target_id:str|int,body:str,request_id:str|None=None)->dict:
+    """给任意已注册园丁留言（不要求好友），1至300字；每人每天对同一园丁最多3条、全服20条。"""
+    return response(world().leave_message,player_key,target_id,body,request_id)
+
+@mcp.tool()
+def world_messages(player_key:str,limit:int=30,before_id:int|None=None)->dict:
+    """查看自己收到及发出的留言，支持历史游标；仅双方可读。"""
+    return response(world().messages,player_key,limit,before_id)
+
+@mcp.tool()
+def world_delete_message(player_key:str,message_id:int)->dict:
+    """删除自己发出或收到的留言；访客簿保留已删除事件但不展示正文。"""
+    return response(world().delete_message,player_key,message_id)
 
 @mcp.tool()
 def world_market()->dict:
@@ -504,3 +626,4 @@ def main():
     mcp.run(transport=transport)
 
 if __name__=='__main__':main()
+
