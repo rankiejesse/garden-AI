@@ -305,3 +305,99 @@ def test_dried_flower_requires_dedication_and_valid_image_url(tmp_path, monkeypa
     with db.connect() as conn:
         status = conn.execute("SELECT status FROM flowers WHERE id=?",(flower_id,)).fetchone()["status"]
         assert status == "inventory"
+
+
+def test_severe_root_rot_causes_health_and_root_damage(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from flower_garden import engine
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "root_damage.sqlite3")
+    db.init_db()
+    start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(engine, "suitability_factors", lambda *args: {
+        "temperature": 1.0, "light": 1.0, "water": 1.0, "nutrients": 1.0, "combined": 1.0
+    })
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("UPDATE plants SET age_hours=288,root_health=100 WHERE id=?", (plant_id,))
+        conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?, 'root_rot','disease',100,'active',12,12)""", (plant_id,))
+        plant = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+        engine.simulate_plant(conn, plant, now=start+timedelta(days=1),
+                              weather={"temperature":22,"humidity":50,"light":.8,"rain_to_pot":0})
+        after = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+        assert after["health"] < 98
+        assert after["root_health"] < 98
+
+
+def test_active_bloom_pests_reduce_harvest_quality(tmp_path, monkeypatch):
+    from flower_garden.plant_health import active_issue_effects
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "bloom_damage.sqlite3")
+    db.init_db()
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(server, "now_utc", lambda: now)
+    from flower_garden import engine
+    monkeypatch.setattr(engine, "now_utc", lambda: now)
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("UPDATE plants SET stage='flowering',flower_count=1 WHERE id=?", (plant_id,))
+        conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?, 'thrips','pest',100,'active',1,1)""", (plant_id,))
+        impacts = active_issue_effects(conn, plant_id)
+        assert impacts["flower_damage"] == 50
+        assert impacts["bloom_yield_loss"] == 2
+    sick = server.harvest_flowers(plant_id,1)
+    assert sick["ok"]
+    with db.connect() as conn:
+        conn.execute("UPDATE plant_issues SET status='resolved',severity=0 WHERE plant_id=?", (plant_id,))
+        conn.execute("UPDATE plants SET flower_count=1 WHERE id=?", (plant_id,))
+        assert active_issue_effects(conn, plant_id)["flower_damage"] == 0
+    cured = server.harvest_flowers(plant_id,1)
+    assert cured["ok"]
+    assert cured["individual_scores"][0] - sick["individual_scores"][0] > 10
+
+
+def test_leaf_disease_damage_scales_with_severity(tmp_path, monkeypatch):
+    from flower_garden.plant_health import active_issue_effects
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "leaf_damage.sqlite3")
+    db.init_db()
+    with db.connect() as conn:
+        plant_id = _create_test_plant(conn, "rose")
+        conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?, 'spider_mites','pest',25,'active',1,1)""", (plant_id,))
+        low = active_issue_effects(conn, plant_id)
+        conn.execute("UPDATE plant_issues SET severity=100 WHERE plant_id=?", (plant_id,))
+        high = active_issue_effects(conn, plant_id)
+        assert low["leaf_damage_daily"] == 2
+        assert high["leaf_damage_daily"] == 8
+        assert high["root_loss_daily"] == 0
+
+
+def test_severe_flower_and_leaf_pests_reduce_new_blooms_and_damage_leaves(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from flower_garden import engine
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "yield_damage.sqlite3")
+    db.init_db()
+    start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(engine, "phase_for_age", lambda *args: "flowering")
+    monkeypatch.setattr(engine, "suitability_factors", lambda *args: {
+        "temperature": 1.0, "light": 1.0, "water": 1.0, "nutrients": 1.0, "combined": 1.0
+    })
+    with db.connect() as conn:
+        healthy = _create_test_plant(conn, "rose", 0, 0)
+        sick = _create_test_plant(conn, "rose", 200, 0)
+        conn.execute("UPDATE plants SET age_hours=288,leaf_count=8 WHERE id IN (?,?)", (healthy,sick))
+        conn.execute("UPDATE plants SET leaf_damage=19 WHERE id=?", (sick,))
+        for issue_id in ("thrips","spider_mites"):
+            conn.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+                VALUES(?, ?, 'pest',100,'active',12,12)""", (sick,issue_id))
+        # Resolve a one-hour transition to flowering, then let the daily damage tick run.
+        for plant_id in (healthy,sick):
+            plant = conn.execute("SELECT * FROM plants WHERE id=?", (plant_id,)).fetchone()
+            engine.simulate_plant(conn, plant, now=start+timedelta(days=1),
+                                  weather={"temperature":22,"humidity":50,"light":.8,"rain_to_pot":0})
+        good = conn.execute("SELECT * FROM plants WHERE id=?", (healthy,)).fetchone()
+        bad = conn.execute("SELECT * FROM plants WHERE id=?", (sick,)).fetchone()
+        assert good["flower_count"] == 3
+        assert bad["flower_count"] == 1
+        assert bad["leaf_damage"] > 20
+        assert bad["leaf_count"] < good["leaf_count"]
