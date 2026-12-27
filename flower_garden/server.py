@@ -1,6 +1,6 @@
 from . import storage as warehouse
 from .lifecycle import LIFESPANS
-from . import medicines, aid, discovery, irrigation
+from . import medicines, aid, discovery, irrigation, bees
 import math
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
@@ -13,7 +13,7 @@ from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
 from .plant_health import ISSUES
 from .bouquet_catalog import BOUQUETS, bouquet_quote
-from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status
+from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
@@ -91,7 +91,7 @@ def get_garden_status() -> dict:
             pots.append(item)
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
-          "pots":pots, "irrigation":irrigation.status(c,now_utc()),
+          "pots":pots, "irrigation":irrigation.status(c,now_utc()), "bees":bees.status(c,now_utc()),
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
           "seedlings":[{"id":x["id"],"tray_id":x["tray_id"],"cell_index":x["cell_index"],
               "species_id":x["species_id"],"species":SPECIES[x["species_id"]]["name"],
@@ -371,11 +371,14 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
     if item_id not in ITEMS or not math.isfinite(quantity) or quantity<=0:
         return {"ok":False,"error":"商品不存在或数量无效"}
     item=ITEMS[item_id]
-    if item["kind"] in ("water_tank", "drip_kit") and quantity != int(quantity):
-        return {"ok":False,"error":"水箱与滴灌须按整件购买"}
+    if item["kind"] in ("water_tank", "drip_kit", "beehive", "bee_sugar", "bee_queen") and quantity != int(quantity):
+        return {"ok":False,"error":"水箱、滴灌、蜂箱、蜂王与养蜂糖须按整件购买"}
     cost=round(float(item["price"])*quantity,2)
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        if item["kind"]=="beehive" and (quantity!=1 or c.execute("SELECT 1 FROM bee_hive").fetchone()
+                or c.execute("SELECT 1 FROM inventory WHERE item_id='beehive' AND quantity>=1").fetchone()):
+            return {"ok":False,"error":"每座花园只需一个永久蜂箱；蜂群离开后可重新引入"}
         if balance(c)<cost:
             return {"ok":False,"error":"花币不足","required":cost,"balance":balance(c)}
         if item.get("kind")=="treatment":
@@ -388,6 +391,226 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         if item.get("kind")=="treatment":
             medicines.sync(c,now_utc())
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
+
+def _settle_irrigation(c, now):
+    if bees.active_hive(c):
+        advance_garden(c,now)
+        return {p["id"] for p in c.execute("SELECT id FROM plants WHERE alive=1")}
+    return irrigation.advance_connected(c,now)
+
+
+@mcp.tool()
+def get_bee_status() -> dict:
+    """查看可用蜜蜂、蜂群、糖的剩余期限、采蜜条件、捕捉冷却；补算离线养蜂。"""
+    simulate_all()
+    with connect() as c:
+        return {"ok":True,**bees.status(c,now_utc())}
+
+
+def _consume_bee_item(c,item_id):
+    return c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=? AND quantity>=1",
+                     (item_id,)).rowcount==1
+
+
+def _start_bee_food(c,now):
+    # Prefer flowers; if there are none, use one explicit shop sugar portion.
+    if bees.has_nectar(c):
+        return True,None
+    if _consume_bee_item(c,"bee_sugar"):
+        return True,(now+timedelta(hours=bees.FOOD_HOURS)).isoformat()
+    return False,None
+
+
+@mcp.tool()
+def install_beehive(x_cm: float | None = None, y_cm: float | None = None) -> dict:
+    """部署40×40cm永久蜂箱（含蜂王与首群）；指定坐标或省略两坐标自动找空地；需花蜜或糖。"""
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        if c.execute("SELECT 1 FROM bee_hive WHERE id=1").fetchone():
+            return {"ok":False,"error":"已有蜂箱；离群后使用 restart_beehive"}
+        if not c.execute("SELECT 1 FROM inventory WHERE item_id='beehive' AND quantity>=1").fetchone():
+            return {"ok":False,"error":"请先购买蜂箱"}
+        location=bees.choose_hive_position(c,x_cm,y_cm)
+        if location is None:return {"ok":False,"error":"蜂箱需40×40cm空地；坐标无效、越界或与花盆重叠"}
+        food,until=_start_bee_food(c,now)
+        if not food:return {"ok":False,"error":"没有正在开花的花或库存糖，无法安置蜂群"}
+        _consume_bee_item(c,"beehive")
+        bees.ensure_stock(c)
+        c.execute("""INSERT INTO bee_hive(id,active,installed_at,last_checked_at,sugar_until,x_cm,y_cm)
+            VALUES(1,1,?,?,?,?,?)""",(now.isoformat(),now.isoformat(),until,*location))
+        return {"ok":True, "used_sugar":bool(until),**bees.status(c,now)}
+
+
+@mcp.tool()
+def move_beehive(x_cm: float | None = None,y_cm: float | None = None) -> dict:
+    """免费移动现有蜂箱或放置尚未定位的旧存档蜂箱；坐标需40×40cm独立空地。"""
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        hive=c.execute("SELECT * FROM bee_hive WHERE id=1").fetchone()
+        if not hive:return {"ok":False,"error":"尚未部署蜂箱"}
+        loc=bees.choose_hive_position(c,x_cm,y_cm)
+        if loc is None:return {"ok":False,"error":"蜂箱位置无效、越界或与花盆重叠"}
+        advance_garden(c,now)
+        if hive["x_cm"] is None or hive["y_cm"] is None:
+            c.execute("UPDATE bee_hive SET x_cm=?,y_cm=?,last_checked_at=? WHERE id=1",(*loc,now.isoformat()))
+        else:
+            c.execute("UPDATE bee_hive SET x_cm=?,y_cm=? WHERE id=1",loc)
+        return {"ok":True,**bees.status(c,now)}
+
+
+@mcp.tool()
+def get_honey_catalog() -> list[dict]:
+    """查看可生产的蜂蜜种类、每罐固定售价与已有库存。"""
+    simulate_all()
+    with connect() as c:
+        stocks={r["honey_type"]:r["quantity"] for r in bees.honey_inventory(c)}
+        return [{"honey_type":kind,**item,"quantity":stocks.get(kind,0)}
+                for kind,item in bees.honey_catalog().items()]
+
+
+@mcp.tool()
+def sell_honey(honey_type: str,quantity: int=1) -> dict:
+    """出售已实际生产的蜂蜜；整罐计价，不自动出售，收入立即到账。"""
+    catalog=bees.honey_catalog()
+    if honey_type not in catalog or type(quantity) is not int or quantity<=0:
+        return {"ok":False,"error":"蜂蜜种类或整罐数量无效"}
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        changed=c.execute("UPDATE bee_honey_stock SET quantity=quantity-? WHERE honey_type=? AND quantity>=?",
+                         (quantity,honey_type,quantity)).rowcount
+        if not changed:return {"ok":False,"error":"库存蜂蜜不足"}
+        item=catalog[honey_type]
+        revenue=item["price"]*quantity
+        coins=ledger(c,"honey_sale",f"出售 {item['name']} × {quantity}",revenue)
+        return {"ok":True,"honey_type":honey_type,"name":item["name"],"quantity":quantity,
+                "revenue":revenue,"balance":coins}
+
+
+@mcp.tool()
+def feed_bees() -> dict:
+    """使用一份商店糖，蜂群续食5游戏日；糖仍有效时不扣第二份。"""
+    from .engine import parse_dt
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        h=bees.active_hive(c)
+        if not h:return {"ok":False,"error":"无活跃蜂群；先安装或重新引入"}
+        if h["sugar_until"] and now<parse_dt(h["sugar_until"]):
+            return {"ok":False,"error":"上次喂糖仍有效，无需重复喂养","sugar_until":h["sugar_until"]}
+        if not _consume_bee_item(c,"bee_sugar"):
+            return {"ok":False,"error":"糖库存不足，请先购买 bee_sugar"}
+        until=(now+timedelta(hours=bees.FOOD_HOURS)).isoformat()
+        c.execute("UPDATE bee_hive SET sugar_until=? WHERE id=1",(until,))
+        return {"ok":True,**bees.status(c,now)}
+
+
+@mcp.tool()
+def capture_bee() -> dict:
+    """有实际开放花朵时免费捕捉：成功概率30%；一旦尝试，无论成败冷却5个游戏日。"""
+    from .engine import parse_dt
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        bees.ensure_stock(c)
+        stock=c.execute("SELECT * FROM bee_stock WHERE id=1").fetchone()
+        if stock["last_capture_at"]:
+            until=parse_dt(stock["last_capture_at"])+timedelta(hours=bees.FOOD_HOURS)
+            if now<until:
+                return {"ok":False,"error":"捕蜂冷却中","next_capture_at":until.isoformat()}
+        if not bees.has_nectar(c):
+            return {"ok":False,"error":"需要至少一株仍有开放鲜花的存活植物"}
+        attempt=stock["capture_attempts"]+1
+        caught=bees.capture_roll(c,attempt)
+        queen=caught and bees.capture_queen_roll(c,attempt)
+        c.execute("""UPDATE bee_stock SET capture_attempts=?,last_capture_at=?,wild_bees=wild_bees+?
+            WHERE id=1""",(attempt,now.isoformat(),int(caught and not queen)))
+        if queen:
+            c.execute("""INSERT INTO inventory(item_id,quantity) VALUES('bee_queen',1)
+                ON CONFLICT(item_id) DO UPDATE SET quantity=quantity+1""")
+        kind="queen" if queen else "worker" if caught else None
+        message="成功捕获一只蜂王！" if queen else "成功捕获一只工蜂" if caught else "蜜蜂飞走了，捕捉失败"
+        return {"ok":True,"caught":caught,"caught_kind":kind,"message":message,
+                **bees.status(c,now)}
+
+
+@mcp.tool()
+def restart_beehive() -> dict:
+    """蜂群离开后保留永久蜂箱，消耗一只购得或捕获的蜂王重新安置；须有花蜜或糖。"""
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        hive=c.execute("SELECT * FROM bee_hive WHERE id=1").fetchone()
+        if not hive or hive["active"]:
+            return {"ok":False,"error":"需要一个已经离群的蜂箱"}
+        if bees.hive_position(c) is None:return {"ok":False,"error":"先用 move_beehive 安放蜂箱"}
+        if not c.execute("SELECT 1 FROM inventory WHERE item_id='bee_queen' AND quantity>=1").fetchone():
+            return {"ok":False,"error":"需要一只蜂王（商店购买或捕获），工蜂不能繁殖蜂群"}
+        food,until=_start_bee_food(c,now)
+        if not food:return {"ok":False,"error":"没有花蜜或糖，无法重新安置蜂群"}
+        _consume_bee_item(c,"bee_queen")
+        c.execute("""UPDATE bee_hive SET active=1,last_checked_at=?,sugar_until=?,fed_hours=0,
+            departed_at=NULL,honey_hours=0,nectar_mix='{}' WHERE id=1""",(now.isoformat(),until))
+        return {"ok":True,"used_sugar":bool(until),**bees.status(c,now)}
+
+
+def _wish_options(c,plant_id):
+    p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+    if not p or not p["alive"] or p["uprooted"]:
+        return {"ok":False,"error":"需要存活植株"}
+    if discovery.has_bloom(c,plant_id) or p["stage"]=="flowering":
+        return {"ok":False,"error":"已开花，不能再改变首次开花的花色"}
+    if c.execute("SELECT 1 FROM cultivars WHERE plant_id=?",(plant_id,)).fetchone():
+        return {"ok":False,"error":"限定、杂交、无性繁殖品种的遗传花色已固定；蜜蜂许愿仅适用于普通未开花植株"}
+    if bees.wish_status(c,plant_id):
+        return {"ok":False,"error":"本株已经许愿，不可叠加或更换代号"}
+    n=len(bees.ranked_palette(p["species_id"]))
+    return {"ok":True,"plant_id":plant_id,"color_codes":list(range(1,n+1)),
+            "rule":f"此品种普通自然花色共{n}种。代号1最常见，{n}最稀有；同概率按固定顺序编号。不显示具体花色与原始概率；选择一个代号，其概率增加2个百分点，其他颜色按比例减少；开花后自然揭晓。",
+            "bonus_percentage_points":bees.WISH_BONUS}
+
+
+@mcp.tool()
+def get_bee_wish_options(plant_id: int) -> dict:
+    """查看普通未开花植株的颜色稀有代号规则；不公开颜色名称、原始概率或对应关系。"""
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        return _wish_options(c,plant_id)
+
+
+@mcp.tool()
+def use_bee(plant_id: int, color_code: int | None = None) -> dict:
+    """首次开花前，每株消耗一只蜜蜂，指定颜色代号增加2个百分点；省略代号仅查看规则。"""
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now)
+        options=_wish_options(c,plant_id)
+        if not options["ok"] or color_code is None:return options
+        if type(color_code) is not int or color_code not in options["color_codes"]:
+            return {"ok":False,"error":"代号无效",**{k:v for k,v in options.items() if k!="ok"}}
+        bees.ensure_stock(c)
+        stock=c.execute("SELECT * FROM bee_stock WHERE id=1").fetchone()
+        source="raised" if stock["raised_bees"] else "wild" if stock["wild_bees"] else None
+        if not source:return {"ok":False,"error":"没有可用蜜蜂"}
+        species=c.execute("SELECT species_id FROM plants WHERE id=?",(plant_id,)).fetchone()[0]
+        target=bees.ranked_palette(species)[color_code-1]
+        c.execute("INSERT INTO bee_wishes VALUES(?,?,?,?,?)",(plant_id,color_code,target,now.isoformat(),source))
+        column="raised_bees" if source=="raised" else "wild_bees"
+        c.execute(f"UPDATE bee_stock SET {column}={column}-1 WHERE id=1")
+        return {**options,"color_code":color_code,"source":source,
+                "available_bees":stock["raised_bees"]+stock["wild_bees"]-1,
+                "message":"已许愿；具体花色开花后才揭晓，不保证获得目标花色"}
+
 
 @mcp.tool()
 def get_irrigation_status() -> dict:
@@ -428,7 +651,7 @@ def refill_water_tank(tank_id: int, amount_ml: float | None = None) -> dict:
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?", (tank_id,)).fetchone():
             return {"ok":False,"error":"水箱不存在"}
-        irrigation.advance_connected(c,now)
+        _settle_irrigation(c,now)
         row=c.execute("SELECT * FROM irrigation_tanks WHERE id=?", (tank_id,)).fetchone()
         added=min(row["capacity_ml"]-row["water_ml"],
                   amount_ml if amount_ml is not None else row["capacity_ml"])
@@ -455,7 +678,7 @@ def install_drip(pot_id: int, tank_id: int) -> dict:
         if not _consume_irrigation_item(c,"drip_kit"):
             return {"ok":False,"error":"滴灌库存不足，先 buy_item('drip_kit')"}
         # Settle the old system and unconnected plants before installation.
-        connected=irrigation.advance_connected(c,now)
+        connected=_settle_irrigation(c,now)
         for plant in c.execute("SELECT * FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall():
             if plant["id"] not in connected:
                 simulate_plant(c,plant,now)
@@ -486,7 +709,7 @@ def configure_drip(pot_id: int, tank_id: int | None = None,
             return {"ok":False,"error":"需要 0≤启动阈值<目标水分≤100"}
         if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?",(tank_id,)).fetchone():
             return {"ok":False,"error":"水箱不存在"}
-        irrigation.advance_connected(c,now)
+        _settle_irrigation(c,now)
         c.execute("UPDATE pot_drips SET tank_id=?,trigger_pct=?,target_pct=?,enabled=? WHERE pot_id=?",
                   (tank_id,trigger,target,row["enabled"] if enabled is None else int(enabled),pot_id))
         return {"ok":True,**next(d for d in irrigation.status(c,now)["drips"] if d["pot_id"]==pot_id)}
@@ -499,14 +722,17 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
     if not item or item["kind"]!="pot":
         return {"ok":False,"error":"指定商品不是花盆"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         row=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         if not row or row["quantity"]<1:
             return {"ok":False,"error":"花盆库存不足"}
         settings=balcony_settings(c)
         side=(float(settings["floor_area_m2"])*10000)**0.5
         width=item["footprint_cm2"]**0.5
-        if x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
+        if not math.isfinite(x_cm) or not math.isfinite(y_cm) or x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
             return {"ok":False,"error":"花盆超出阳台可用边界"}
+        if bees.overlaps_hive(c,x_cm,y_cm,width):
+            return {"ok":False,"error":"与现有蜂箱空间重叠"}
         overlap=c.execute("""SELECT id FROM pots WHERE
             NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
             (width,x_cm,x_cm,width,width,y_cm,y_cm,width)).fetchone()
@@ -1040,6 +1266,7 @@ def inspect_plant(plant_id: int) -> dict:
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
         result["color"]=discovery.public_color(c,plant_id)
+        result["bee_wish"]=bees.wish_status(c,plant_id)
         result["growth_feedback"]=growth_snapshot(c,result,result["color"],now_utc())
         result["lifespan_days"]=LIFESPANS.get(result["species_id"])
         result["holding_flowers"]=bool(result["alive"] and result["flower_count"])
@@ -1325,9 +1552,16 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
         return {"ok":False,"error":"朝向必须为 north/south/east/west"}
     if not 0<=shade_factor<=0.9 or not 0<=ventilation<=1 or not 0<=rain_exposure<=1:
         return {"ok":False,"error":"遮挡、通风和雨水暴露参数超出范围"}
-    if min(floor_area_m2,height_m,load_limit_kg)<=0:
-        return {"ok":False,"error":"场地尺寸和承重必须大于零"}
+    if not all(math.isfinite(x) and x>0 for x in (floor_area_m2,height_m,load_limit_kg)):
+        return {"ok":False,"error":"场地尺寸和承重必须为有限正数"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        position=bees.hive_position(c)
+        if position:
+            extra=facility_status(c).get("extra_area_m2",0) if facility_status(c).get("active") else 0
+            side=math.sqrt((floor_area_m2+extra)*10000)
+            if any(v+bees.HIVE_WIDTH_CM>side for v in position):
+                return {"ok":False,"error":"缩小后的阳台无法容纳现有蜂箱，请先移动蜂箱"}
         c.execute("""UPDATE garden_settings SET orientation=?,shade_factor=?,ventilation=?,
             rain_exposure=?,floor_area_m2=?,height_m=?,load_limit_kg=? WHERE id=1""",
             (orientation,shade_factor,ventilation,rain_exposure,floor_area_m2,height_m,load_limit_kg))

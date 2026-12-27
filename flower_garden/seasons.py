@@ -45,7 +45,8 @@ def genes(c, plant_id):
         return list(row)
     plant = c.execute("SELECT species_id,planted_at FROM plants WHERE id=?",(plant_id,)).fetchone()
     rng = Random(f"{plant_id}:{plant['planted_at']}")
-    color = draw_color(plant["species_id"],rng)
+    from .bees import draw_wished_color
+    color = draw_wished_color(c,plant_id,plant["species_id"],rng)
     return [color]+[rng.choice(values) for values in ( ["单瓣","半重瓣","重瓣"],
         ["淡香","无香","清甜"], [0,2,4,6])]
 
