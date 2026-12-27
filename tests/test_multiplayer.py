@@ -99,6 +99,17 @@ class Multiplayer(unittest.TestCase):
             bound = call(token, args)
             self.assertEqual(bound.status_code, 200)
             self.assertFalse(bound.json()["result"]["isError"], bound.text)
+            single = client.post(
+                "/mcp", params={"token": token},
+                headers={"accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                      "params": {"name": "solo_call", "arguments": {"action": "get_game_speed"}}},
+            )
+            self.assertFalse(single.json()["result"]["isError"], single.text)
+            self.assertIn("单机阳台", client.get("/solo").text)
+            speed = client.post("/solo", data={"speed": "10"}, follow_redirects=False)
+            self.assertEqual(speed.headers["location"], "/solo")
+            self.assertIn('<option value="10" selected>', client.get("/solo").text)
             result = client.post("/link", data={"password": "sample-password"})
             replacement = re.search(r"token=(link_[\w-]+)", result.text)[1]
             saved = client.get("/link").text
@@ -111,6 +122,21 @@ class Multiplayer(unittest.TestCase):
             self.assertIn("旧版生成的链接无法找回", client.get("/link").text)
             self.assertEqual(call(token, args).status_code, 401)
             self.assertFalse(call(replacement, args).json()["result"]["isError"])
+
+    def test_solo_balcony_has_independent_speed_and_save(self):
+        self.assertEqual(self.w.solo_call(self.keys[1], "get_game_speed")["speed"], 1)
+        self.assertEqual(self.w.solo_call(self.keys[1], "set_game_speed", {"speed": 0})["speed"], 0)
+        before = self.w.solo_call(self.keys[1], "get_game_speed")
+        pot = self.w.solo_call(self.keys[1], "create_pot", {"item_id": "pot_small"}, request_id="solo-pot")
+        self.assertTrue(pot["ok"], pot)
+        self.assertEqual(self.w.solo_call(self.keys[1], "create_pot", {"item_id": "pot_small"},
+                                         request_id="solo-pot"), pot)
+        restarted = mp.World(self.path, lambda: self.real)
+        self.assertEqual(restarted.solo_call(self.keys[1], "get_game_speed")["game_time"], before["game_time"])
+        self.assertEqual(restarted.call(self.keys[1], "get_game_speed")["speed"], 5)
+        self.assertEqual(restarted.solo_call(self.keys[2], "get_game_speed")["speed"], 1)
+        self.assertNotIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1]))
+        self.assertIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1], private=True))
     def test_clock_isolation_retry_and_restart(self):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
         self.assertEqual(self.w.calendar()['speed'],5)

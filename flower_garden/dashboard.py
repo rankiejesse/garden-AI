@@ -35,6 +35,15 @@ input{width:100%;background:#fffef9}button{background:#254639;color:white;cursor
 """
 STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative":"生长",
           "flowering":"开花","dormancy":"休眠","budding":"花苞","senescence":"衰老"}
+SPEEDS = {0: "暂停", 1: "1 倍", 5: "5 倍", 10: "10 倍"}
+
+
+def speed_field(speed):
+    options = "".join(
+        f'<option value="{value}"{" selected" if speed == value else ""}>{label}</option>'
+        for value, label in SPEEDS.items()
+    )
+    return f'<label for="speed">游戏倍速</label><select id="speed" name="speed">{options}</select>'
 
 
 def render_sketches(c):
@@ -54,7 +63,7 @@ def render_sketches(c):
     return "".join(parts) + "</section>"
 
 
-def render(c, *, player_name=None, player_id=None, browser=False):
+def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -69,13 +78,25 @@ def render(c, *, player_name=None, player_id=None, browser=False):
     home_label = "刷新存档" if player_name is None else "返回联机入口"
     if browser:
         home_label = "刷新看板"
+    refresh_url = "/solo" if private_speed is not None else "/"
+    balcony = "单机阳台" if private_speed is not None else "联机阳台"
+    speed_control = ""
+    if browser and private_speed is not None:
+        speed_control = (
+            '<form method="post" action="/solo">'
+            f'{speed_field(private_speed)}<button>保存倍速</button></form>'
+        )
     account = (
         f'<p>园丁编号 <b>{player_id}</b> · <a href="/link">管理 MCP 链接</a></p>'
+        '<nav aria-label="阳台切换">'
+        f'<a href="/" {"aria-current=page" if private_speed is None else ""}>联机阳台</a> · '
+        f'<a href="/solo" {"aria-current=page" if private_speed is not None else ""}>单机阳台</a>'
+        f'</nav><h2>{balcony}</h2>{speed_control}'
         '<form method="post" action="/logout"><button>退出登录</button></form>'
     ) if browser else ""
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
-    <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="/">{home_label}</a></header>
+    <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="{refresh_url}">{home_label}</a></header>
     <h1>{heading}</h1><small>{len(pots)} 盆 · {sum(p['alive'] for p in plants)} 株存活　 当季限定 · {board['name']}</small>
     {account}<p>{'　'.join(escape(x['name']) for x in assets if x['kind']=='decoration')}</p><section>"""]
     if not pots:

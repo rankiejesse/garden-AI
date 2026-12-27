@@ -20,6 +20,7 @@ import tempfile
 import time
 import unicodedata
 import zlib
+from typing import Literal
 
 from cryptography.fernet import Fernet
 from mcp.server.fastmcp import FastMCP
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS request_results(actor INTEGER REFERENCES players(id),
 CREATE TABLE IF NOT EXISTS web_accounts(player_id INTEGER PRIMARY KEY REFERENCES players(id), salt BLOB NOT NULL, password_hash BLOB NOT NULL, link_hash TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES web_accounts(player_id), expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS web_link_secrets(player_id INTEGER PRIMARY KEY REFERENCES web_accounts(player_id), sealed_token BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS solo_balconies(player_id INTEGER PRIMARY KEY REFERENCES players(id), save BLOB NOT NULL);
 '''
 
 class WorldError(Exception):
@@ -231,10 +233,26 @@ class World:
             db.init_db() # additive migrations; foreign flowers excluded from discovery backfill
         return path
 
-    def render_dashboard(self, token, *, browser=False):
+    @contextmanager
+    def _solo_snapshot(self, c, pid, folder):
+        row = c.execute("SELECT save FROM solo_balconies WHERE player_id=?", (pid,)).fetchone()
+        path = Path(folder) / "solo.sqlite3"
+        if row:
+            path.write_bytes(zlib.decompress(row["save"]))
+        with db.using_database(path):
+            db.init_db()
+            yield path
+
+    def render_dashboard(self, token, *, browser=False, private=False):
         with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
             c.execute("BEGIN")
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
+            if private:
+                with self._solo_snapshot(c, actor["id"], folder) as path, closing(sqlite3.connect(path)) as local:
+                    return dashboard.render(
+                        local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
+                        private_speed=solo.get_game_speed()["speed"],
+                    )
             now = self._read_clock(c)
             path = self._load(c, now, actor["id"], folder)
             with self._using(c, now, path), closing(sqlite3.connect(path)) as local:
@@ -242,13 +260,17 @@ class World:
                     local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
                 )
 
-    def _save(self,c,pid,path):
+    def _save(self,c,pid,path,*,private=False):
         # Consistent snapshot, including any future journal mode changes.
         source=sqlite3.connect(path)
         out=sqlite3.connect(':memory:')
         try:
             source.backup(out)
             blob=zlib.compress(out.serialize(),3)
+            if private:
+                c.execute("INSERT INTO solo_balconies VALUES(?,?) ON CONFLICT(player_id) "
+                          "DO UPDATE SET save=excluded.save", (pid, blob))
+                return
             next_due=out.execute("SELECT min(s.due) FROM consignments s JOIN bouquets b ON b.id=s.bouquet_id WHERE b.status='listed' AND s.settled IS NULL").fetchone()[0]
         finally:
             out.close();source.close()
@@ -417,6 +439,15 @@ class World:
     def _validate_action(self,path,c,now,action,args):
         require(action not in {'set_game_speed','configure_balcony'},'联机统一花历和基础场地，不允许更改倍速或免费扩大阳台')
         require(action!='purchase_market_report','联机行情在 world_market 免费查看，不需要付费购买报告')
+        tool, values = self._tool_arguments(action, args)
+        if action=='get_game_speed':return world_result(now)
+        if action=='cross_flowers':
+            with db.connect() as local:
+                require(not local.execute('SELECT 1 FROM flowers f JOIN received_flower_origins g ON f.plant_id=g.plant_id WHERE f.id IN (?,?)',(values['first_id'],values['second_id'])).fetchone(),'收到的花只作鲜花或纪念，不能当作亲手育种材料')
+        return tool.fn(**values)
+
+    def _tool_arguments(self, action, args):
+        require(isinstance(action, str), "指令名无效")
         require(isinstance(args,dict),'参数必须为对象')
         require(len(json_safe(args))<=100000,'参数过大')
         tool=solo.mcp._tool_manager.get_tool(action)
@@ -429,12 +460,24 @@ class World:
         for k,v in values.items():
             if (k.endswith('pot_id') or k=='pot_id') and v is not None:require(v>0,'无效花盆')
             if isinstance(v,(int,float)) and not isinstance(v,bool):require(math.isfinite(v) and abs(v)<=1e7,'数值超出允许范围')
-        if action=='get_game_speed':return world_result(now)
-        if action=='cross_flowers':
-            with db.connect() as local:
-                require(not local.execute('SELECT 1 FROM flowers f JOIN received_flower_origins g ON f.plant_id=g.plant_id WHERE f.id IN (?,?)',(values['first_id'],values['second_id'])).fetchone(),'收到的花只作鲜花或纪念，不能当作亲手育种材料')
-        result=tool.fn(**values)
-        return result
+        return tool, values
+
+    def solo_call(self, token, action, args=None, request_id=None, *, browser=False):
+        if browser:
+            require(action == "set_game_speed", "网页只支持设置单机倍速")
+        tool, values = self._tool_arguments(action, {} if args is None else args)
+        with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN IMMEDIATE")
+            actor = self.browser_actor(c, token) if browser else self._actor(c, token)
+            pid = actor["id"]
+
+            def execute():
+                with self._solo_snapshot(c, pid, folder) as path:
+                    result = tool.fn(**values)
+                    self._save(c, pid, path, private=True)
+                    return result
+
+            return self._once(c, pid, request_id, json_safe(["solo_call", action, values]), execute)
 
     def call(self,token,action,args=None,request_id=None):
         args={} if args is None else args
@@ -732,16 +775,23 @@ def world_gardens(limit:int=30,offset:int=0)->dict:
     return world().list_gardens(limit,offset)
 
 @mcp.tool()
-def world_actions(query:str='',limit:int=35,offset:int=0)->dict:
-    """按名称或中文说明搜索原有园艺指令、参数；可分页，默认35项。"""
-    items=[dict(action=t.name,description=t.description,parameters=t.parameters) for t in solo.mcp._tool_manager.list_tools() if t.name not in ('set_game_speed','configure_balcony','purchase_market_report') and (query.casefold() in (t.name+' '+t.description).casefold())]
+def world_actions(query:str='',limit:int=35,offset:int=0,balcony:Literal["world","solo"]="world")->dict:
+    """查找园艺指令。默认联机；balcony=solo 查询单机指令，包括调整倍速。"""
+    excluded = ("set_game_speed", "configure_balcony", "purchase_market_report") if balcony == "world" else ()
+    items=[dict(action=t.name,description=t.description,parameters=t.parameters) for t in solo.mcp._tool_manager.list_tools() if t.name not in excluded and (query.casefold() in (t.name+' '+t.description).casefold())]
     start=max(0,offset);end=start+max(1,min(100,limit))
     return dict(total=len(items),actions=items[start:end],next_offset=end if end<len(items) else None)
 
 @mcp.tool()
 def world_call(player_key:str,action:str,args:dict|None=None,request_id:str|None=None)->dict|list:
-    """通过玩家钥匙执行自己的园艺指令。request_id可用于防止超时重试重复扣款。"""
+    """执行联机阳台的园艺指令。request_id可用于防止超时重试重复扣款。"""
     return response(world().call,player_key,action,args,request_id)
+
+
+@mcp.tool()
+def solo_call(player_key: str, action: str, args: dict | None = None, request_id: str | None = None) -> dict | list:
+    """操作当前账号独立的单机阳台。set_game_speed 支持 0、1、5、10 倍速；联机社交使用 world_*。"""
+    return response(world().solo_call, player_key, action, args, request_id)
 
 @mcp.tool()
 def world_visit(player_key:str,target_id:str|int)->dict:

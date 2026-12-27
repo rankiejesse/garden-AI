@@ -11,7 +11,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from .dashboard import STYLE
+from .dashboard import SPEEDS, STYLE, speed_field
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
@@ -74,6 +74,7 @@ FORMS = {
     "register": ("注册园丁", NAME + password_field(new=True), "注册并领取编号"),
     "claim": ("认领已有园丁", OLD_KEY + password_field(new=True), "设置密码并认领"),
     "link": ("重新生成 MCP 链接", password_field(), "生成新链接"),
+    "solo": ("设置单机倍速", speed_field(1), "保存倍速"),
 }
 NAV = '<p><a href="/">登录</a> · <a href="/register">注册</a> · <a href="/claim">认领已有园丁</a></p>'
 
@@ -137,9 +138,17 @@ def register_pages(mcp, world, world_error):
     @mcp.custom_route("/claim", methods=["GET", "POST"])
     @mcp.custom_route("/link", methods=["GET", "POST"])
     @mcp.custom_route("/logout", methods=["POST"])
+    @mcp.custom_route("/solo", methods=["GET", "POST"])
     async def account(request: Request):
         action = request.url.path.lstrip("/")
         if request.method == "GET":
+            if action == "solo":
+                try:
+                    html = await run(world().render_dashboard, request.cookies.get(COOKIE, ""),
+                                     browser=True, private=True)
+                except world_error:
+                    return RedirectResponse("/", 303, headers=HEADERS)
+                return HTMLResponse(html, headers=FORM_HEADERS)
             if action == "link":
                 try:
                     token, pid = await run(world().current_mcp_link, request.cookies.get(COOKIE, ""))
@@ -186,6 +195,12 @@ def register_pages(mcp, world, world_error):
         name, password = fields.get("name", ""), fields.get("password", "")
         try:
             current = world()
+            if action == "solo":
+                speed = fields.get("speed", "")
+                if speed not in {str(value) for value in SPEEDS}:
+                    return show_form(action, "请选择暂停、1 倍、5 倍或 10 倍。", 400)
+                await run(current.solo_call, session, "set_game_speed", {"speed": int(speed)}, browser=True)
+                return RedirectResponse("/solo", 303, headers=HEADERS)
             if action == "link":
                 token, pid = await run(current.rotate_mcp_link, session, password)
                 return link_page(request, token, pid)
