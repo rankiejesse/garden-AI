@@ -13,7 +13,7 @@ from .db import init_db, connect
 from .catalog import SPECIES, ITEMS
 from .plant_health import ISSUES, active_issue_effects
 from .bouquet_catalog import BOUQUETS, bouquet_quote
-from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
+from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden, BLOOM_BOOST_MAX_HOURS, BLOOM_BOOST_EXTRA_RATE
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
@@ -1184,7 +1184,7 @@ def water_plant(plant_id: int, amount_ml: float) -> dict:
 
 @mcp.tool()
 def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutrient_balanced") -> dict:
-    """施用均衡肥或促花肥；同时影响植株营养、土壤NPK与盐分。"""
+    """补充植株营养与土壤NPK；促花液另提供最多72游戏小时的1.5倍适宜状态花期推进。"""
     if amount_ml<=0: return {"ok":False,"error":"用量必须大于零"}
     if nutrient_item_id not in ("nutrient_balanced","nutrient_bloom"): return {"ok":False,"error":"不支持的肥料类型"}
     with connect() as c:
@@ -1211,10 +1211,15 @@ def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutri
                  f"{nutrient_item_id} {amount_ml:g}ml；补充NPK并增加盐分",now_utc().isoformat()))
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(amount_ml/100,nutrient_item_id))
         new_nutrients=min(100,float(p["nutrients"])+amount_ml*plant_gain)
-        c.execute("UPDATE plants SET nutrients=? WHERE id=?",(new_nutrients,plant_id))
+        boost = float(p["bloom_boost_hours"])
+        if nutrient_item_id == "nutrient_bloom":
+            boost = min(BLOOM_BOOST_MAX_HOURS, boost + dose*BLOOM_BOOST_MAX_HOURS)
+        c.execute("UPDATE plants SET nutrients=?,bloom_boost_hours=? WHERE id=?",(new_nutrients,boost,plant_id))
         return {"ok":True,"plant_id":plant_id,"used_ml":amount_ml,"fertilizer":nutrient_item_id,
                 "plant_nutrients":round(new_nutrients,2),"soil_npk_updated":bool(batch),
-                "soil_salinity_increase":round(.9*dose,2) if batch else 0}
+                "soil_salinity_increase":round(.9*dose,2) if batch else 0,
+                "bloom_boost": {"remaining_game_hours":round(boost,2),
+                                "rate_when_eligible":1+BLOOM_BOOST_EXTRA_RATE if boost>0 else 1}}
 
 @mcp.tool()
 def flush_soil(pot_id: int, water_l: float) -> dict:
@@ -1270,6 +1275,9 @@ def inspect_plant(plant_id: int) -> dict:
         result["growth_feedback"]=growth_snapshot(c,result,result["color"],now_utc())
         result["lifespan_days"]=LIFESPANS.get(result["species_id"])
         result["holding_flowers"]=bool(result["alive"] and result["flower_count"])
+        result["bloom_boost"] = {"remaining_game_hours":round(float(result["bloom_boost_hours"]),2),
+                                "rate_when_eligible":1+BLOOM_BOOST_EXTRA_RATE if result["bloom_boost_hours"]>0 else 1,
+                                "gained_game_hours":round(float(result["bloom_bonus_hours"]),2)}
         result["is_isolated"]=bool(result.get("is_isolated",0))
         result["recovery_status"]={
             "recovery_progress":round(float(result.get("recovery_progress",0)),2),
