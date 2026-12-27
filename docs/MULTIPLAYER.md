@@ -1,0 +1,53 @@
+# 《阳台花事》联机版 · 开发分支
+
+这是独立、可自托管的 **异步 MCP 共享世界**，不是要求多名玩家同时在线的实时房间。目前为首个可运行原型，不是已经部署的公共服务器。保留原单机入口 `flower-garden`、原数据库和原存档；联机另开账号，从200花币和同样的起始道具出发，**不导入单机金币、存档、图鉴或物资**。
+
+## 花历与规则
+
+- 建服时为花历1年3月1日 00:00（北京时间）；全服同一个持续运行的10倍速时钟。真实2小时24分=花历1天，离线也走时。服务重启不会重置或让花历倒退。玩家不能暂停/变速；免费阳台的面积不能通过配置无限扩大。季节、节日、昼夜按同一花历；内部使用公历年份供原有季节规则运算。
+- **偷花**：每位玩家每个花历日，全服合计最多成功偷一朵其他园丁植株上实际开放的花。不需对方同意、不需好友关系。失败（无花、仓满）不扣次数。主人少一朵实际鲜花，偷花者得到对应品种、花色和原评分的鲜花；双方均可查看事件。并发争抢最后一朵只会成功一次。
+- **互访和互助**：公开显示实际可见的活株、已开花花色及蜂群是否活跃。帮浇水免费，单个访客/植株/花历日一次，最多200ml且只补至75%，避免损害别人的花。帮喂蜂消耗帮助者的一份糖，持续5花历日；目标无蜂群、已有糖时不扣糖。没有好友门槛。
+- **好友赠花**：申请/接受建立双向好友，可解除。送一朵尚新鲜且未使用的自有库存花，接收方必须有空仓位；花朵保留原采收时间、花色、评分与原始来源，不会因为赠送而刷新保鲜期。收到（包括偷到）的鲜花可以正常用于纪念干花、花束与售卖，但不解锁花卉/花色/稀有色图鉴，也不能作为亲手育种用的亲本。干花档案显示来源、赠送者和获得方式。接收者自己种出并开花才是真正发现。
+- **共享市场**：花材、蜂蜜按全服最近7个花历日的实际成交数量计算供需；每成交1件，该商品基础报价降低2.5个百分点，最低55%（鲜花再叠加原有节日溢价）。采花、赠花、偷花本身不计成交。蜂蜜批量卖出也逐件计价，不能绕过降价；已报价并制作的花束沿用原有寄售合同，新的报价使用当前行情。到期寄售不依赖卖家上线：任何玩家下一次访问服务器即结算已到期寄售并更新全服市场。7天窗口滚动恢复，不会永久砸价。公开 `world_market` 免费。
+
+## 启动和连接
+
+Python 3.12+，在本分支目录：`pip install -e .`。
+
+局部开发/单机 MCP 客户端：
+
+```sh
+export FLOWER_GARDEN_WORLD_DB=/path/to/garden-world/world.sqlite3
+flower-garden-world
+```
+
+联网的 MCP Streamable HTTP 模式（本机默认 127.0.0.1:8765，MCP路径 `/mcp`）：
+
+```sh
+export FLOWER_GARDEN_WORLD_DB=/path/to/garden-world/world.sqlite3
+export FLOWER_GARDEN_WORLD_TRANSPORT=streamable-http
+export FLOWER_GARDEN_WORLD_HOST=127.0.0.1
+export FLOWER_GARDEN_WORLD_PORT=8765
+export FLOWER_GARDEN_REGISTRATION_KEY='replace-with-private-invite-key'
+flower-garden-world
+```
+
+真正对外开放时应使用 HTTPS 反向代理、限流、邀请制并按需备份世界数据库；不要把明文玩家钥匙写到仓库或论坛。默认环回地址仅供本机连接。本分支不会自行租服务器、修改域名或覆盖已有游戏服务。
+
+## MCP 工具
+
+- `world_register(name, registration_key?)`：返回永久账号编号与**仅此一次显示的玩家钥匙**；请保存在客户端私密配置里。名称唯一。服务管理员可设置全服邀请码；未部署对外注册的邮件或账号找回服务。
+- `world_calendar()`、`world_gardens(limit, offset)`：统一时钟、公开名录。
+- `world_actions(query, limit, offset)`：按原指令名或中文说明搜索原有操作及详细参数，如 `world_actions(query="种植")`。
+- `world_call(player_key, action, args, request_id?)`：执行自己的园艺操作，如 `action="get_garden_status"`、`action="plant_seed", args={"species_id":"marigold","pot_id":1}`。原有绝大多数园艺指令无需重新实现；禁止单机变速、免费改面积、重复购买联机行情报告。`request_id` 是可选重试幂等号；同号不同内容拒绝，不重复扣款。
+- `world_visit(player_key,target_id)`、`world_friend(player_key,target_id,action)`、`world_friends(player_key)`。
+- `world_gift_flower(player_key,target_id,flower_id,request_id?)`、`world_steal_flower(player_key,target_id,plant_id,request_id?)`。
+- `world_water_friend(player_key,target_id,plant_id,request_id?)`、`world_feed_friend(player_key,target_id,request_id?)`。
+- `world_notifications(player_key,limit)`：自己的互助和花朵往来记录；不会返回别人的钥匙、资金或私有存档。
+- `world_market()`：全服供需行情和花历。
+
+## 数据与边界
+
+世界 SQLite 内保存每位园丁独立数据库的压缩快照、账号钥匙哈希、好友、记录、价格和幂等回执。每次请求固定一个花历时刻，内部上下文只指向当前账号隔离的临时 SQLite；跨账号花朵或糖转移以一个世界事务提交，异常回滚双方以及当日额度。公共访问只返回活株的已揭晓花色等必要字段。玩家的原单机数据库不参与该流程。可通过 SQLite 在线备份或停服备份 `world.sqlite3`，恢复后仍延续统一花历。
+
+本原型针对小型自托管世界，所有写操作序列化，未做大规模压力测试、账号恢复/管理后台、公开网页的实时观战，也尚未部署或接入4399。邀请密钥应由管理员保管；每个账号每日限额无法天然识别同一个现实用户注册多个账号。后续若开放给大量玩家，应增加独立邀请、用户鉴权、访问限流及安全审计。原单机正常运行；联机新功能仅存在此分支。

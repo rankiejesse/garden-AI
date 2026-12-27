@@ -71,8 +71,10 @@ def register_seasons(mcp, plant, ledger, clock):
                 "SELECT id,plant_id,species_id,score,harvested_at FROM flowers WHERE status='inventory'")]
             for flower in board["flowers"]:
                 flower["color"] = genes(c,flower["plant_id"])[0]
+                origin=c.execute("SELECT source_garden,sender_garden,transfer_kind FROM received_flower_origins WHERE plant_id=?",(flower["plant_id"],)).fetchone()
+                if origin: flower["received_from"]=dict(origin)
             board["cultivars"] = []
-            for row in c.execute("SELECT * FROM cultivars"):
+            for row in c.execute("SELECT * FROM cultivars WHERE plant_id NOT IN (SELECT plant_id FROM received_flower_origins)"):
                 cultivar = dict(row)
                 if not discovery.has_bloom(c, row["plant_id"]):
                     for key in ("color", "form", "scent", "resistance"):

@@ -1,0 +1,109 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime,timedelta,timezone
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from flower_garden import db, multiplayer as mp
+
+class Multiplayer(unittest.TestCase):
+    def setUp(self):
+        self.tmp=self.enterContext(TemporaryDirectory())
+        self.real=datetime(2026,12,27,tzinfo=timezone.utc)
+        self.path=Path(self.tmp)/'world.db'
+        self.w=mp.World(self.path,lambda:self.real)
+        self.a=self.w.register('甲');self.b=self.w.register('乙');self.c=self.w.register('丙')
+        self.keys={p['player_id']:p['player_key'] for p in (self.a,self.b,self.c)}
+    def call(self,who,action,**args):return self.w.call(self.keys[who],action,args)
+    def raw(self,pid,fn):
+        # Test-only fixtures, never accessible to a public tool.
+        with self.w._transaction() as (c,now),TemporaryDirectory() as folder:
+            path=self.w._load(c,now,pid,folder)
+            with self.w._using(c,now,path),db.connect() as local:result=fn(local,now)
+            self.w._save(c,pid,path)
+            return result
+    def plant(self,pid,flowers=2):
+        pot=self.call(pid,'create_pot',item_id='pot_small')['pot_id']
+        self.assertTrue(self.call(pid,'fill_pot',pot_id=pot,soil_l=2)['ok'])
+        plant=self.call(pid,'plant_seed',species_id='marigold',pot_id=pot)['plant_id']
+        self.raw(pid,lambda c,n:c.execute("UPDATE plants SET stage='flowering',age_hours=240,flower_count=?,water=45 WHERE id=?",(flowers,plant)))
+        return plant
+    def test_clock_isolation_retry_and_restart(self):
+        self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
+        self.real+=timedelta(minutes=144)
+        self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月2日 00:00')
+        self.assertEqual(self.call(1,'get_game_speed'),self.call(2,'get_game_speed'))
+        with self.assertRaises(mp.WorldError):self.call(1,'set_game_speed',speed=0)
+        with self.assertRaises(mp.WorldError):self.call(1,'configure_balcony',floor_area_m2=500)
+        with self.assertRaises(mp.WorldError):self.w.call('bad','get_garden_status')
+        initial=self.call(1,'get_garden_status')['coins'];r=self.w.call(self.keys[1],'buy_item',{'item_id':'pot_small'},'buy1')
+        self.assertEqual(r,self.w.call(self.keys[1],'buy_item',{'item_id':'pot_small'},'buy1'))
+        self.assertEqual(self.call(1,'get_garden_status')['coins'],initial-r['cost'])
+        self.assertEqual(self.call(2,'get_garden_status')['coins'],200)
+        with self.assertRaises(mp.WorldError):self.w.call(self.keys[1],'buy_item',{'item_id':'seed_marigold'},'buy1')
+        self.w=mp.World(self.path,lambda:self.real);self.assertEqual(self.call(1,'get_garden_status')['coins'],initial-r['cost'])
+        self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月2日 00:00')
+        with self.assertRaises(mp.WorldError):self.w.register('甲')
+        with sqlite3.connect(self.path) as c:self.assertNotIn(self.keys[1],str(c.execute('SELECT token_hash FROM players').fetchall()))
+    def test_gift_no_discovery_and_dry_album(self):
+        p=self.plant(1);f=self.call(1,'harvest_flowers',plant_id=p)['flower_ids'][0]
+        with self.assertRaises(mp.WorldError):self.w.transfer_flower(self.keys[1],2,'gift',flower_id=f)
+        self.assertEqual(self.w.friendship(self.keys[1],2)['status'],'pending')
+        self.assertEqual(self.w.friendship(self.keys[2],1,'accept')['status'],'friends')
+        gift=self.w.transfer_flower(self.keys[1],2,'gift',flower_id=f,request_id='g1');self.assertTrue(gift['ok'])
+        self.assertEqual(gift,self.w.transfer_flower(self.keys[1],2,'gift',flower_id=f,request_id='g1'))
+        with self.assertRaises(mp.WorldError):self.w.transfer_flower(self.keys[1],2,'gift',flower_id=f)
+        self.assertEqual(self.call(2,'get_collection')['colors']['unlocked'],0)
+        self.assertEqual(self.call(2,'get_garden_status')['pots'],[])
+        board=self.call(2,'get_season_board');self.assertEqual(board['flowers'][0]['color'],gift['color'])
+        self.assertEqual(board['flowers'][0]['received_from']['source_garden'],'甲')
+        dry=self.call(2,'preserve_flower',flower_id=gift['flower_id'],dedication='甲送来的花')
+        self.assertTrue(dry['ok']);self.assertEqual(self.call(2,'get_dried_flower_album')[0]['source_garden'],'甲')
+        self.w=mp.World(self.path,lambda:self.real);self.assertEqual(self.call(2,'get_collection')['colors']['unlocked'],0)
+    def test_theft_per_day_full_inventory_and_race(self):
+        p=self.plant(1,2);p3=self.plant(3,3)
+        self.assertEqual(self.w.visit(self.keys[2],1)['plants'][0]['flower_count'],2)
+        result=self.w.transfer_flower(self.keys[2],1,'steal',plant_id=p,request_id='s1');self.assertTrue(result['ok'])
+        self.assertEqual(self.w.visit(self.keys[2],1)['plants'][0]['flower_count'],1)
+        with self.assertRaises(mp.WorldError):self.w.transfer_flower(self.keys[2],3,'steal',plant_id=p3)
+        self.real+=timedelta(minutes=144)
+        # Keep fixture flowering at the new day; two visitors compete for one flower.
+        self.raw(1,lambda c,n:c.execute("UPDATE plants SET flower_count=1,last_simulated_at=?,stage='flowering' WHERE id=?",(n.isoformat(),p)))
+        def steal(pid):
+            try:return self.w.transfer_flower(self.keys[pid],1,'steal',plant_id=p)
+            except mp.WorldError:return {'ok':False}
+        with ThreadPoolExecutor(max_workers=2) as ex:results=list(ex.map(steal,[2,3]))
+        self.assertEqual(sum(r['ok'] for r in results),1)
+        self.assertEqual(self.w.visit(self.keys[2],1)['plants'][0]['flower_count'],0)
+        # Recipient's full warehouse: transaction rollback includes the original flower.
+        self.raw(3,lambda c,n:c.execute("UPDATE plants SET flower_count=2,last_simulated_at=?,stage='flowering' WHERE id=?",(n.isoformat(),p3)))
+        p1=self.call(1,'get_garden_status')['plants'][0]['id']
+        self.raw(1,lambda c,n:c.executemany('INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,80)',[(p1,'marigold',n.isoformat())]*20))
+        with self.assertRaisesRegex(mp.WorldError,'仓库空间不足'):self.w.transfer_flower(self.keys[1],3,'steal',plant_id=p3)
+        self.assertEqual(self.w.visit(self.keys[1],3)['plants'][-1]['flower_count'],2)
+    def test_help_and_market(self):
+        p=self.plant(2,3);self.assertTrue(self.w.help(self.keys[1],2,'water',p)['ok'])
+        with self.assertRaises(mp.WorldError):self.w.help(self.keys[1],2,'water',p)
+        self.assertLessEqual(self.w.visit(self.keys[1],2)['plants'][0]['water'],75)
+        self.assertTrue(self.call(2,'buy_item',item_id='beehive')['ok']);self.assertTrue(self.call(2,'install_beehive',x_cm=100,y_cm=100)['ok'])
+        # installed beehive may consume starter sugar; clear its cooldown for fixture.
+        self.raw(2,lambda c,n:c.execute('UPDATE bee_hive SET sugar_until=NULL'))
+        self.assertTrue(self.call(1,'buy_item',item_id='bee_sugar')['ok']);self.assertTrue(self.w.help(self.keys[1],2,'feed')['ok'])
+        self.assertFalse(any(x['item_id']=='bee_sugar' for x in self.call(1,'get_inventory')))
+        before=next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold');self.assertEqual(before['sold_last_7_days'],0)
+        f=self.call(2,'harvest_flowers',plant_id=p)['flower_ids'][0]
+        b=self.call(2,'make_bouquet',flower_ids=[f],recipe_id='single_statement');self.assertTrue(b['ok'],b)
+        with patch('flower_garden.storage.randint',return_value=1):self.assertTrue(self.call(2,'sell_bouquet',bouquet_id=b['bouquet_id'])['ok'])
+        self.real+=timedelta(minutes=145) # seller is offline; world market settles upon any request
+        self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],1)
+        self.call(2,'get_warehouse');self.call(2,'get_warehouse')
+        after=next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold');self.assertEqual(after['sold_last_7_days'],1);self.assertLess(after['market_price'],before['market_price'])
+        self.real+=timedelta(minutes=144*8);self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],0)
+    def test_mcp_entrypoint(self):
+        with patch.object(mp,'_world',self.w):
+            r=asyncio.run(mp.mcp.call_tool('world_calendar',{}));self.assertIn('花历1年',str(r))
+            result=asyncio.run(mp.mcp.call_tool('world_call',{'player_key':self.keys[1],'action':'get_inventory'}));self.assertIn('pot_small',str(result))
+            result=asyncio.run(mp.mcp.call_tool('world_call',{'player_key':self.keys[1],'action':'set_game_speed','args':{'speed':0}}));self.assertIn('不允许',str(result))

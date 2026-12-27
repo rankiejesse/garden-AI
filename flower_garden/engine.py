@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, timedelta
 import sqlite3
+from contextvars import ContextVar
 from .catalog import SPECIES
 from .growth import organ_limits
 from .fair import premiums
@@ -15,7 +16,13 @@ def clock_at(row, real_now):
     game = datetime.fromisoformat(row["game_anchor"])
     return game + timedelta(seconds=max(0, (real_now-anchor).total_seconds())*row["speed"])
 
+WORLD_NOW = ContextVar("garden_world_now", default=None)
+WORLD_SALES = ContextVar("garden_world_sales", default=None)
+
 def now_utc():
+    shared = WORLD_NOW.get()
+    if shared is not None:
+        return shared
     from .db import connect
     real_now = datetime.now(timezone.utc)
     with connect() as c:
@@ -402,6 +409,21 @@ def harvest_score(species_id, health, damage=0.0, openness=85.0, form=85.0, colo
 def market_price(species_id, conn):
     base = float(SPECIES[species_id]["base_flower_price"])
     since = (now_utc()-timedelta(days=7)).isoformat()
-    count = conn.execute("SELECT COUNT(*) n FROM flowers WHERE species_id=? AND harvested_at>=?",
-                         (species_id, since)).fetchone()["n"]
+    shared = WORLD_SALES.get()
+    count = shared("flower:" + species_id) if shared is not None else conn.execute(
+        "SELECT COUNT(*) n FROM flowers WHERE species_id=? AND harvested_at>=?", (species_id, since)).fetchone()["n"]
     return round(base*premiums(now_utc()).get(species_id,1)*max(.55, 1-count*.025), 2)
+
+
+def honey_market_price(kind, base):
+    shared = WORLD_SALES.get()
+    return round(base * max(.55, 1-shared("honey:"+kind)*.025), 2) if shared is not None else base
+
+
+def honey_market_revenue(kind, base, quantity):
+    """In multiplayer large sales also move their own price; no bulk-sale bypass."""
+    shared = WORLD_SALES.get()
+    if shared is None:return round(base*quantity,2)
+    before=shared("honey:"+kind)
+    changing=min(quantity,max(0,18-before))
+    return round(sum(round(base*max(.55,1-(before+i)*.025),2) for i in range(changing))+(quantity-changing)*round(base*.55,2),2)

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS discovery_migrations (
 
 def record_bloom(conn, plant_id, at, source="bloom"):
     """Freeze actual traits at first bloom; a repeat never replaces the record."""
-    if has_bloom(conn, plant_id):
+    if has_bloom(conn, plant_id) or conn.execute("SELECT 1 FROM received_flower_origins WHERE plant_id=?", (plant_id,)).fetchone():
         return False
     from .seasons import genes, LIMITED
     p = conn.execute("SELECT species_id FROM plants WHERE id=?", (plant_id,)).fetchone()
@@ -60,7 +60,7 @@ def backfill(conn):
     rows = conn.execute("""SELECT p.id,p.last_simulated_at, MIN(f.harvested_at) AS harvested
         FROM plants p LEFT JOIN flowers f ON f.plant_id=p.id
         LEFT JOIN flower_discoveries d ON d.plant_id=p.id
-        WHERE d.plant_id IS NULL
+        WHERE d.plant_id IS NULL AND NOT EXISTS (SELECT 1 FROM received_flower_origins g WHERE g.plant_id=p.id)
         GROUP BY p.id HAVING harvested IS NOT NULL OR (p.alive=1 AND p.stage='flowering')
         ORDER BY p.id""").fetchall()
     for p in rows:

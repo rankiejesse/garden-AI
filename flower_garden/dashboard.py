@@ -42,7 +42,7 @@ def render(c):
     plants = list(c.execute("""SELECT p.*,v.name,v.color,v.form,v.scent,v.resistance
                                FROM plants p LEFT JOIN cultivars v ON p.id=v.plant_id
                                WHERE p.uprooted=0 ORDER BY p.id"""))
-    pots = list(c.execute("SELECT * FROM pots ORDER BY id"))
+    pots = list(c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"))
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
     <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="/">刷新存档</a></header>

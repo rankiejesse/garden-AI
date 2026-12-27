@@ -14,6 +14,7 @@ dev = ["pytest>=8.0"]
 
 [project.scripts]
 flower-garden = "flower_garden.server:main"
+flower-garden-world = "flower_garden.multiplayer:main"
 
 [tool.setuptools.packages.find]
 include = ["flower_garden*"]

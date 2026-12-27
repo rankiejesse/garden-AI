@@ -80,7 +80,7 @@ def get_garden_status() -> dict:
     simulate_all()
     with connect() as c:
         pots=[]
-        for row in c.execute("SELECT * FROM pots ORDER BY id"):
+        for row in c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"):
             item=dict(row)
             used,count=_pot_root_space(c,item["id"])
             item["plant_count"]=count
@@ -90,7 +90,7 @@ def get_garden_status() -> dict:
                             for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(item["id"],))]
             pots.append(item)
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
-          "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
+          "plants":[dict(x) for x in c.execute("SELECT * FROM plants WHERE pot_id>0 ORDER BY id")],
           "pots":pots, "irrigation":irrigation.status(c,now_utc()), "bees":bees.status(c,now_utc()),
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
           "seedlings":[{"id":x["id"],"tray_id":x["tray_id"],"cell_index":x["cell_index"],
@@ -463,11 +463,12 @@ def move_beehive(x_cm: float | None = None,y_cm: float | None = None) -> dict:
 
 @mcp.tool()
 def get_honey_catalog() -> list[dict]:
-    """查看可生产的蜂蜜种类、每罐固定售价与已有库存。"""
+    """查看可生产的蜂蜜种类、当前每罐售价与已有库存（单机固定价、联机共享市场浮动）。"""
     simulate_all()
     with connect() as c:
         stocks={r["honey_type"]:r["quantity"] for r in bees.honey_inventory(c)}
-        return [{"honey_type":kind,**item,"quantity":stocks.get(kind,0)}
+        from .engine import honey_market_price
+        return [{"honey_type":kind,**item,"price":honey_market_price(kind,item["price"]),"quantity":stocks.get(kind,0)}
                 for kind,item in bees.honey_catalog().items()]
 
 
@@ -485,7 +486,8 @@ def sell_honey(honey_type: str,quantity: int=1) -> dict:
                          (quantity,honey_type,quantity)).rowcount
         if not changed:return {"ok":False,"error":"库存蜂蜜不足"}
         item=catalog[honey_type]
-        revenue=item["price"]*quantity
+        from .engine import honey_market_revenue
+        revenue=honey_market_revenue(honey_type,item["price"],quantity)
         coins=ledger(c,"honey_sale",f"出售 {item['name']} × {quantity}",revenue)
         return {"ok":True,"honey_type":honey_type,"name":item["name"],"quantity":quantity,
                 "revenue":revenue,"balance":coins}
@@ -1340,8 +1342,10 @@ def get_dried_flower_album(limit: int = 100) -> list[dict]:
     limit=max(1,min(500,int(limit)))
     with connect() as c:
         rows=c.execute("""SELECT d.id AS dried_flower_id,d.flower_id,d.preserved_at,
-            d.dedication,d.image_url,f.plant_id,f.species_id,f.harvested_at,f.score
+            d.dedication,d.image_url,f.plant_id,f.species_id,f.harvested_at,f.score,
+            g.source_garden,g.sender_garden,g.transfer_kind
             FROM dried_flowers d JOIN flowers f ON f.id=d.flower_id
+            LEFT JOIN received_flower_origins g ON g.plant_id=f.plant_id
             ORDER BY d.preserved_at DESC,d.id DESC LIMIT ?""",(limit,)).fetchall()
         return [dict(row) for row in rows]
 

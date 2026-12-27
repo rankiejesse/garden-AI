@@ -1,0 +1,493 @@
+"""An opt-in, server-authoritative asynchronous garden world.
+
+Every command uses a fixed world instant and isolated player saves. SQLite stores
+compressed player databases in the world database, so a transfer, limits, and
+market ledger commit together. No standalone saves are imported or overwritten.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import tempfile
+import unicodedata
+import zlib
+
+from mcp.server.fastmcp import FastMCP
+from pydantic import ValidationError
+from . import db, engine, server as solo, storage, bees
+from .catalog import SPECIES
+from .fair import fresh, premiums
+from .plant_health import active_issue_effects
+from .seasons import genes
+
+CN = timezone(timedelta(hours=8))
+# Game engine retains a normal Gregorian calendar for seasonal rules; presentation
+# uses Flower Year 1, spring 1 March. No player's own clock can change it.
+EPOCH = datetime(2026, 3, 1, tzinfo=CN).astimezone(timezone.utc)
+SPEED = 10
+HIDDEN_POT = -1
+WORLD_DB = Path(os.getenv('FLOWER_GARDEN_WORLD_DB', './world-data/world.sqlite3'))
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS players(id INTEGER PRIMARY KEY, name TEXT NOT NULL, normalized TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, save BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS friendships(a INTEGER NOT NULL REFERENCES players(id), b INTEGER NOT NULL REFERENCES players(id), requester INTEGER NOT NULL REFERENCES players(id), accepted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a,b), CHECK(a<b));
+CREATE TABLE IF NOT EXISTS social_log(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), kind TEXT NOT NULL, day TEXT NOT NULL, ref INTEGER, event_at TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS one_theft_per_day ON social_log(actor,day) WHERE kind='steal';
+CREATE UNIQUE INDEX IF NOT EXISTS one_water_per_target_plant_day ON social_log(actor,target,day,ref) WHERE kind='water';
+CREATE TABLE IF NOT EXISTS pending_market_sellers(seller INTEGER PRIMARY KEY REFERENCES players(id), next_due TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS world_monotonic(id INTEGER PRIMARY KEY CHECK(id=1), last_game TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS market_sales(id INTEGER PRIMARY KEY, seller INTEGER NOT NULL REFERENCES players(id), source TEXT NOT NULL, ref INTEGER NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL CHECK(qty>0), sold_at TEXT NOT NULL, UNIQUE(seller,source,ref));
+CREATE INDEX IF NOT EXISTS market_sales_window ON market_sales(item,sold_at);
+CREATE TABLE IF NOT EXISTS request_results(actor INTEGER REFERENCES players(id), request_id TEXT NOT NULL, signature TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor,request_id));
+'''
+
+class WorldError(Exception):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise WorldError(message)
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def world_result(now):
+    local = now.astimezone(CN)
+    return dict(ok=True, flower_year=local.year-EPOCH.astimezone(CN).year+1,
+                flower_date=f'花历{local.year-EPOCH.astimezone(CN).year+1}年{local.month}月{local.day}日 {local:%H:%M}',
+                game_time=now.isoformat(), speed=SPEED, allowed_speeds=[SPEED],
+                real_minutes_per_flower_day=144, offline_progress=True)
+
+
+def json_safe(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
+class World:
+    def __init__(self, path=WORLD_DB, real_clock=None, registration_key=None):
+        self.path = Path(path)
+        self.real_clock = real_clock or (lambda: datetime.now(timezone.utc))
+        self.registration_key = registration_key
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as c:
+            c.executescript(SCHEMA)
+            c.execute('INSERT OR IGNORE INTO world_clock VALUES(1,?,?)', (self.real_clock().isoformat(), EPOCH.isoformat()))
+
+    def _connect(self):
+        c=sqlite3.connect(self.path, timeout=30)
+        c.row_factory=sqlite3.Row
+        c.execute('PRAGMA foreign_keys=ON')
+        return c
+
+    def _now(self,c):
+        row=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
+        elapsed=max(0,(self.real_clock()-datetime.fromisoformat(row['real_anchor'])).total_seconds())
+        game=datetime.fromisoformat(row['game_anchor'])+timedelta(seconds=elapsed*SPEED)
+        last=c.execute('SELECT last_game FROM world_monotonic WHERE id=1').fetchone()
+        if last:game=max(game,datetime.fromisoformat(last[0]))
+        c.execute('INSERT INTO world_monotonic VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_game=excluded.last_game',(game.isoformat(),))
+        return game
+
+    @contextmanager
+    def _transaction(self):
+        c=self._connect()
+        try:
+            with c:
+                c.execute('BEGIN IMMEDIATE')
+                now=self._now(c)
+                self._settle_due(c,now)
+                yield c, now
+        finally:
+            c.close()
+
+    def _settle_due(self,c,now):
+        # Lazy shared tick: a seller need not log in for matured consignments
+        # to affect every subsequent player's price. Only due saves are loaded.
+        due=c.execute('SELECT seller FROM pending_market_sellers WHERE next_due<=? ORDER BY next_due,seller',(now.isoformat(),)).fetchall()
+        if not due:return
+        with tempfile.TemporaryDirectory() as folder:
+            for row in due:
+                pid=row['seller'];path=self._load(c,now,pid,folder)
+                with self._using(c,now,path):
+                    with db.connect() as local:storage.settle(local,now,solo.ledger)
+                    self._record_sales(c,now,pid)
+                self._save(c,pid,path)
+
+    def _actor(self,c,token):
+        require(isinstance(token,str) and 20<=len(token)<=128,'无效玩家钥匙')
+        row=c.execute('SELECT id,name,created_at FROM players WHERE token_hash=?',(digest(token),)).fetchone()
+        require(row is not None,'无效玩家钥匙')
+        return row
+
+    def _target(self,c,target_id,actor_id):
+        require(type(target_id) is int and target_id!=actor_id,'请选择其他园丁')
+        row=c.execute('SELECT id,name,created_at FROM players WHERE id=?',(target_id,)).fetchone()
+        require(row is not None,'园丁不存在')
+        return row
+
+    def _count(self,c,now,item):
+        return c.execute('SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE item=? AND sold_at>? AND sold_at<=?',(item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
+
+    @contextmanager
+    def _using(self,c,now,path):
+        n=engine.WORLD_NOW.set(now)
+        m=engine.WORLD_SALES.set(lambda item:self._count(c,now,item))
+        try:
+            with db.using_database(path):
+                yield
+        finally:
+            engine.WORLD_SALES.reset(m)
+            engine.WORLD_NOW.reset(n)
+
+    def _load(self,c,now,pid,folder):
+        data=c.execute('SELECT save FROM players WHERE id=?',(pid,)).fetchone()[0]
+        path=Path(folder)/f'{pid}.sqlite3'
+        path.write_bytes(zlib.decompress(data))
+        with self._using(c,now,path):
+            db.init_db() # additive migrations; foreign flowers excluded from discovery backfill
+        return path
+
+    def _save(self,c,pid,path):
+        # Consistent snapshot, including any future journal mode changes.
+        source=sqlite3.connect(path)
+        out=sqlite3.connect(':memory:')
+        try:
+            source.backup(out)
+            blob=zlib.compress(out.serialize(),3)
+            next_due=out.execute("SELECT min(s.due) FROM consignments s JOIN bouquets b ON b.id=s.bouquet_id WHERE b.status='listed' AND s.settled IS NULL").fetchone()[0]
+        finally:
+            out.close();source.close()
+        c.execute('UPDATE players SET save=? WHERE id=?',(blob,pid))
+        if next_due:c.execute('INSERT INTO pending_market_sellers VALUES(?,?) ON CONFLICT(seller) DO UPDATE SET next_due=excluded.next_due',(pid,next_due))
+        else:c.execute('DELETE FROM pending_market_sellers WHERE seller=?',(pid,))
+
+    def _log(self,c,now,actor,target,kind,ref,detail):
+        c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
+                  (actor,target,kind,now.astimezone(CN).date().isoformat(),ref,now.isoformat(),json_safe(detail)))
+
+    def _once(self,c,actor,request_id,signature,run):
+        if request_id is None:
+            return run()
+        require(isinstance(request_id,str) and 1<=len(request_id)<=100,'请求编号长度无效')
+        old=c.execute('SELECT signature,result FROM request_results WHERE actor=? AND request_id=?',(actor,request_id)).fetchone()
+        if old:
+            require(old['signature']==signature,'该请求编号已用于其他动作')
+            return json.loads(old['result'])
+        result=run()
+        c.execute('INSERT INTO request_results VALUES(?,?,?,?)',(actor,request_id,signature,json_safe(result)))
+        return result
+
+    def _record_sales(self,c,now,pid,tool_name=None,result=None):
+        # Record on actual sale/delivery, not merely growing/harvesting or moving gifts.
+        with db.connect() as local:
+            for row in local.execute('''SELECT f.id,f.species_id,s.due AS sold_at FROM flowers f JOIN bouquet_flowers bf ON f.id=bf.flower_id
+              JOIN bouquets b ON bf.bouquet_id=b.id JOIN consignments s ON s.bouquet_id=b.id
+              WHERE b.status='sold' AND s.revenue>0'''):
+                c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
+                          (pid,'flower',row['id'],'flower:'+row['species_id'],1,row['sold_at'] or now.isoformat()))
+            for row in local.execute("SELECT f.id,f.species_id,o.fulfilled_at FROM flowers f LEFT JOIN fulfilled_orders o ON o.flower_id=f.id WHERE f.status='delivered'"):
+                c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
+                          (pid,'flower',row['id'],'flower:'+row['species_id'],1,row['fulfilled_at'] or now.isoformat()))
+            if tool_name=='sell_honey' and isinstance(result,dict) and result.get('ok'):
+                ref=local.execute("SELECT max(id) FROM transactions WHERE kind='honey_sale'").fetchone()[0]
+                c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
+                          (pid,'honey',ref,'honey:'+result['honey_type'],result['quantity'],now.isoformat()))
+
+    def register(self,name,registration_key=None):
+        if self.registration_key is not None:
+            require(isinstance(registration_key,str) and secrets.compare_digest(self.registration_key,registration_key),'注册邀请码错误')
+        require(isinstance(name,str),'名字无效')
+        name=unicodedata.normalize('NFKC',name).strip()
+        require(1<=len(name)<=24 and not any(unicodedata.category(ch).startswith('C') for ch in name),'名字须为1至24字且不含控制字符')
+        normalized=name.casefold()
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            require(not c.execute('SELECT 1 FROM players WHERE normalized=?',(normalized,)).fetchone(),'园丁名已存在')
+            token=secrets.token_urlsafe(32)
+            path=Path(folder)/'new.sqlite3'
+            with self._using(c,now,path):
+                db.init_db()
+                with db.connect() as local:
+                    local.execute('UPDATE account SET created_at=? WHERE id=1',(now.isoformat(),))
+                    anchor=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
+                    local.execute('''CREATE TABLE IF NOT EXISTS garden_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL, speed INTEGER NOT NULL CHECK(speed IN (0,1,5,10)))''')
+                    local.execute('INSERT OR REPLACE INTO garden_clock VALUES(1,?,?,?)',(anchor['real_anchor'],anchor['game_anchor'],SPEED))
+            pid=c.execute('INSERT INTO players(name,normalized,token_hash,created_at,save) VALUES(?,?,?,?,?)',(name,normalized,digest(token),now.isoformat(),b'')).lastrowid
+            self._save(c,pid,path)
+            return dict(ok=True,player_id=pid,name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
+
+    def calendar(self):
+        with self._transaction() as (c,now):return world_result(now)
+
+    def list_gardens(self,limit=30,offset=0):
+        with self._transaction() as (c,now):
+            rows=c.execute('SELECT id AS player_id,name,created_at FROM players ORDER BY id LIMIT ? OFFSET ?',(max(1,min(100,int(limit))),max(0,int(offset)))).fetchall()
+            return dict(ok=True,gardens=[dict(r) for r in rows],total=c.execute('SELECT count(*) FROM players').fetchone()[0],calendar=world_result(now))
+
+    def _validate_action(self,path,c,now,action,args):
+        require(action not in {'set_game_speed','configure_balcony'},'联机统一花历和基础场地，不允许更改倍速或免费扩大阳台')
+        require(action!='purchase_market_report','联机行情在 world_market 免费查看，不需要付费购买报告')
+        require(isinstance(args,dict),'参数必须为对象')
+        require(len(json_safe(args))<=100000,'参数过大')
+        tool=solo.mcp._tool_manager.get_tool(action)
+        require(tool is not None,'未知园艺指令')
+        require(not (set(args)-set(tool.fn_metadata.arg_model.model_fields)),'未知参数')
+        try:
+            values=tool.fn_metadata.arg_model.model_validate(args,strict=True).model_dump()
+        except ValidationError as exc:
+            raise WorldError('参数类型或必填字段错误：'+str(exc.errors(include_url=False,include_input=False))) from None
+        for k,v in values.items():
+            if (k.endswith('pot_id') or k=='pot_id') and v is not None:require(v>0,'无效花盆')
+            if isinstance(v,(int,float)) and not isinstance(v,bool):require(math.isfinite(v) and abs(v)<=1e7,'数值超出允许范围')
+        if action=='get_game_speed':return world_result(now)
+        if action=='cross_flowers':
+            with db.connect() as local:
+                require(not local.execute('SELECT 1 FROM flowers f JOIN received_flower_origins g ON f.plant_id=g.plant_id WHERE f.id IN (?,?)',(values['first_id'],values['second_id'])).fetchone(),'收到的花只作鲜花或纪念，不能当作亲手育种材料')
+        result=tool.fn(**values)
+        return result
+
+    def call(self,token,action,args=None,request_id=None):
+        args={} if args is None else args
+        require(isinstance(action,str),'指令名无效')
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token);pid=actor['id']
+            def execute():
+                path=self._load(c,now,pid,folder)
+                with self._using(c,now,path):
+                    result=self._validate_action(path,c,now,action,args)
+                    self._record_sales(c,now,pid,action,result)
+                self._save(c,pid,path)
+                return result
+            return self._once(c,pid,request_id,json_safe(['call',action,args]),execute)
+
+    def visit(self,token,target_id):
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            a=self._actor(c,token);target=self._target(c,target_id,a['id']);p=self._load(c,now,target_id,folder)
+            with self._using(c,now,p):
+                engine.simulate_all()
+                with db.connect() as local:
+                    plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id'])) for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
+                    hive=bees.status(local,now)
+            self._save(c,target_id,p)
+            return dict(ok=True,player_id=target_id,name=target['name'],plants=plants,bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+
+    def friendship(self,token,target_id,action='request'):
+        with self._transaction() as (c,now):
+            actor=self._actor(c,token);self._target(c,target_id,actor['id']);pid=actor['id'];a,b=sorted((pid,target_id))
+            row=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
+            if action=='request':
+                if row is None:c.execute('INSERT INTO friendships VALUES(?,?,?,0)',(a,b,pid))
+                elif row['requester']!=pid:c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
+            elif action=='accept':
+                require(row is not None and row['requester']!=pid,'没有对方的好友申请')
+                c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
+            elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
+            else:raise WorldError('请选择 request、accept 或 remove')
+            new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
+            return dict(ok=True,status='removed' if new is None else 'friends' if new['accepted'] else 'pending')
+
+    def friends(self,token):
+        with self._transaction() as (c,now):
+            a=self._actor(c,token)['id'];rows=c.execute('''SELECT p.id AS player_id,p.name,f.accepted,f.requester FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END WHERE f.a=? OR f.b=?''',(a,a,a)).fetchall()
+            return dict(ok=True,friends=[dict(player_id=r['player_id'],name=r['name'],status='friends' if r['accepted'] else 'sent' if r['requester']==a else 'received') for r in rows])
+
+    def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id):
+        # A dead, uprooted archival parent retains exact traits for ordinary flower
+        # tools. It is not a growable plant, visible pot, or discovered cultivar.
+        require(storage.storage(local,now)['available']>=1,'接收方仓库空间不足，花朵未转移')
+        local.execute("INSERT OR IGNORE INTO pots(id,item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm) VALUES(-1,'received_archive',0,0,100,0,-10000,-10000)")
+        pid=local.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,alive,uprooted,stage) VALUES(?,?,?,?,0,1,'dead')",(flower['species_id'],HIDDEN_POT,flower['harvested_at'],now.isoformat())).lastrowid
+        local.execute('INSERT INTO cultivars VALUES(?,?,?,?,?,?,NULL,NULL)',(pid,SPECIES[flower['species_id']]['name'],*traits))
+        local.execute('INSERT INTO received_flower_origins VALUES(?,?,?,?,?,?)',(pid,source_name,source_id,kind,sender_name,now.isoformat()))
+        fid=local.execute('INSERT INTO flowers(plant_id,species_id,harvested_at,score,freshness) VALUES(?,?,?,?,?)',(pid,flower['species_id'],flower['harvested_at'],flower['score'],flower['freshness'])).lastrowid
+        return dict(flower_id=fid,species_id=flower['species_id'],color=traits[0],score=fresh(flower,now)['score'],source_garden=source_name,from_garden=sender_name,discovery_unlocked=False)
+
+    def transfer_flower(self,token,target_id,kind,flower_id=None,plant_id=None,request_id=None):
+        require(kind in ('gift','steal'),'无效转移方式')
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token);other=self._target(c,target_id,actor['id']);pid=actor['id']
+            def execute():
+                if kind=='gift':
+                    a,b=sorted((pid,target_id));require(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone(),'仅已互为好友才能赠花')
+                    require(type(flower_id) is int and flower_id>0,'需指定库存鲜花编号')
+                    sender,recipient=actor,other
+                else:
+                    require(type(plant_id) is int and plant_id>0,'需指定对方正在开花的植株编号')
+                    require(not c.execute("SELECT 1 FROM social_log WHERE actor=? AND kind='steal' AND day=?",(pid,now.astimezone(CN).date().isoformat())).fetchone(),'今日已经偷过一朵花，明天再来吧')
+                    sender,recipient=other,actor
+                src=self._load(c,now,sender['id'],folder);dst=self._load(c,now,recipient['id'],folder)
+                with self._using(c,now,src),db.connect() as local:
+                    if kind=='gift':
+                        row=local.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'",(flower_id,)).fetchone()
+                        require(row is not None and fresh(row,now)['score']>0,'鲜花不存在、已使用或已枯萎')
+                        flower=dict(row);local.execute("UPDATE flowers SET status='gifted' WHERE id=?",(flower_id,))
+                    else:
+                        row=local.execute('SELECT * FROM plants WHERE id=? AND alive=1 AND uprooted=0',(plant_id,)).fetchone()
+                        require(row is not None,'植株不存在或已经死亡')
+                        engine.simulate_plant(local,row,now)
+                        row=local.execute('SELECT * FROM plants WHERE id=?',(plant_id,)).fetchone()
+                        require(row['alive'] and row['stage']=='flowering' and row['flower_count']>0,'对方没有可摘的鲜花')
+                        variation=((plant_id*17+(row['flower_count']-1)*13)%15)-7
+                        damage=active_issue_effects(local,plant_id)['flower_damage']
+                        score=engine.harvest_score(row['species_id'],row['health'],damage=min(100,max(0,8-variation)+damage),openness=82+variation-.20*damage,form=84+variation-.25*damage,color=86+variation-.15*damage,size=80+variation)
+                        fid=local.execute("INSERT INTO flowers(plant_id,species_id,harvested_at,score,status) VALUES(?,?,?,?,'stolen')",(plant_id,row['species_id'],now.isoformat(),score)).lastrowid
+                        local.execute('UPDATE plants SET flower_count=flower_count-1 WHERE id=?',(plant_id,))
+                        flower=dict(local.execute('SELECT * FROM flowers WHERE id=?',(fid,)).fetchone())
+                    traits=genes(local,flower['plant_id']);origin=local.execute('SELECT * FROM received_flower_origins WHERE plant_id=?',(flower['plant_id'],)).fetchone()
+                    source_name=origin['source_garden'] if origin else sender['name'];source_id=origin['source_flower_id'] if origin else flower['id']
+                with self._using(c,now,dst),db.connect() as local:
+                    storage.settle(local,now,solo.ledger)
+                    result=self._receive(local,now,flower,traits,source_name,sender['name'],kind,source_id)
+                with self._using(c,now,dst):self._record_sales(c,now,recipient['id'])
+                self._save(c,sender['id'],src);self._save(c,recipient['id'],dst)
+                self._log(c,now,pid,target_id,kind,flower['id'],result)
+                return dict(ok=True,**result)
+            return self._once(c,pid,request_id,json_safe([kind,target_id,flower_id,plant_id]),execute)
+
+    def help(self,token,target_id,kind,plant_id=None,request_id=None):
+        require(kind in ('water','feed'),'无效互助类型')
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token);self._target(c,target_id,actor['id']);pid=actor['id']
+            def execute():
+                target=self._load(c,now,target_id,folder)
+                if kind=='water':
+                    require(type(plant_id) is int and plant_id>0,'需指定植株')
+                    require(not c.execute("SELECT 1 FROM social_log WHERE actor=? AND target=? AND ref=? AND day=? AND kind='water'",(pid,target_id,plant_id,now.astimezone(CN).date().isoformat())).fetchone(),'今日已经给这株花浇过水')
+                    with self._using(c,now,target),db.connect() as local:
+                        p=local.execute('SELECT * FROM plants WHERE id=? AND alive=1 AND uprooted=0',(plant_id,)).fetchone();require(p is not None,'植株不存在或已经死亡')
+                        engine.simulate_plant(local,p,now);p=local.execute('SELECT * FROM plants WHERE id=?',(plant_id,)).fetchone();require(p['alive'],'植物已死亡')
+                        require(p['water']<75,'水分已经充足，不必浇水')
+                        amount=min(200,(75-float(p['water']))/solo.irrigation.WATER_PER_ML)
+                        local.execute('UPDATE plants SET water=? WHERE id=?',(float(p['water'])+amount*solo.irrigation.WATER_PER_ML,plant_id))
+                        result=dict(ok=True,plant_id=plant_id,water_ml=round(amount,2),water=round(float(p['water'])+amount*solo.irrigation.WATER_PER_ML,2))
+                else:
+                    own=self._load(c,now,pid,folder)
+                    with self._using(c,now,own),db.connect() as local:
+                        require(local.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='bee_sugar' AND quantity>=1").rowcount==1,'你的糖库存不足')
+                    with self._using(c,now,target):
+                        with db.connect() as local:
+                            local.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES('bee_sugar',0)")
+                            local.execute("UPDATE inventory SET quantity=quantity+1 WHERE item_id='bee_sugar'")
+                        result=solo.feed_bees();require(result.get('ok'),result.get('error','无法喂蜂'))
+                    self._save(c,pid,own)
+                    # No private target stocks/balance in a helper response.
+                    result=dict(ok=True,sugar_used=1,sugar_until=result['hive']['sugar_until'])
+                self._save(c,target_id,target);self._log(c,now,pid,target_id,kind,plant_id,result);return result
+            return self._once(c,pid,request_id,json_safe([kind,target_id,plant_id]),execute)
+
+    def notifications(self,token,limit=30):
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)['id'];rows=c.execute('''SELECT l.id,l.kind,l.event_at,l.detail,a.name AS actor,b.name AS target FROM social_log l JOIN players a ON a.id=l.actor JOIN players b ON b.id=l.target WHERE actor=? OR target=? ORDER BY l.id DESC LIMIT ?''',(pid,pid,max(1,min(100,int(limit))))).fetchall()
+            return dict(ok=True,events=[dict(dict(r),detail=json.loads(r['detail'])) for r in rows])
+
+    def market(self):
+        with self._transaction() as (c,now):
+            rows=[]
+            for kind,catalog,prefix in [('flower',SPECIES,'flower:'),('honey',bees.honey_catalog(),'honey:')]:
+                for key,item in catalog.items():
+                    base=item['base_flower_price'] if kind=='flower' else item['price'];count=self._count(c,now,prefix+key);mult=max(.55,1-count*.025);premium=premiums(now).get(key,1) if kind=='flower' else 1
+                    rows.append(dict(item_id=prefix+key,name=item['name'],base_price=base,sold_last_7_days=count,market_price=round(base*mult*premium,2),supply_multiplier=round(mult,3)))
+            return dict(ok=True,window_flower_days=7,minimum_multiplier=.55,items=rows,calendar=world_result(now))
+
+
+mcp=FastMCP('阳台花事联机世界',host=os.getenv('FLOWER_GARDEN_WORLD_HOST','127.0.0.1'),port=int(os.getenv('FLOWER_GARDEN_WORLD_PORT','8765')))
+_world=None
+
+def world():
+    global _world
+    if _world is None:_world=World(registration_key=os.getenv('FLOWER_GARDEN_REGISTRATION_KEY'))
+    return _world
+
+def response(fn,*args,**kwargs):
+    try:return fn(*args,**kwargs)
+    except WorldError as exc:return dict(ok=False,error=str(exc))
+    except (ValueError,TypeError,OverflowError) as exc:return dict(ok=False,error='请求参数无效')
+
+@mcp.tool()
+def world_register(name:str,registration_key:str|None=None)->dict:
+    """注册一个新的联机阳台，返回一次性的玩家钥匙；不同于单机存档。"""
+    return response(world().register,name,registration_key)
+
+@mcp.tool()
+def world_calendar()->dict:
+    """所有园丁共用的10倍速花历，不能暂停或更改。"""
+    return world().calendar()
+
+@mcp.tool()
+def world_gardens(limit:int=30,offset:int=0)->dict:
+    """查看公开园丁编号及昵称，不返回账户钥匙或私有存档。"""
+    return world().list_gardens(limit,offset)
+
+@mcp.tool()
+def world_actions(query:str='',limit:int=35,offset:int=0)->dict:
+    """按名称或中文说明搜索原有园艺指令、参数；可分页，默认35项。"""
+    items=[dict(action=t.name,description=t.description,parameters=t.parameters) for t in solo.mcp._tool_manager.list_tools() if t.name not in ('set_game_speed','configure_balcony','purchase_market_report') and (query.casefold() in (t.name+' '+t.description).casefold())]
+    start=max(0,offset);end=start+max(1,min(100,limit))
+    return dict(total=len(items),actions=items[start:end],next_offset=end if end<len(items) else None)
+
+@mcp.tool()
+def world_call(player_key:str,action:str,args:dict|None=None,request_id:str|None=None)->dict|list:
+    """通过玩家钥匙执行自己的园艺指令。request_id可用于防止超时重试重复扣款。"""
+    return response(world().call,player_key,action,args,request_id)
+
+@mcp.tool()
+def world_visit(player_key:str,target_id:int)->dict:
+    """串门：只看对方正在生长的植物、已开花花色和蜂群是否需要帮助。"""
+    return response(world().visit,player_key,target_id)
+
+@mcp.tool()
+def world_friend(player_key:str,target_id:int,action:str='request')->dict:
+    """好友申请、接受、解除（request/accept/remove）。互相申请自动成为好友。"""
+    return response(world().friendship,player_key,target_id,action)
+
+@mcp.tool()
+def world_friends(player_key:str)->dict:
+    """自己的好友和待处理申请。"""
+    return response(world().friends,player_key)
+
+@mcp.tool()
+def world_gift_flower(player_key:str,target_id:int,flower_id:int,request_id:str|None=None)->dict:
+    """送好友一朵库存鲜花，保留原始花色、评分与来源；不解锁花色图鉴。"""
+    return response(world().transfer_flower,player_key,target_id,'gift',flower_id,None,request_id)
+
+@mcp.tool()
+def world_steal_flower(player_key:str,target_id:int,plant_id:int,request_id:str|None=None)->dict:
+    """每天最多成功偷一朵别家正在开放的花（全服共享限额，不要求主人授权）。"""
+    return response(world().transfer_flower,player_key,target_id,'steal',None,plant_id,request_id)
+
+@mcp.tool()
+def world_water_friend(player_key:str,target_id:int,plant_id:int,request_id:str|None=None)->dict:
+    """帮别人浇水，每株每天一次、最多200ml，只补到75%避免伤花。"""
+    return response(world().help,player_key,target_id,'water',plant_id,request_id)
+
+@mcp.tool()
+def world_feed_friend(player_key:str,target_id:int,request_id:str|None=None)->dict:
+    """用自己一份糖帮别人续蜂5游戏日；对方有有效糖或无蜂群不会扣糖。"""
+    return response(world().help,player_key,target_id,'feed',None,request_id)
+
+@mcp.tool()
+def world_notifications(player_key:str,limit:int=30)->dict:
+    """自己参与的赠花、偷花、浇水和喂蜂记录；不读其他园丁私人信息。"""
+    return response(world().notifications,player_key,limit)
+
+@mcp.tool()
+def world_market()->dict:
+    """全服花材、蜂蜜最近七个花历日实际销量和价格；销量越多折价，最低55%。"""
+    return world().market()
+
+def main():
+    world()
+    transport=os.getenv('FLOWER_GARDEN_WORLD_TRANSPORT','stdio')
+    if transport not in ('stdio','streamable-http'):raise ValueError('Unsupported multiplayer transport')
+    mcp.run(transport=transport)
+
+if __name__=='__main__':main()

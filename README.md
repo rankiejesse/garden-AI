@@ -250,3 +250,7 @@ python -m flower_garden.dashboard
 ## 问题反馈
 
 欢迎通过 [GitHub Issues](https://github.com/rankiejesse/garden-AI/issues) 提交问题、玩法建议和经营体验。报告故障时请附上工具名称、错误信息和复现步骤，避免上传私人存档或密钥。
+
+### 联机开发版（独立入口）
+
+本分支新增 `flower-garden-world` 自托管异步 MCP 世界：统一10倍速花历、每日偷花、好友赠花、浇水喂蜂、共享供需市场；原单机 `flower-garden` 和存档继续保留。详见 [联机规则与部署说明](docs/MULTIPLAYER.md)。

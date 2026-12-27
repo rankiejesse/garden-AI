@@ -1,4 +1,6 @@
 import sqlite3
+from contextvars import ContextVar
+from contextlib import contextmanager
 from .config import DB_PATH, STARTING_COINS
 from .catalog import ITEMS
 
@@ -129,6 +131,11 @@ CREATE TABLE IF NOT EXISTS flowers (
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
  freshness REAL NOT NULL DEFAULT 100, status TEXT NOT NULL DEFAULT 'inventory', bouquet_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS received_flower_origins (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id),
+ source_garden TEXT NOT NULL, source_flower_id INTEGER NOT NULL, transfer_kind TEXT NOT NULL,
+ sender_garden TEXT NOT NULL, received_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dried_flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  flower_id INTEGER NOT NULL UNIQUE REFERENCES flowers(id),
@@ -186,9 +193,21 @@ from .irrigation import SCHEMA as irrigation_schema
 from .bees import SCHEMA as bee_schema
 SCHEMA += discovery_schema + irrigation_schema + bee_schema
 
+# Multiplayer gateway binds one isolated save per request; the standalone default is unchanged.
+_ACTIVE_DB = ContextVar("flower_garden_db", default=None)
+
+@contextmanager
+def using_database(path):
+    token = _ACTIVE_DB.set(path)
+    try:
+        yield
+    finally:
+        _ACTIVE_DB.reset(token)
+
 def connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = _ACTIVE_DB.get() or DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
