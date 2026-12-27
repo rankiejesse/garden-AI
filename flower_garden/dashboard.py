@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
 
 from .catalog import ITEMS, SPECIES
+from .announcements import ANNOUNCEMENTS
 from .storage import storage
 from .config import DB_PATH
 from .engine import now_utc
@@ -143,6 +144,9 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .notice-dot{display:inline-block;width:.58em;height:.58em;margin-left:.32em;border-radius:50%;background:#c03736;vertical-align:.36em}
 .announcement{border-color:#d6c088;background:#fcf5dc}
 .announcement summary small{margin-right:.5em;color:#76541e}
+.hero-link{position:absolute;top:12px;right:14px;color:#f8f1df;border:1px solid #ffffff55;
+  border-radius:8px;padding:3px 8px;font-size:.78rem;text-decoration:none}
+.hero-link:hover{background:#ffffff20}
 .badge-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .badge-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:20px;
   color:#59411f;background:#f7e9bf;border:1px solid #e5ce8f;font-size:.82rem;font-weight:600}
@@ -219,7 +223,7 @@ def badge_chips(badges):
     ) + '</div>'
 
 
-def badge_page(title, content):
+def badge_page(title, content, *, hero_link=""):
     return (
         '<!doctype html><html lang="zh"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -227,7 +231,7 @@ def badge_page(title, content):
         '<header class="brandbar"><a class="brand" href="/">阳台花事</a>'
         '<nav aria-label="园丁与徽章"><a href="/gardeners">园丁名录</a>'
         '<a href="/badges">我的徽章</a><a href="/">返回联机阳台</a></nav></header>'
-        f'<div class="hero"><div class="botanical" aria-hidden="true"></div><div><h1>{title}</h1></div></div>'
+        f'<div class="hero"><div class="botanical" aria-hidden="true"></div>{hero_link}<div><h1>{title}</h1></div></div>'
         f'{content}</main></html>'
     )
 
@@ -495,7 +499,22 @@ def render_visitor_page(history, *, older_page=False):
     )
 
 
-ANNOUNCEMENT_ID = "announcement:shop-albums-feedback-v1"
+ANNOUNCEMENT_ID = ANNOUNCEMENTS[0]["id"]
+
+
+def render_announcement(notice, *, pinned=False):
+    title = escape(notice["title"])
+    heading = '<small>置顶公告</small> ' if pinned else f'<small>{escape(notice["published_on"])}</small> '
+    paragraphs = "".join(f"<p>{escape(paragraph)}</p>" for paragraph in notice["paragraphs"])
+    links = " · ".join(f'<a href="{escape(link["url"])}">{escape(link["label"])}</a>' for link in notice["links"])
+    return f'<details class="announcement"><summary>{heading}{title}</summary>{paragraphs}<p>{links}</p></details>'
+
+
+def render_announcement_history():
+    return badge_page(
+        "历史公告", "".join(render_announcement(notice) for notice in ANNOUNCEMENTS),
+        hero_link='<a class="hero-link" href="/notifications">返回通知</a>',
+    )
 
 
 def render_notifications(pending, inbox):
@@ -508,20 +527,11 @@ def render_notifications(pending, inbox):
         f'<ol class="visitor-list">{requests}</ol><p>可让 AI 在联机阳台接受好友申请。</p>'
         if requests else '<p>没有待处理的好友申请。</p>'
     )
-    announcement = (
-        '<details class="announcement"><summary><small>置顶公告</small> 近期更新与问题反馈</summary>'
-        '<p>商店和库存可查商品用途。图鉴可以折叠，花盆可以切换紧凑排列，写生画册支持分册横滑。'
-        '每座阳台可额外购买两本画册，每本可收录 100 张作品。</p>'
-        '<p>有问题或发现疑似 Bug，可以在联机阳台给园丁 <b>0000</b> 留言。'
-        '写上遇到问题的功能、当时的操作和报错，方便复查。</p>'
-        '<p>想在自己的机器部署或二次修改，可以查看源码和部署说明。'
-        ' <a href="https://github.com/rankiejesse/garden-AI">GitHub 项目源码</a> · '
-        '<a href="https://github.com/rankiejesse/garden-AI/blob/feature/multiplayer/docs/MULTIPLAYER.md">联机部署说明</a></p>'
-        '</details>'
-    )
+    announcement = render_announcement(ANNOUNCEMENTS[0], pinned=True)
     return badge_page("通知", f'{announcement}<h2>待处理的好友申请</h2>{request_list}'
                       f'<h2>最近的赠花与留言</h2>{render_visitor_events(inbox, empty="没有收到赠花或留言。")}'
-                      '<p><a href="/visitors">查看全部访客活动</a></p>')
+                      '<p><a href="/visitors">查看全部访客活动</a></p>',
+                      hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
 
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,

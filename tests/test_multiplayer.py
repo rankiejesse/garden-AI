@@ -170,7 +170,17 @@ class Multiplayer(unittest.TestCase):
             self.assertIn("&lt;来串门&gt;", inbox)
             self.assertNotIn("<span>来访</span>", inbox)
             self.assertIn('<details class="announcement">', inbox)
+            self.assertIn('<a class="hero-link" href="/announcements">历史公告</a>', inbox)
             self.assertIn("https://github.com/rankiejesse/garden-AI", inbox)
+            archive = client.get("/announcements")
+            self.assertEqual(archive.status_code, 200)
+            self.assertIn("近期更新与问题反馈", archive.text)
+            self.assertNotIn("待处理的好友申请", archive.text)
+            result = client.post("/mcp", headers={"accept":"application/json, text/event-stream"},
+                                 json={"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+                                     "name":"garden_call","arguments":{"action":"list_announcements"}}}).json()["result"]
+            data = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+            self.assertEqual(data["announcements"][0]["contact_player_id"], "0000")
             self.assertNotIn('aria-label="通知，有未读消息"', client.get("/").text)
             self.w.friendship(self.keys[1], host_id, "remove")
             self.w.friendship(self.keys[1], host_id)

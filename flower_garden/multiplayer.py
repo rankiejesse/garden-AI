@@ -31,6 +31,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
+from .announcements import ANNOUNCEMENTS
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -1073,6 +1074,10 @@ def _available_actions(balcony, query="", limit=35, offset=0):
     while catalogue["next_offset"] is not None:
         catalogue = world_actions(query, 100, catalogue["next_offset"], balcony)
         items.extend(catalogue["actions"])
+    announcement_description = "查看置顶和历史公告、更新内容、问题反馈与源码地址"
+    if query.casefold() in ("list_announcements " + announcement_description).casefold():
+        items.append(dict(action="list_announcements", description=announcement_description,
+                          parameters={"type":"object","properties":{}}))
     if balcony == "world":
         for name in SOCIAL_ACTIONS:
             tool = mcp._tool_manager.get_tool(name)
@@ -1093,6 +1098,9 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
                 player_key: str | None = None) -> dict:
     """在当前阳台执行动作。action=list_actions 可搜索指令（args.query/limit/offset）。单机倍速用 set_game_speed，联机社交指令也经这里调用。"""
     def run():
+        if action == "list_announcements":
+            require(not args, "查看公告不需要参数")
+            return {"ok": True, "announcements": list(ANNOUNCEMENTS)}
         current = world()
         balcony = current.active_balcony(player_key)
         values = {} if args is None else dict(args)

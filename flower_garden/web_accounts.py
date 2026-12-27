@@ -11,7 +11,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from .dashboard import SPEEDS, STYLE, render_badge_collection, render_gardeners, render_shop, speed_field
+from .dashboard import SPEEDS, STYLE, render_announcement_history, render_badge_collection, render_gardeners, render_shop, speed_field
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
@@ -170,6 +170,10 @@ def register_pages(mcp, world, world_error):
         except world_error:
             return RedirectResponse("/", 303, headers=HEADERS)
         return HTMLResponse(html, headers=HEADERS)
+
+    @mcp.custom_route("/announcements", methods=["GET"])
+    async def announcements(request: Request):
+        return HTMLResponse(render_announcement_history(), headers=HEADERS)
 
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])
