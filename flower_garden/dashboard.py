@@ -1,4 +1,5 @@
 """Local snapshot viewer. Run python -m flower_garden.dashboard."""
+from base64 import b64encode
 from contextlib import closing
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,12 +28,33 @@ meter{width:70%;accent-color:#598457}p{margin:8px 0}.bed{border-radius:12px;back
 .stem{display:inline-block;width:4px;background:#477554;position:relative;margin:30px 15px 0;vertical-align:bottom}
 .stem:after{content:'';position:absolute;right:2px;bottom:5px;background:#638853;width:17px;height:10px;border-radius:0 100%}
 .stem:before{content:'✿';color:var(--c);position:absolute;top:-30px;left:-14px;font:34px/1 serif}
+.sketch{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#f2f0e7;border-radius:10px;margin-bottom:12px}
+form{max-width:32rem}label,input,button{display:block;font:inherit}
+input,button{border:1px solid #bac9b9;border-radius:8px;padding:9px 12px;margin-top:8px}
+input{width:100%;background:#fffef9}button{background:#254639;color:white;cursor:pointer}
 """
 STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative":"生长",
           "flowering":"开花","dormancy":"休眠","budding":"花苞","senescence":"衰老"}
 
 
-def render(c):
+def render_sketches(c):
+    parts = ["<h2>写生画册</h2><section>"]
+    sketches = []
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='garden_sketches'").fetchone():
+        sketches = c.execute("SELECT title,svg,note,plant_id FROM garden_sketches ORDER BY id DESC").fetchall()
+    if not sketches:
+        parts.append("<article>画册还是空的。可以请 AI 用 upload_garden_sketch 上传一幅写生。</article>")
+    for title, svg, note, plant_id in sketches:
+        image = b64encode(svg.encode("utf-8")).decode("ascii")
+        plant = f"<small>关联植株 #{plant_id}</small>" if plant_id is not None else ""
+        parts.append(
+            f'<article><img class="sketch" loading="lazy" src="data:image/svg+xml;base64,{image}" '
+            f'alt="{escape(title)}"><b>{escape(title)}</b>{plant}<p>{escape(note)}</p></article>'
+        )
+    return "".join(parts) + "</section>"
+
+
+def render(c, *, player_name=None):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -43,10 +65,12 @@ def render(c):
                                FROM plants p LEFT JOIN cultivars v ON p.id=v.plant_id
                                WHERE p.uprooted=0 ORDER BY p.id"""))
     pots = list(c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"))
+    heading = "阳台花事" if player_name is None else f"{escape(player_name)}的阳台"
+    home_label = "刷新存档" if player_name is None else "返回联机入口"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
-    <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="/">刷新存档</a></header>
-    <h1>阳台花事</h1><small>{len(pots)} 盆 · {sum(p['alive'] for p in plants)} 株存活　 当季限定 · {board['name']}</small>
+    <style>{STYLE}</style><main><header><b>花园手记　/　{coins:.2f} 花币</b><a href="/">{home_label}</a></header>
+    <h1>{heading}</h1><small>{len(pots)} 盆 · {sum(p['alive'] for p in plants)} 株存活　 当季限定 · {board['name']}</small>
     <p>{'　'.join(escape(x['name']) for x in assets if x['kind']=='decoration')}</p><section>"""]
     if not pots:
         parts.append("<article>阳台还是空的。用 create_pot 放下第一个花盆吧。</article>")
@@ -151,7 +175,8 @@ def render(c):
     parts.append('</details><details><summary>最近 20 笔流水</summary>')
     for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
         parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
-    return "".join(parts)+'</details><small>读档快照 · 离线生长请在 MCP 内更新</small></main></html>'
+    parts.extend(["</details>", render_sketches(c)])
+    return "".join(parts)+'<small>读档快照 · 离线生长请在 MCP 内更新</small></main></html>'
 
 
 class Handler(BaseHTTPRequestHandler):

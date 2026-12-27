@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from starlette.testclient import TestClient
+
 from flower_garden import db, multiplayer as mp
 
 class Multiplayer(unittest.TestCase):
@@ -34,6 +36,26 @@ class Multiplayer(unittest.TestCase):
         plant=self.call(pid,'plant_seed',species_id='marigold',pot_id=pot)['plant_id']
         self.raw(pid,lambda c,n:c.execute("UPDATE plants SET stage='flowering',age_hours=240,flower_count=?,water=45 WHERE id=?",(flowers,plant)))
         return plant
+
+    def test_dashboard_displays_only_authenticated_players_sketches(self):
+        svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="2"/></svg>'
+        result = self.call(1, "upload_garden_sketch", title="<写生>", svg=svg)
+        self.assertTrue(result["ok"])
+
+        with patch.object(mp, "_world", self.w), TestClient(mp.mcp.streamable_http_app()) as client:
+            self.assertNotIn("&lt;写生&gt;", client.get("/").text)
+            self.assertEqual(client.post("/", data={"player_key": "wrong"}).status_code, 401)
+
+            owner = client.post("/", data={"player_key": self.keys[1]})
+            self.assertEqual(owner.status_code, 200)
+            self.assertEqual(owner.headers["cache-control"], "no-store")
+            self.assertIn("&lt;写生&gt;", owner.text)
+            self.assertIn("data:image/svg+xml;base64,", owner.text)
+            self.assertNotIn(self.keys[1], owner.text)
+
+            other = client.post("/", data={"player_key": self.keys[2]})
+            self.assertEqual(other.status_code, 200)
+            self.assertNotIn("&lt;写生&gt;", other.text)
     def test_clock_isolation_retry_and_restart(self):
         self.assertEqual(self.w.calendar()['flower_date'],'花历1年3月1日 00:00')
         self.assertEqual(self.w.calendar()['speed'],5)

@@ -6,7 +6,7 @@ market ledger commit together. No standalone saves are imported or overwritten.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -18,10 +18,14 @@ import sqlite3
 import tempfile
 import unicodedata
 import zlib
+from urllib.parse import parse_qs
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
-from . import db, engine, server as solo, storage, bees
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import HTMLResponse
+from . import dashboard, db, engine, server as solo, storage, bees
 from .catalog import SPECIES
 from .fair import fresh, premiums
 from .plant_health import active_issue_effects
@@ -119,12 +123,15 @@ class World:
         c.execute('PRAGMA foreign_keys=ON')
         return c
 
-    def _now(self,c):
+    def _read_clock(self, c):
         row=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
         elapsed=max(0,(self.real_clock()-datetime.fromisoformat(row['real_anchor'])).total_seconds())
         game=datetime.fromisoformat(row['game_anchor'])+timedelta(seconds=elapsed*SPEED)
         last=c.execute('SELECT last_game FROM world_monotonic WHERE id=1').fetchone()
-        if last:game=max(game,datetime.fromisoformat(last[0]))
+        return max(game, datetime.fromisoformat(last[0])) if last else game
+
+    def _now(self,c):
+        game = self._read_clock(c)
         c.execute('INSERT INTO world_monotonic VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_game=excluded.last_game',(game.isoformat(),))
         return game
 
@@ -200,6 +207,15 @@ class World:
         with self._using(c,now,path):
             db.init_db() # additive migrations; foreign flowers excluded from discovery backfill
         return path
+
+    def render_dashboard(self, token):
+        with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN")
+            actor = self._actor(c, token)
+            now = self._read_clock(c)
+            path = self._load(c, now, actor["id"], folder)
+            with self._using(c, now, path), closing(sqlite3.connect(path)) as local:
+                return dashboard.render(local, player_name=actor["name"])
 
     def _save(self,c,pid,path):
         # Consistent snapshot, including any future journal mode changes.
@@ -521,6 +537,57 @@ def world():
     global _world
     if _world is None:_world=World(registration_key=os.getenv('FLOWER_GARDEN_REGISTRATION_KEY'))
     return _world
+
+
+PAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
+
+
+def dashboard_login(error="", status=200):
+    message = f'<p role="alert">{error}</p>' if error else ""
+    return HTMLResponse(
+        f"""<!doctype html><html lang="zh"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>阳台花事 · 联机花园</title><style>{dashboard.STYLE}</style>
+        <main><h1>阳台花事</h1><p>用联机园丁的玩家钥匙打开你的阳台和写生画册。</p>
+        {message}<form method="post" action="/">
+        <label for="player-key">玩家钥匙</label>
+        <input id="player-key" name="player_key" type="password" maxlength="128"
+        autocomplete="off" required>
+        <button type="submit">查看我的阳台</button>
+        </form></main></html>""",
+        headers=PAGE_HEADERS,
+        status_code=status,
+    )
+
+
+@mcp.custom_route("/", methods=["GET", "POST"])
+async def world_dashboard(request: Request):
+    if request.method == "GET":
+        return dashboard_login()
+    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+        return dashboard_login("请使用页面表单提交玩家钥匙。", 415)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 2048:
+            return dashboard_login("提交内容过长。", 413)
+        body.extend(chunk)
+    try:
+        fields = parse_qs(body.decode("utf-8"), max_num_fields=4)
+        token = fields.get("player_key", [""])[0]
+        html = await run_in_threadpool(lambda: world().render_dashboard(token))
+    except WorldError:
+        return dashboard_login("玩家钥匙无效。", 401)
+    except ValueError:
+        return dashboard_login("提交内容无效。", 400)
+    return HTMLResponse(html, headers=PAGE_HEADERS)
 
 def response(fn,*args,**kwargs):
     try:return fn(*args,**kwargs)

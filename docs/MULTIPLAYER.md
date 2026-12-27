@@ -39,6 +39,8 @@ flower-garden-world
 
 ## MCP 工具
 
+HTTP 模式中，同一站点的 `/` 是联机看板，`/mcp` 是 AI 客户端的连接地址。浏览器用注册时获得的玩家钥匙打开自己的只读阳台。AI 可通过 `world_call` 调用 `upload_garden_sketch`（参数 `title`、`svg`，可选 `note`、`plant_id`）；重新打开看板即可在写生画册看到作品。画册随各自的存档保存。公网看板应通过 HTTPS 访问。
+
 - `world_register(name, registration_key?)`：返回四位公开账号编号、昵称与**仅此一次显示的玩家钥匙**；请保存在客户端私密配置里。名称唯一。服务管理员可设置全服邀请码；未部署对外注册的邮件或账号找回服务。
 - `world_calendar()`、`world_gardens(limit, offset)`：统一时钟、公开名录。
 - `world_actions(query, limit, offset)`：按原指令名或中文说明搜索原有操作及详细参数，如 `world_actions(query="种植")`。
