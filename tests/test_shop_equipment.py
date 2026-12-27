@@ -37,6 +37,42 @@ def test_shop_catalog_includes_new_balcony_equipment_and_fertilizers():
     assert ITEMS["fertilizer_iron"]["kind"]=="solid_fertilizer"
 
 
+def test_watering_can_targets_plants_and_charges_once_per_pot(tmp_path, monkeypatch):
+    pot, first, _ = _setup(tmp_path, monkeypatch)
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(server, "now_utc", lambda: now)
+    monkeypatch.setattr(engine, "now_utc", lambda: now)
+    with db.connect() as conn:
+        second_pot = conn.execute(
+            "INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2) VALUES('pot_small',2,1,100,225)"
+        ).lastrowid
+        for pid, water in ((pot, 45), (pot, 90), (second_pot, 40)):
+            conn.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,water) "
+                         "VALUES('marigold',?,?,?,?)", (pid, now.isoformat(), now.isoformat(), water))
+
+    assert server.buy_item("watering_can")["ok"]
+    assert server.water_plant(first, 12.5)["water"] == 66
+    assert next(item for item in server.get_inventory() if item["item_id"] == "watering_can")["durability"] == 100
+    result = server.water_with_can(pot_id=pot)
+    assert result["pots_watered"] == [pot]
+    assert len(result["watered"]) == 2
+    assert result["durability"] == 99
+    assert result["watered"][0]["amount_ml"] == 112.5
+    assert server.water_with_can(pot_id=pot)["durability_spent"] == 0
+    assert server.water_with_can(target_pct=0)["durability_spent"] == 0
+    assert not server.water_with_can(target_pct=101)["ok"]
+
+    with db.connect() as conn:
+        conn.execute("UPDATE watering_can_state SET durability=1")
+    batch = server.water_with_can(target_pct=100)
+    assert batch["pots_watered"] == [pot]
+    assert batch["skipped_pot_ids"] == [second_pot]
+    assert batch["broken_cans"] == 1 and batch["durability"] == 0
+    assert not server.water_with_can(target_pct=100)["ok"]
+    assert server.buy_item("watering_can")["ok"]
+    assert server.water_with_can(target_pct=100)["durability"] == 99
+
+
 def test_install_pot_cover_and_plant_support_consumes_inventory(tmp_path, monkeypatch):
     pot,plant,_=_setup(tmp_path,monkeypatch)
     with db.connect() as conn:

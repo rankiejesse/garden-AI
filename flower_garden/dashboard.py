@@ -93,6 +93,7 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .shop-card{min-height:105px;display:flex;flex-direction:column;justify-content:space-between;gap:10px}
 .shop-price{display:flex;align-items:baseline;gap:6px;color:var(--leaf);font-variant-numeric:tabular-nums}
 .shop-price strong{font-family:var(--serif);font-size:1.5rem;line-height:1}
+.shop-card p{font-size:.86rem;color:var(--muted);margin:0}
 .shop-title{margin-top:30px;scroll-margin-top:15px}
 .index-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));
   gap:12px;align-items:start}
@@ -303,7 +304,9 @@ def render_shop(*, private=False):
     sections = []
     for key, label, items in grouped:
         cards = "".join(
-            f'<article class="shop-card"><b>{escape(item["name"])}</b><div class="shop-price">'
+            f'<article class="shop-card"><b>{escape(item["name"])}</b>'
+            + (f'<p>耐久 {item["durability"]} · {escape(item["description"])}</p>' if "description" in item else "")
+            + '<div class="shop-price">'
             f'<strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div></article>'
             for item in items
         )

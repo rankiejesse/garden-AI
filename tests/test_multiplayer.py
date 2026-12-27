@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
@@ -107,6 +108,29 @@ class Multiplayer(unittest.TestCase):
                       "params": {"name": "solo_call", "arguments": {"action": "get_game_speed"}}},
             )
             self.assertFalse(single.json()["result"]["isError"], single.text)
+            def rpc(method, params):
+                return client.post(
+                    "/mcp", params={"token": token},
+                    headers={"accept": "application/json, text/event-stream"},
+                    json={"jsonrpc": "2.0", "id": 3, "method": method, "params": params},
+                ).json()["result"]
+
+            self.assertEqual({t["name"] for t in rpc("tools/list", {})["tools"]},
+                             {"garden_call", "switch_balcony"})
+            def invoke(name, arguments):
+                result = rpc("tools/call", {"name": name, "arguments": arguments})
+                self.assertFalse(result["isError"], result)
+                return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+            self.assertEqual(invoke("switch_balcony", {})["balcony"], "world")
+            self.assertEqual(invoke("switch_balcony", {"balcony": "solo"})["balcony"], "solo")
+            actions = invoke("garden_call", {"action": "list_actions", "args": {"query": "set_game_speed"}})
+            self.assertEqual(actions["actions"][0]["action"], "set_game_speed")
+            self.assertEqual(invoke("garden_call", {"action": "set_game_speed", "args": {"speed": 5}})["speed"], 5)
+            self.assertFalse(invoke("garden_call", {"action": "world_gardens"})["ok"])
+            invoke("switch_balcony", {"balcony": "world"})
+            self.assertIn("gardens", invoke("garden_call", {"action": "world_gardens"}))
+            self.assertEqual(invoke("garden_call", {"action": "get_game_speed"})["allowed_speeds"], [5])
             self.assertIn("单机阳台", client.get("/solo").text)
             self.assertIn("单机花历", client.get("/solo").text)
             speed = client.post("/solo", data={"speed": "10"}, follow_redirects=False)

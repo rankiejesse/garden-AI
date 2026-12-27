@@ -363,7 +363,12 @@ def get_shop_catalog() -> list[dict]:
 def get_inventory() -> list[dict]:
     """查看库存。"""
     with connect() as c:
-        return [dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]
+        items = [dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]
+        for item in items:
+            if item["item_id"] == "watering_can" and item["quantity"] >= 1:
+                row = c.execute("SELECT durability FROM watering_can_state WHERE id=1").fetchone()
+                item["durability"] = row["durability"] if row else ITEMS["watering_can"]["durability"]
+        return items
 
 @mcp.tool()
 def buy_item(item_id: str, quantity: float=1) -> dict:
@@ -373,6 +378,8 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
     item=ITEMS[item_id]
     if item["kind"] in ("water_tank", "drip_kit", "beehive", "bee_sugar", "bee_queen") and quantity != int(quantity):
         return {"ok":False,"error":"水箱、滴灌、蜂箱、蜂王与养蜂糖须按整件购买"}
+    if item_id == "watering_can" and quantity != int(quantity):
+        return {"ok":False,"error":"长嘴浇水壶须按整把购买"}
     cost=round(float(item["price"])*quantity,2)
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -1172,9 +1179,10 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
 
 @mcp.tool()
 def water_plant(plant_id: int, amount_ml: float) -> dict:
-    """浇水；水免费，但不能无限提高土壤水分。"""
-    if amount_ml<=0: return {"ok":False,"error":"浇水量必须大于零"}
+    """免费手动给一株植物浇水，指定毫升数，不消耗浇水壶耐久。"""
+    if not math.isfinite(amount_ml) or amount_ml<=0: return {"ok":False,"error":"浇水量必须是大于零的有限数值"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
@@ -1183,6 +1191,60 @@ def water_plant(plant_id: int, amount_ml: float) -> dict:
         value=min(100,float(p["water"])+amount_ml*irrigation.WATER_PER_ML)
         c.execute("UPDATE plants SET water=? WHERE id=?",(value,plant_id))
         return {"ok":True,"plant_id":plant_id,"water":round(value,2)}
+
+
+@mcp.tool()
+def water_with_can(target_pct: float = 75, pot_id: int | None = None) -> dict:
+    """用长嘴浇水壶自动补到目标湿度 0–100%，默认 75%。传 pot_id 只浇一盆，省略则浇全阳台。每盆只扣 1 点耐久。"""
+    if not math.isfinite(target_pct) or not 0 <= target_pct <= 100:
+        return {"ok": False, "error": "目标湿度须在 0～100%"}
+    capacity = ITEMS["watering_can"]["durability"]
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if pot_id is not None and (pot_id <= 0 or not c.execute("SELECT 1 FROM pots WHERE id=?", (pot_id,)).fetchone()):
+            return {"ok": False, "error": "花盆不存在"}
+        stock = c.execute("SELECT quantity FROM inventory WHERE item_id='watering_can'").fetchone()
+        cans = int(stock["quantity"]) if stock else 0
+        state = c.execute("SELECT durability FROM watering_can_state WHERE id=1").fetchone()
+        durability = (state["durability"] if state else capacity) if cans else 0
+        advance_garden(c, now_utc())
+        plants = c.execute(
+            "SELECT id,pot_id,water FROM plants WHERE alive=1 AND uprooted=0 AND pot_id>0 "
+            "AND (? IS NULL OR pot_id=?) ORDER BY pot_id,id", (pot_id, pot_id),
+        ).fetchall()
+        by_pot = {}
+        for plant in plants:
+            if plant["water"] < target_pct:
+                by_pot.setdefault(plant["pot_id"], []).append(plant)
+        if by_pot and cans == 0:
+            return {"ok": False, "error": "没有可用的长嘴浇水壶，请先购买"}
+
+        available = durability + capacity * (cans - 1) if cans else 0
+        watered, pots_watered, skipped = [], [], []
+        for index, (pid, rows) in enumerate(by_pot.items()):
+            if index >= available:
+                skipped.append(pid)
+                continue
+            pots_watered.append(pid)
+            for plant in rows:
+                amount = (target_pct - plant["water"]) / irrigation.WATER_PER_ML
+                c.execute("UPDATE plants SET water=? WHERE id=?", (target_pct, plant["id"]))
+                watered.append({"plant_id": plant["id"], "pot_id": pid, "water": target_pct,
+                                "amount_ml": round(amount, 2)})
+        spent = len(pots_watered)
+        broken = 0
+        if spent:
+            if spent >= durability:
+                broken = 1 + (spent - durability) // capacity
+            cans -= broken
+            remaining = available - spent
+            durability = remaining - capacity * (cans - 1) if cans else 0
+            c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='watering_can'", (broken,))
+            c.execute("INSERT INTO watering_can_state VALUES(1,?) ON CONFLICT(id) "
+                      "DO UPDATE SET durability=excluded.durability", (durability if cans else capacity,))
+        return {"ok": True, "target_pct": target_pct, "watered": watered, "pots_watered": pots_watered,
+                "durability_spent": spent, "durability": durability, "cans_left": cans,
+                "broken_cans": broken, "skipped_pot_ids": skipped}
 
 @mcp.tool()
 def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutrient_balanced") -> dict:

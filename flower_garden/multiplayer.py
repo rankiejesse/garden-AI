@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS achievement_days(
     player_id INTEGER NOT NULL REFERENCES players(id), scope TEXT NOT NULL, real_day TEXT NOT NULL,
     PRIMARY KEY(player_id,scope,real_day)
 );
+CREATE TABLE IF NOT EXISTS active_balconies(
+    player_id INTEGER PRIMARY KEY REFERENCES players(id), balcony TEXT NOT NULL CHECK(balcony IN ('world','solo'))
+);
 '''
 
 class WorldError(Exception):
@@ -595,6 +598,16 @@ class World:
 
             return self._once(c, pid, request_id, json_safe(["solo_call", action, values]), execute)
 
+    def active_balcony(self, token, balcony=None):
+        with closing(self._connect()) as c, c:
+            pid = self._actor(c, token)["id"]
+            if balcony is not None:
+                c.execute("INSERT INTO active_balconies VALUES(?,?) ON CONFLICT(player_id) "
+                          "DO UPDATE SET balcony=excluded.balcony", (pid, balcony))
+                return balcony
+            row = c.execute("SELECT balcony FROM active_balconies WHERE player_id=?", (pid,)).fetchone()
+            return row["balcony"] if row else "world"
+
     def call(self,token,action,args=None,request_id=None):
         args={} if args is None else args
         require(isinstance(action,str),'指令名无效')
@@ -822,6 +835,7 @@ class World:
 class GardenMCP(FastMCP):
     async def list_tools(self):
         tools = await super().list_tools()
+        tools = [tool for tool in tools if tool.name in ("garden_call", "switch_balcony")]
         for tool in tools:
             schema = tool.inputSchema
             if "player_key" in schema.get("required", []):
@@ -989,6 +1003,75 @@ def world_delete_message(player_key:str,message_id:int)->dict:
 def world_market()->dict:
     """全服花材、蜂蜜最近七个花历日实际销量和价格；销量越多折价，最低55%。"""
     return world().market()
+
+
+SOCIAL_ACTIONS = (
+    "world_calendar", "world_gardens", "world_visit", "world_friend", "world_friends",
+    "world_gift_flower", "world_steal_flower", "world_water_friend", "world_feed_friend",
+    "world_notifications", "world_visitors", "world_leave_message", "world_messages",
+    "world_delete_message", "world_market",
+)
+
+
+@mcp.tool()
+def switch_balcony(balcony: Literal["world", "solo"] | None = None, player_key: str | None = None) -> dict:
+    """切换 AI 当前操作的阳台。world=联机，solo=单机；省略 balcony 仅查询。切换后仍用 garden_call。"""
+    return response(lambda: {"ok": True, "balcony": world().active_balcony(player_key, balcony)})
+
+
+def _available_actions(balcony, query="", limit=35, offset=0):
+    if not isinstance(query, str) or type(limit) is not int or type(offset) is not int:
+        raise WorldError("搜索参数类型无效")
+    catalogue = world_actions(query, 100, 0, balcony)
+    items = catalogue["actions"]
+    # The original catalogue paginates at 100. Preserve every matching action.
+    while catalogue["next_offset"] is not None:
+        catalogue = world_actions(query, 100, catalogue["next_offset"], balcony)
+        items.extend(catalogue["actions"])
+    if balcony == "world":
+        for name in SOCIAL_ACTIONS:
+            tool = mcp._tool_manager.get_tool(name)
+            if query.casefold() in (name + " " + tool.description).casefold():
+                schema = dict(tool.parameters)
+                schema["properties"] = {key: value for key, value in schema["properties"].items()
+                                        if key != "player_key"}
+                schema["required"] = [key for key in schema.get("required", []) if key != "player_key"]
+                items.append(dict(action=name, description=tool.description, parameters=schema))
+    start = max(0, offset)
+    end = start + max(1, min(100, limit))
+    return dict(balcony=balcony, total=len(items), actions=items[start:end],
+                next_offset=end if end < len(items) else None)
+
+
+@mcp.tool()
+def garden_call(action: str, args: dict | None = None, request_id: str | None = None,
+                player_key: str | None = None) -> dict:
+    """在当前阳台执行动作。action=list_actions 可搜索指令（args.query/limit/offset）。单机倍速用 set_game_speed，联机社交指令也经这里调用。"""
+    def run():
+        current = world()
+        balcony = current.active_balcony(player_key)
+        values = {} if args is None else dict(args)
+        if action == "list_actions":
+            return _available_actions(balcony, **values)
+        if action in SOCIAL_ACTIONS:
+            require(balcony == "world", "此动作仅适用于联机阳台，请用 switch_balcony 切换")
+            tool = mcp._tool_manager.get_tool(action)
+            fields = tool.fn_metadata.arg_model.model_fields
+            require("player_key" not in values and not (set(values) - set(fields)), "未知参数")
+            if "player_key" in fields:
+                values["player_key"] = player_key
+            if request_id is not None and "request_id" in fields:
+                values["request_id"] = request_id
+            try:
+                validated = tool.fn_metadata.arg_model.model_validate(values, strict=True).model_dump()
+            except ValidationError:
+                raise WorldError("参数类型或必填字段错误") from None
+            return tool.fn(**validated)
+        handler = current.solo_call if balcony == "solo" else current.call
+        return handler(player_key, action, values, request_id)
+
+    result = response(run)
+    return {"ok": True, "items": result} if isinstance(result, list) else result
 
 def main():
     world()
