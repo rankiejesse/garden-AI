@@ -41,7 +41,9 @@ flower-garden-world
 
 HTTP 模式中可在网站首页注册和登录。浏览器注册使用唯一昵称和密码，无需邀请码；注册即分配四位公开编号。已有园丁可通过「认领已有园丁」用原玩家钥匙设置密码，保留编号和存档。原 MCP 注册工具仍可使用管理员配置的邀请制。
 
-注册或认领成功时会显示一次专属连接 `/mcp?token=…`。把完整链接填入 MCP 客户端的 Streamable HTTP URL，绑定后调用工具可省略 `player_key`。链接等同于花园的操作钥匙，请私下保存。如果丢失或泄露，可以登录看板，在「管理 MCP 链接」重新生成，旧链接立即失效。AI 可通过 `world_call` 调用 `upload_garden_sketch` 上传 SVG；刷新看板即可在写生画册看到作品。
+注册或认领成功后可一键复制专属连接 `/mcp?token=…`，之后也可登录看板，在「管理 MCP 链接」查看和复制。把完整链接填入 MCP 客户端的 Streamable HTTP URL，绑定后调用工具可省略 `player_key`。链接等同于花园的操作钥匙，请私下保存。如果泄露，可在同一页面重新生成，旧链接立即失效。旧版只保存了链接校验值，旧用户需重新生成一次才能在网页找回链接。AI 可通过 `world_call` 调用 `upload_garden_sketch` 上传 SVG；刷新看板即可在写生画册看到作品。
+
+备份与恢复世界数据库时，还须保留同目录下的 `world.sqlite3.link-key`（文件名前缀与数据库相同）。它用于解密网页上显示的当前链接，须作为服务器密钥保管。
 
 公网部署请启用 HTTPS，并将 `FLOWER_GARDEN_PUBLIC_URL` 设置为实际公开站点根地址（如 `https://garden.example.com`）。反向代理应避免记录 MCP URL 中的 token，并遵守响应的禁止缓存设置。
 

@@ -21,6 +21,7 @@ import time
 import unicodedata
 import zlib
 
+from cryptography.fernet import Fernet
 from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -62,6 +63,7 @@ CREATE INDEX IF NOT EXISTS market_sales_window ON market_sales(item,sold_at);
 CREATE TABLE IF NOT EXISTS request_results(actor INTEGER REFERENCES players(id), request_id TEXT NOT NULL, signature TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor,request_id));
 CREATE TABLE IF NOT EXISTS web_accounts(player_id INTEGER PRIMARY KEY REFERENCES players(id), salt BLOB NOT NULL, password_hash BLOB NOT NULL, link_hash TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES web_accounts(player_id), expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS web_link_secrets(player_id INTEGER PRIMARY KEY REFERENCES web_accounts(player_id), sealed_token BLOB NOT NULL);
 '''
 
 class WorldError(Exception):
@@ -112,6 +114,12 @@ class World:
         with self._connect() as c:
             c.executescript(SCHEMA)
             c.execute('BEGIN IMMEDIATE')
+            key_file = self.path.with_name(self.path.name + ".link-key")
+            if not key_file.exists():
+                with tempfile.NamedTemporaryFile(dir=key_file.parent, delete=False) as temp_key:
+                    temp_key.write(Fernet.generate_key())
+                os.replace(temp_key.name, key_file)
+            self._link_cipher = Fernet(key_file.read_bytes())
             # Preserve an existing tenfold prototype's date when upgrading.
             cols={row['name'] for row in c.execute('PRAGMA table_info(world_clock)')}
             if 'speed' not in cols:
@@ -324,6 +332,7 @@ class World:
                 player = self._create_player(c, now, name)
                 pid = int(player["player_id"]) + 1
             c.execute("INSERT INTO web_accounts VALUES(?,?,?,?)", (pid, salt, hashed, digest(link)))
+            self._save_link(c, pid, link)
             session = self._new_browser_session(c, pid)
         return session, link, public_id(pid)
 
@@ -360,6 +369,21 @@ class World:
         with closing(self._connect()) as c, c:
             c.execute("DELETE FROM web_sessions WHERE token_hash=?", (digest(token),))
 
+    def _save_link(self, c, pid, link):
+        c.execute(
+            "INSERT INTO web_link_secrets VALUES(?,?) ON CONFLICT(player_id) "
+            "DO UPDATE SET sealed_token=excluded.sealed_token",
+            (pid, self._link_cipher.encrypt(link.encode())),
+        )
+
+    def current_mcp_link(self, session):
+        with closing(self._connect()) as c:
+            c.execute("BEGIN")
+            actor = self.browser_actor(c, session)
+            row = c.execute("SELECT sealed_token FROM web_link_secrets WHERE player_id=?",
+                            (actor["id"],)).fetchone()
+            return (self._link_cipher.decrypt(row[0]).decode() if row else None, public_id(actor["id"]))
+
     def rotate_mcp_link(self, session, password):
         require(8 <= len(password) <= 128, "密码错误。")
         link = "link_" + secrets.token_urlsafe(32)
@@ -373,6 +397,7 @@ class World:
                 c.execute("BEGIN IMMEDIATE")
                 self.browser_actor(c, session)
                 c.execute("UPDATE web_accounts SET link_hash=? WHERE player_id=?", (digest(link), actor["id"]))
+                self._save_link(c, actor["id"], link)
         return link, public_id(actor["id"])
 
     def valid_mcp_link(self, token):

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse
+from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .dashboard import STYLE
 
@@ -26,6 +26,22 @@ HEADERS = {
 }
 # Browsers can send Origin: null for HTML forms under no-referrer.
 FORM_HEADERS = {**HEADERS, "Referrer-Policy": "same-origin"}
+COPY_POLICY = HEADERS["Content-Security-Policy"] + "; script-src 'self'"
+COPY_SCRIPT = """
+const copyButton = document.querySelector('#copy-link');
+copyButton.addEventListener('click', async () => {
+    const link = document.querySelector('#mcp-url');
+    const status = document.querySelector('#copy-status');
+    try {
+        await navigator.clipboard.writeText(link.value);
+        status.textContent = '已复制链接。';
+    } catch {
+        link.focus();
+        link.select();
+        status.textContent = '已选中链接，请手动复制。';
+    }
+});
+"""
 NAME = '<label for="name">园丁昵称</label><input id="name" name="name" maxlength="24" autocomplete="username" required>'
 OLD_KEY = '<label for="old">原玩家钥匙</label><input id="old" name="player_key" type="password" maxlength="128" required>'
 
@@ -72,15 +88,26 @@ def base_url(request):
     return os.getenv("FLOWER_GARDEN_PUBLIC_URL", str(request.base_url)).rstrip("/")
 
 
-def link_page(request, token, player_id):
-    url = escape(f"{base_url(request)}/mcp?token={token}")
-    return page(
-        "你的 MCP 连接",
-        f'<p>园丁编号 <b>{player_id}</b></p><label for="mcp-url">专属 MCP 链接</label>'
-        f'<input id="mcp-url" readonly value="{url}">'
-        '<p>复制并保存这条链接，配置到你的 MCP 客户端。链接只在生成时显示，请私下保存。</p>'
-        '<p><a href="/">打开我的阳台</a></p>',
-    )
+def link_page(request, token, player_id, *, manage=False):
+    content = f'<p>园丁编号 <b>{player_id}</b></p>'
+    if token:
+        url = escape(f"{base_url(request)}/mcp?token={token}")
+        content += (
+            '<label for="mcp-url">专属 MCP 链接</label>'
+            f'<input id="mcp-url" readonly value="{url}">'
+            '<button id="copy-link" type="button">复制链接</button><p id="copy-status" role="status"></p>'
+            '<p>请私下保存这条链接。拿到它的人可以操作你的花园。</p>'
+            '<script src="/copy-link.js" defer></script>'
+        )
+    else:
+        content += '<p>旧版生成的链接无法找回。重新生成一次，即可在此随时查看和复制。</p>'
+    if manage:
+        content += '<h2>重新生成链接</h2><p>生成后旧链接立即失效。</p>' + form("link", password_field(), "生成新链接")
+    else:
+        content += '<p><a href="/link">管理 MCP 链接</a></p>'
+    content += '<p><a href="/">打开我的阳台</a></p>'
+    headers = FORM_HEADERS if manage else HEADERS
+    return page("你的 MCP 连接", content, headers={**headers, "Content-Security-Policy": COPY_POLICY})
 
 
 def register_pages(mcp, world, world_error):
@@ -89,6 +116,10 @@ def register_pages(mcp, world, world_error):
 
     async def run(method, *args, **kwargs):
         return await anyio.to_thread.run_sync(partial(method, *args, **kwargs), limiter=workers)
+
+    @mcp.custom_route("/copy-link.js", methods=["GET"])
+    async def copy_link_script(request: Request):
+        return Response(COPY_SCRIPT, media_type="text/javascript", headers=HEADERS)
 
     @mcp.custom_route("/", methods=["GET"])
     async def home(request: Request):
@@ -109,6 +140,12 @@ def register_pages(mcp, world, world_error):
     async def account(request: Request):
         action = request.url.path.lstrip("/")
         if request.method == "GET":
+            if action == "link":
+                try:
+                    token, pid = await run(world().current_mcp_link, request.cookies.get(COOKIE, ""))
+                except world_error:
+                    return RedirectResponse("/", 303, headers=HEADERS)
+                return link_page(request, token, pid, manage=True)
             return show_form(action) if action in FORMS else RedirectResponse("/", 303)
         origin = request.headers.get("origin")
         if (origin and origin != base_url(request)) or request.headers.get("sec-fetch-site") == "cross-site":

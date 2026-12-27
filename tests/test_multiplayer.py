@@ -76,11 +76,16 @@ class Multiplayer(unittest.TestCase):
             self.assertEqual(registered.status_code, 200)
             self.assertEqual(registered.headers["referrer-policy"], "no-referrer")
             token = re.search(r"token=(link_[\w-]+)", registered.text)[1]
+            self.assertIn('id="copy-link"', registered.text)
+            self.assertIn("navigator.clipboard.writeText", client.get("/copy-link.js").text)
+            self.assertIn(token, client.get("/link").text)
             client.post("/logout")
+            self.assertNotIn(token, client.get("/link").text)
             self.assertEqual(client.post("/login", data={"name": "新园丁", "password": "bad-password"}).status_code, 401)
             login = client.post("/login", data={"name": "新园丁", "password": "sample-password"})
             self.assertIn("0003", login.text)
             self.assertEqual(login.headers["referrer-policy"], "same-origin")
+            self.assertIn(token, client.get("/link").text)
 
             def call(link, arguments):
                 return client.post(
@@ -96,6 +101,14 @@ class Multiplayer(unittest.TestCase):
             self.assertFalse(bound.json()["result"]["isError"], bound.text)
             result = client.post("/link", data={"password": "sample-password"})
             replacement = re.search(r"token=(link_[\w-]+)", result.text)[1]
+            saved = client.get("/link").text
+            self.assertIn(replacement, saved)
+            self.assertNotIn(token, saved)
+            with sqlite3.connect(self.path) as c:
+                sealed = c.execute("SELECT sealed_token FROM web_link_secrets WHERE player_id=4").fetchone()[0]
+                self.assertNotIn(replacement.encode(), sealed)
+                c.execute("DELETE FROM web_link_secrets WHERE player_id=4")
+            self.assertIn("旧版生成的链接无法找回", client.get("/link").text)
             self.assertEqual(call(token, args).status_code, 401)
             self.assertFalse(call(replacement, args).json()["result"]["isError"])
     def test_clock_isolation_retry_and_restart(self):
