@@ -182,7 +182,8 @@ CREATE TABLE IF NOT EXISTS facility_lease (
 """
 
 from .discovery import SCHEMA as discovery_schema
-SCHEMA += discovery_schema
+from .irrigation import SCHEMA as irrigation_schema
+SCHEMA += discovery_schema + irrigation_schema
 
 def connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

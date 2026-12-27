@@ -1,6 +1,7 @@
 from . import storage as warehouse
 from .lifecycle import LIFESPANS
-from . import medicines, aid, discovery
+from . import medicines, aid, discovery, irrigation
+import math
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
@@ -90,7 +91,7 @@ def get_garden_status() -> dict:
             pots.append(item)
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
           "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
-          "pots":pots,
+          "pots":pots, "irrigation":irrigation.status(c,now_utc()),
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
           "seedlings":[{"id":x["id"],"tray_id":x["tray_id"],"cell_index":x["cell_index"],
               "species_id":x["species_id"],"species":SPECIES[x["species_id"]]["name"],
@@ -367,11 +368,14 @@ def get_inventory() -> list[dict]:
 @mcp.tool()
 def buy_item(item_id: str, quantity: float=1) -> dict:
     """购买种子、花盆、土壤或营养液。土壤按升购买。"""
-    if item_id not in ITEMS or quantity<=0:
+    if item_id not in ITEMS or not math.isfinite(quantity) or quantity<=0:
         return {"ok":False,"error":"商品不存在或数量无效"}
     item=ITEMS[item_id]
+    if item["kind"] in ("water_tank", "drip_kit") and quantity != int(quantity):
+        return {"ok":False,"error":"水箱与滴灌须按整件购买"}
     cost=round(float(item["price"])*quantity,2)
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         if balance(c)<cost:
             return {"ok":False,"error":"花币不足","required":cost,"balance":balance(c)}
         if item.get("kind")=="treatment":
@@ -384,6 +388,109 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         if item.get("kind")=="treatment":
             medicines.sync(c,now_utc())
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
+
+@mcp.tool()
+def get_irrigation_status() -> dict:
+    """查询永久储水箱、剩余水量、每盆滴灌设置、游戏时间到期日；补算离线灌溉。"""
+    simulate_all()
+    with connect() as c:
+        return {"ok": True, **irrigation.status(c, now_utc())}
+
+
+def _consume_irrigation_item(c, item_id):
+    return c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=? AND quantity>=1",
+                     (item_id,)).rowcount == 1
+
+
+@mcp.tool()
+def install_water_tank(item_id: str) -> dict:
+    """部署已购储水箱；永久使用，初始为空，须免费补水。可部署多个。"""
+    item = irrigation.TANK_ITEMS.get(item_id)
+    if not item:
+        return {"ok": False, "error": "不是储水箱商品"}
+    now = now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not _consume_irrigation_item(c, item_id):
+            return {"ok": False, "error": "水箱库存不足，先 buy_item"}
+        cur = c.execute("INSERT INTO irrigation_tanks(item_id,capacity_ml,installed_at) VALUES(?,?,?)",
+                        (item_id,item["capacity_ml"],now.isoformat()))
+        return {"ok":True,"tank_id":cur.lastrowid,"capacity_ml":item["capacity_ml"],"water_ml":0}
+
+
+@mcp.tool()
+def refill_water_tank(tank_id: int, amount_ml: float | None = None) -> dict:
+    """免费补水；省略数量则补满。先按旧存水补算离线灌溉，不会倒补过去。"""
+    if amount_ml is not None and (not math.isfinite(amount_ml) or amount_ml <= 0):
+        return {"ok":False,"error":"补水量必须为有限正数"}
+    now = now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?", (tank_id,)).fetchone():
+            return {"ok":False,"error":"水箱不存在"}
+        irrigation.advance_connected(c,now)
+        row=c.execute("SELECT * FROM irrigation_tanks WHERE id=?", (tank_id,)).fetchone()
+        added=min(row["capacity_ml"]-row["water_ml"],
+                  amount_ml if amount_ml is not None else row["capacity_ml"])
+        value=row["water_ml"]+added
+        c.execute("UPDATE irrigation_tanks SET water_ml=? WHERE id=?",(value,tank_id))
+        return {"ok":True,"tank_id":tank_id,"added_ml":round(added,3),"water_ml":round(value,3),
+                "capacity_ml":row["capacity_ml"]}
+
+
+@mcp.tool()
+def install_drip(pot_id: int, tank_id: int) -> dict:
+    """消耗一套已购滴灌，绑定一盆和一个水箱，5个游戏自然月后到期；到期后可重新安装。"""
+    from .engine import parse_dt
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM pots WHERE id=?",(pot_id,)).fetchone():
+            return {"ok":False,"error":"花盆不存在"}
+        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?",(tank_id,)).fetchone():
+            return {"ok":False,"error":"水箱不存在"}
+        old=c.execute("SELECT * FROM pot_drips WHERE pot_id=?",(pot_id,)).fetchone()
+        if old and now < parse_dt(old["expires_at"]):
+            return {"ok":False,"error":"已有未到期的滴灌；可用 configure_drip 更换水箱或调整设置"}
+        if not _consume_irrigation_item(c,"drip_kit"):
+            return {"ok":False,"error":"滴灌库存不足，先 buy_item('drip_kit')"}
+        # Settle the old system and unconnected plants before installation.
+        connected=irrigation.advance_connected(c,now)
+        for plant in c.execute("SELECT * FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall():
+            if plant["id"] not in connected:
+                simulate_plant(c,plant,now)
+        until=irrigation.expiry(now).isoformat()
+        c.execute("""INSERT INTO pot_drips(pot_id,tank_id,installed_at,expires_at)
+            VALUES(?,?,?,?) ON CONFLICT(pot_id) DO UPDATE SET tank_id=excluded.tank_id,
+            installed_at=excluded.installed_at,expires_at=excluded.expires_at,enabled=1""",
+            (pot_id,tank_id,now.isoformat(),until))
+        return {"ok":True,**next(d for d in irrigation.status(c,now)["drips"] if d["pot_id"]==pot_id)}
+
+
+@mcp.tool()
+def configure_drip(pot_id: int, tank_id: int | None = None,
+                   trigger_pct: float | None = None, target_pct: float | None = None,
+                   enabled: bool | None = None) -> dict:
+    """免费调整未到期的单盆滴灌开关、绑定水箱和水分阈值；不延长使用期限。"""
+    from .engine import parse_dt
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT * FROM pot_drips WHERE pot_id=?",(pot_id,)).fetchone()
+        if not row or now >= parse_dt(row["expires_at"]):
+            return {"ok":False,"error":"没有未到期的滴灌"}
+        tank_id=row["tank_id"] if tank_id is None else tank_id
+        trigger=row["trigger_pct"] if trigger_pct is None else trigger_pct
+        target=row["target_pct"] if target_pct is None else target_pct
+        if not irrigation.valid_thresholds(trigger,target):
+            return {"ok":False,"error":"需要 0≤启动阈值<目标水分≤100"}
+        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?",(tank_id,)).fetchone():
+            return {"ok":False,"error":"水箱不存在"}
+        irrigation.advance_connected(c,now)
+        c.execute("UPDATE pot_drips SET tank_id=?,trigger_pct=?,target_pct=?,enabled=? WHERE pot_id=?",
+                  (tank_id,trigger,target,row["enabled"] if enabled is None else int(enabled),pot_id))
+        return {"ok":True,**next(d for d in irrigation.status(c,now)["drips"] if d["pot_id"]==pot_id)}
+
 
 @mcp.tool()
 def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
@@ -845,7 +952,7 @@ def water_plant(plant_id: int, amount_ml: float) -> dict:
         simulate_plant(c,p)
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p["alive"]: return {"ok":False,"error":"植物已死亡"}
-        value=min(100,float(p["water"])+amount_ml*.08)
+        value=min(100,float(p["water"])+amount_ml*irrigation.WATER_PER_ML)
         c.execute("UPDATE plants SET water=? WHERE id=?",(value,plant_id))
         return {"ok":True,"plant_id":plant_id,"water":round(value,2)}
 
