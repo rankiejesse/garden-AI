@@ -1,6 +1,6 @@
 from . import storage as warehouse
 from .lifecycle import LIFESPANS
-from . import medicines, aid
+from . import medicines, aid, discovery
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
 from .seasons import register_seasons, WRAPS, genes
@@ -98,6 +98,14 @@ def get_garden_status() -> dict:
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
               "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
           "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
+
+@mcp.tool()
+def get_collection() -> dict:
+    """免费查看不剧透图鉴；补算生长，只展示解锁项与未解锁数量。"""
+    simulate_all()
+    with connect() as c:
+        discovery.backfill(c)
+        return discovery.summary(c)
 
 @mcp.tool()
 def claim_gardener_aid() -> dict:
@@ -924,7 +932,7 @@ def inspect_plant(plant_id: int) -> dict:
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
-        result["color"]=genes(c,plant_id)[0]
+        result["color"]=discovery.public_color(c,plant_id)
         result["growth_feedback"]=growth_snapshot(c,result,result["color"],now_utc())
         result["lifespan_days"]=LIFESPANS.get(result["species_id"])
         result["holding_flowers"]=bool(result["alive"] and result["flower_count"])
@@ -951,6 +959,8 @@ def inspect_plant(plant_id: int) -> dict:
             "recommended_treatment":ISSUES[row["issue_id"]]["treatment"],
             "treatment_name":ITEMS[ISSUES[row["issue_id"]]["treatment"]]["name"]
         } for row in c.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()]
+        for issue in result["active_issues"]:
+            discovery.discover_issue(c,issue["issue_id"],now_utc())
         return result
 
 @mcp.tool()
@@ -1406,6 +1416,7 @@ def treat_plant(plant_id: int, item_id: str, issue_id: str="") -> dict:
         issue=c.execute(query+" ORDER BY severity DESC LIMIT 1",params).fetchone()
         if not issue:
             return {"ok":False,"error":"没有找到需要处理的活动病虫害"}
+        discovery.discover_issue(c,issue["issue_id"],now_utc(),"treatment")
         if issue["issue_id"] not in item.get("treats",[]):
             return {"ok":False,"error":f"{item['name']}不适用于{ISSUES[issue['issue_id']]['name']}",
                     "recommended_item_id":ISSUES[issue["issue_id"]]["treatment"]}
