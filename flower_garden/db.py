@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS plants (
  recovery_progress REAL NOT NULL DEFAULT 0, resilience REAL NOT NULL DEFAULT 100, leaf_damage REAL NOT NULL DEFAULT 0,
  season_state TEXT NOT NULL DEFAULT 'active', dormancy_hours REAL NOT NULL DEFAULT 0,
  winter_damage REAL NOT NULL DEFAULT 0, last_season_year INTEGER NOT NULL DEFAULT 0,
+ bloom_boost_hours REAL NOT NULL DEFAULT 0, bloom_bonus_hours REAL NOT NULL DEFAULT 0,
  uprooted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS plant_issues (
@@ -204,6 +205,8 @@ def init_db():
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
         plant_additions = {
             "held_hours": "INTEGER NOT NULL DEFAULT 0",
+            "bloom_boost_hours": "REAL NOT NULL DEFAULT 0",
+            "bloom_bonus_hours": "REAL NOT NULL DEFAULT 0",
             "last_propagated_at": "TEXT",
             "seeded_at": "TEXT",
             "seedling_age_hours": "REAL NOT NULL DEFAULT 0",
