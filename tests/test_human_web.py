@@ -40,7 +40,7 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
     purchase = client.get("/play?mode=world&action=buy_item")
     assert 'select name="arg_item_id"' in purchase.text and "花币" in purchase.text
     watering = client.get("/play?mode=world&action=create_pot")
-    assert "更多设置" in watering.text and "横向位置" in watering.text
+    assert "阳台平面图" in watering.text and "横向位置" not in watering.text
     assert "sketch-pad" in client.get("/play?mode=world&action=upload_garden_sketch").text
     assert "人类园丁" in client.get("/gardeners").text
     action, nonce = "buy_item", "1"*32
@@ -90,8 +90,10 @@ def test_catalogue_includes_shared_tools_and_keeps_world_restrictions(garden):
         all_tools = {tool.name for tool in mp.solo.mcp._tool_manager.list_tools()}
         if mode == "world":
             all_tools -= {"set_game_speed", "configure_balcony", "purchase_market_report"}
-            assert set(mp.SOCIAL_ACTIONS) <= set(catalog)
+            assert set(mp.SOCIAL_ACTIONS) - mp.HUMAN_NATIVE_PAGES <= set(catalog)
+        all_tools -= mp.HUMAN_NATIVE_PAGES
         assert all_tools <= set(catalog)
+        assert not mp.HUMAN_NATIVE_PAGES.intersection(catalog)
         for tool in all_tools:
             assert catalog[tool]["parameters"]["type"] == "object"
             assert 'action="/play"' in screen(mode, catalog, "sample-session", action=tool)
@@ -172,3 +174,38 @@ def test_announcement_archive_is_paginated_and_shared_per_account(garden, monkey
     client.cookies.set("garden_session", human)
     assert client.post("/announcements", data={"proof": proof}).status_code == 403
     assert world.human_action(human, "world", "list_announcements", {"limit":1}, None)["unread_count"] == 13
+
+def test_notification_accept_and_visual_placement(garden):
+    world, client = garden
+    session, _, player = world.open_browser_account("整理阳台", "sample-password", human=True)
+    ai_session, ai_key, ai = world.open_browser_account("邻居小机", "sample-password")
+    world.friendship(ai_key, player)
+    client.cookies.set("garden_session", session)
+    inbox = client.get("/notifications")
+    assert "接受申请" in inbox.text
+    fields = dict(re.findall(r'<input type="hidden" name="(target|nonce|proof)" value="([^"]+)">', inbox.text))
+    assert fields["target"] == ai
+    assert client.post("/notifications", data=fields).status_code == 200
+    assert world.friends(ai_key)["friends"][0]["status"] == "friends"
+    assert client.get("/notifications").text.count("接受申请") == 0
+    client.cookies.set("garden_session", ai_session)
+    assert client.post("/notifications", data=fields).status_code == 403
+    client.cookies.set("garden_session", session)
+
+    assert world.human_action(session, "world", "buy_item", {"item_id":"pot_small"}, None)["ok"]
+    selector = client.get("/play?action=create_pot")
+    assert "data-placement=" in selector.text and 'name="arg_x_cm" value=""' in selector.text
+    nonce = "9" * 32
+    values = {"mode":"world", "action":"create_pot", "nonce":nonce, "arg_item_id":"pot_small",
+              "token":sign(session, "play", "world", "create_pot", nonce)}
+    assert client.post("/play", data=values).status_code == 400
+    values.update(arg_x_cm="10", arg_y_cm="15")
+    assert client.post("/play", data=values).status_code == 200
+    plot = world.human_context(session, "world")["_layout"]
+    assert plot["objects"][0]["x"] == 10 and plot["objects"][0]["y"] == 15
+    dashboard = client.get("/")
+    assert 'data-fold="inventory"' in dashboard.text and 'data-fold="warehouse"' in dashboard.text
+    assert 'data-ui-scope="dashboard-' in dashboard.text
+    assert "script-src 'self'" in dashboard.headers["Content-Security-Policy"]
+    assert "不占鲜花仓库格子" in dashboard.text
+    assert "鲜花仓库 · 0 / 20 格" in dashboard.text

@@ -44,9 +44,10 @@ def storage(c, now):
     w = c.execute("SELECT * FROM warehouse").fetchone()
     active = bool(w["expires"] and parse(w["expires"]) > now)
     cap = (w["capacity"] if active else FREE) + 30*w["cottage"]
-    used = c.execute("""SELECT (SELECT COUNT(*) FROM flowers WHERE status='inventory')
-        + (SELECT COUNT(*) FROM bouquets WHERE status IN ('inventory','listed'))""").fetchone()[0]
-    return dict(capacity=cap, used=used, available=max(0,cap-used), cottage=bool(w["cottage"]),
+    flowers, bouquets = c.execute("""SELECT (SELECT COUNT(*) FROM flowers WHERE status='inventory'),
+        (SELECT COUNT(*) FROM bouquets WHERE status IN ('inventory','listed'))""").fetchone()
+    used = flowers + bouquets
+    return dict(capacity=cap, used=used, fresh_flower_slots=flowers, bouquet_slots=bouquets, available=max(0,cap-used), cottage=bool(w["cottage"]),
                 expires=w["expires"] if active else None, rent_30_days=RENT, cottage_price=COTTAGE)
 
 

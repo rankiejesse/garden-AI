@@ -7,6 +7,7 @@ import os
 import json
 import re
 from time import monotonic
+from secrets import token_hex
 from urllib.parse import parse_qs
 
 import anyio
@@ -224,26 +225,31 @@ def register_pages(mcp, world, world_error):
     async def add_account(request):
         return show_form("login")
 
+    @mcp.custom_route("/garden-ui.js", methods=["GET"])
+    async def garden_ui_script(request: Request):
+        return Response(human_web.GARDEN_UI_JS, media_type="text/javascript", headers=HEADERS)
+
     @mcp.custom_route("/sketch-pad.js", methods=["GET"])
     async def sketch_pad(request):
         return Response(human_web.SKETCH_JS, media_type="text/javascript", headers=HEADERS)
 
-    def play_page(title, body):
+    def play_page(title, body, scope):
         return ('<!doctype html><html lang="zh"><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
                 f'<title>{escape(title)} · 阳台花事</title><style>{STYLE}</style>{human_web.CSS}'
-                f'<main class="play">{body}</main></html>')
+                f'<main class="play" data-ui-scope="{escape(scope)}">{body}</main><script src="/garden-ui.js" defer></script></html>')
 
     def headers_for_play(action):
-        return {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY} if action == "upload_garden_sketch" else FORM_HEADERS
+        return {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY}
 
     @mcp.custom_route("/play", methods=["GET", "POST"])
     async def play(request):
         from .multiplayer import human_action_catalog
         current = world()
         session = request.cookies.get(COOKIE, "")
-        account = next((profile for profile in (await profiles(request)).values() if profile["token"] == session), None)
-        if not account or account["kind"] != "human":
+        account = next(((pid, profile) for pid, profile in (await profiles(request)).items()
+                        if profile["token"] == session), None)
+        if not account or account[1]["kind"] != "human":
             return page("请用人类园丁账号登录", '<a href="/accounts">选择账号</a>', 403)
         if request.method == "POST" and not same_site(request):
             return page("请从花园网站提交表单", NAV, 403)
@@ -259,6 +265,7 @@ def register_pages(mcp, world, world_error):
             if (action or request.method == "POST") and action not in catalogue:
                 raise ValueError("当前阳台没有此操作。")
             title = ("联机" if mode == "world" else "单机") + "阳台操作"
+            scope = f"play-{account[0]}-{mode}"
             if request.method == "GET":
                 context = await run(current.human_context, session, mode) if action else {}
                 for key in catalogue.get(action, {}).get("parameters", {}).get("properties", {}):
@@ -283,23 +290,25 @@ def register_pages(mcp, world, world_error):
                         raise ValueError("账号或表单已变动，请重新打开操作。")
                     editable = True
                     values = human_web.parse_values(catalogue[action]["parameters"], fields)
+                    if action in human_web.PLACEMENT and not {"x_cm", "y_cm"} <= values.keys():
+                        raise ValueError("请先在阳台平面图上选定一个空位。")
                     if human_web.CONFIRM.search(action):
                         body = human_web.confirmation(mode, action, nonce, session, values, catalogue[action])
-                        return HTMLResponse(play_page(title, body),
+                        return HTMLResponse(play_page(title, body, scope),
                                             headers=FORM_HEADERS)
                 result = await run(current.human_action, session, mode, action, values, "web-" + nonce)
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise ValueError(result.get("error") or result.get("message") or "操作未完成，请检查条件。")
                 body = human_web.result_screen(mode, action, result)
             headers = headers_for_play(action)
-            return HTMLResponse(play_page(title, body), headers=headers)
+            return HTMLResponse(play_page(title, body, scope), headers=headers)
         except (ValueError, world_error) as error:
             if editable and action in catalogue:
                 context = await run(current.human_context, session, mode)
                 entered = {key[4:]: value for key, value in fields.items() if key.startswith("arg_")}
                 context.update(values or entered)
                 body = human_web.screen(mode, catalogue, session, action=action, context=context, error=str(error))
-                return HTMLResponse(play_page(title, body), status_code=400, headers=headers_for_play(action))
+                return HTMLResponse(play_page(title, body, scope), status_code=400, headers=headers_for_play(action))
             return page("操作未完成", f'<p role="alert">{escape(str(error))}</p><a href="/">返回阳台</a>', 400)
 
     @mcp.custom_route("/copy-link.js", methods=["GET"])
@@ -312,7 +321,7 @@ def register_pages(mcp, world, world_error):
         if token:
             try:
                 html = await run(world().render_dashboard, token, browser=True)
-                return HTMLResponse(bind_account_forms(html, token), headers=FORM_HEADERS)
+                return HTMLResponse(bind_account_forms(html, token), headers=headers_for_play(None))
             except world_error:
                 pass
         return show_form("login")
@@ -381,13 +390,37 @@ def register_pages(mcp, world, world_error):
             return RedirectResponse("/", 303, headers=HEADERS)
         return HTMLResponse(html, headers=HEADERS)
 
-    @mcp.custom_route("/notifications", methods=["GET"])
+    @mcp.custom_route("/notifications", methods=["GET", "POST"])
     async def notifications(request: Request):
+        session = request.cookies.get(COOKIE, "")
+        if request.method == "POST":
+            if not session or not same_site(request):
+                return page("请从花园网站提交表单", NAV, 403)
+            try:
+                fields = await read_form(request, 4096)
+                target, nonce = fields.get("target", ""), fields.get("nonce", "")
+                if not re.fullmatch(r"[0-9]{4}", target) or not re.fullmatch(r"[0-9a-f]{32}", nonce) or not human_web.match(
+                    session, fields.get("proof", ""), "accept-friend", target, nonce
+                ):
+                    return page("账号或申请已变动", '<a href="/notifications">返回通知</a>', 403)
+                await run(world().human_action, session, "world", "world_friend",
+                          {"target_id": target, "action": "accept"}, "friend-" + nonce)
+            except (world_error, ValueError) as error:
+                return page("无法接受好友申请", f'<p>{escape(str(error))}</p><a href="/notifications">返回通知</a>', 400)
+            return RedirectResponse("/notifications", 303, headers=HEADERS)
+
+        def accept_form(target):
+            nonce = token_hex(16)
+            proof = human_web.sign(session, "accept-friend", target, nonce)
+            return ('<form method="post" action="/notifications">'
+                    + human_web.hidden(target=target, nonce=nonce, proof=proof)
+                    + '<button>接受申请</button></form>')
+
         try:
-            html = await run(world().render_notifications, request.cookies.get(COOKIE, ""))
+            html = await run(world().render_notifications, session, friend_form=accept_form)
         except world_error:
             return RedirectResponse("/", 303, headers=HEADERS)
-        return HTMLResponse(html, headers=HEADERS)
+        return HTMLResponse(html, headers=FORM_HEADERS)
 
     @mcp.custom_route("/announcements", methods=["GET", "POST"])
     async def announcements(request: Request):
@@ -443,7 +476,7 @@ def register_pages(mcp, world, world_error):
                                      browser=True, private=True)
                 except world_error:
                     return RedirectResponse("/", 303, headers=HEADERS)
-                return HTMLResponse(bind_account_forms(html, session), headers=FORM_HEADERS)
+                return HTMLResponse(bind_account_forms(html, session), headers=headers_for_play(None))
             if action == "link":
                 try:
                     token, pid = await run(world().current_mcp_link, request.cookies.get(COOKIE, ""))

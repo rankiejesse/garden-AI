@@ -657,12 +657,25 @@ class World:
                         """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END
                            WHERE f.a=? OR f.b=?""", (pid,pid,pid))},
                 }
+                layout = {"side": math.sqrt(solo.balcony_settings(local)["floor_area_m2"] * 10000), "objects": []}
+                layout["objects"].extend({"x": x, "y": y, "width": math.sqrt(size), "height": height,
+                                          "type": "pot", "label": f"花盆 {pid}"}
+                    for pid, x, y, size, height in local.execute(
+                        "SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0"))
+                layout["objects"].extend({"x": x, "y": y, "width": fungi.WIDTH_CM, "height": 0,
+                                          "type": "fungus", "label": f"培养箱 {bid}"}
+                    for bid, x, y in local.execute("SELECT id,x,y FROM fungus_boxes"))
+                hive = bees.hive_position(local)
+                if hive:
+                    layout["objects"].append({"x": hive[0], "y": hive[1], "width": bees.HIVE_WIDTH_CM,
+                                              "height": 0, "type": "hive", "label": "蜂箱"})
                 inventory = dict(local.execute("SELECT item_id,quantity FROM inventory WHERE quantity>0"))
-        return {"_choices": choices, "_inventory": inventory}
+        return {"_choices": choices, "_inventory": inventory, "_layout": layout}
 
     def human_action(self, session, balcony, action, values, request_id):
         require(balcony in {"world", "solo"}, "阳台无效")
-        require(action in human_action_catalog(balcony), "此阳台没有该操作")
+        require(action in human_action_catalog(balcony) or action in {"get_garden_status", "list_announcements"},
+                "此阳台没有该操作")
         token = HumanSession(session)
         with closing(self._connect()) as conn:
             self._actor(conn, token)
@@ -1095,15 +1108,17 @@ class World:
         read = {row[0] for row in c.execute("SELECT notice FROM notification_reads WHERE player_id=?", (pid,))}
         return keys - read
 
-    def render_notifications(self, session):
+    def render_notifications(self, session, *, friend_form=None):
         with closing(self._connect()) as c, c:
             c.execute("BEGIN IMMEDIATE")
-            pid = self.browser_actor(c, session)["id"]
+            actor = self.browser_actor(c, session)
+            pid = actor["id"]
             pending_announcements = announcements.unread(c, pid)
             notifications = self._notification_data(c, pid)
             c.executemany("INSERT OR IGNORE INTO notification_reads VALUES (?,?)",
                           [(pid, key) for key in self._unread_notices(c, pid, notifications)])
-        return dashboard.render_notifications(*notifications, unread_count=len(pending_announcements))
+        return dashboard.render_notifications(*notifications, unread_count=len(pending_announcements),
+                                              friend_form=friend_form if actor["kind"] == "human" else None)
 
     def messages(self,token,limit=30,before_id=None):
         limit=max(1,min(100,int(limit)))
@@ -1348,13 +1363,17 @@ def switch_balcony(balcony: Literal["world", "solo"] | None = None, player_key: 
     return response(lambda: {"ok": True, "balcony": world().active_balcony(player_key, balcony)})
 
 
+HUMAN_NATIVE_PAGES = {"get_garden_status", "get_collection", "get_shop_catalog", "get_game_speed",
+                      "list_announcements", "world_notifications", "world_visitors", "world_gardens", "world_gallery"}
+
+
 def human_action_catalog(balcony):
     first = _available_actions(balcony, limit=100)
     items = first["actions"]
     while first["next_offset"] is not None:
         first = _available_actions(balcony, limit=100, offset=first["next_offset"])
         items.extend(first["actions"])
-    return {item["action"]: item for item in items if item["action"] not in GUIDE_ACTIONS}
+    return {item["action"]: item for item in items if item["action"] not in GUIDE_ACTIONS and item["action"] not in HUMAN_NATIVE_PAGES}
 
 
 def _available_actions(balcony, query="", limit=35, offset=0):

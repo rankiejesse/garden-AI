@@ -20,6 +20,8 @@ GROUPS = (
     ("plants", "花盆、植株与养护", r"plant|pot|soil|water|fertil|prun|pest|treat|diagnos|seed"),
     ("assets", "商店、库存与资产", r"."),
 )
+PLACEMENT = {"create_pot", "create_fungus_box", "install_beehive", "move_beehive"}
+
 CONFIRM = re.compile(r"^(buy_|purchase_|rent_|pay_|lease_|delete_|discard_|uproot_|sell_|cancel_|remove_|dismantle_|replace_|preserve_|transfer_|fulfill_|submit_|consign_|clear_wilted|clean_seedling|enter_|deliver_|amend_|world_(delete|gift|steal))")
 FIELD_NAMES = {
     "item_id": "商品", "species_id": "品种", "plant_id": "植株", "pot_id": "花盆",
@@ -78,7 +80,7 @@ CSS = """<style>
 .play-tile a{display:block;text-decoration:none}.play-tile a:hover{text-decoration:underline}
 .play-tile b{display:block;font-size:1rem;overflow-wrap:anywhere}.play-tile small{display:block;line-height:1.5;color:#4e6557;margin-top:.32rem}
 .play-panel{max-width:780px;padding:clamp(1rem,3vw,1.6rem);margin:1rem 0}
-.play>section{display:block}.play-feature{margin:1.3rem 0}.play-panel details{margin-top:.85rem}
+.play>section{display:block}.play>details>summary{font-weight:700;margin-bottom:.65rem}.play-feature{margin:1.3rem 0}.play-panel details{margin-top:.85rem}
 .play label{display:block;font-weight:600}.play input,.play textarea,.play select{max-width:100%;box-sizing:border-box}
 .play :is(.fields,.play-extra) :is(input,textarea,select){width:100%;display:block;margin-top:.32rem}
 .play :is(input,textarea,select){border:1px solid #9eb5a5;border-radius:8px;background:#fff;padding:.58rem;color:inherit;font:inherit}
@@ -90,6 +92,14 @@ CSS = """<style>
 .play dt{font-weight:600}.play dd{margin:0;min-width:0}.play dd dl{grid-template-columns:1fr}
 .play-list{display:grid;gap:.45rem;padding:0;list-style:none}.play-list li{border-bottom:1px solid #e3eae1;padding:.5rem 0}
 .play-list small{display:block}.play-canvas{display:block;width:100%;max-width:520px;touch-action:none;background:#faf6e7;border:1px solid #dce5da;border-radius:10px;margin:.65rem 0}
+.placement{margin:1rem 0}.placement-board{position:relative;width:min(100%,450px);aspect-ratio:1/1;
+  background-color:#edf2e8;background-image:linear-gradient(#d9e3d7 1px,transparent 1px),linear-gradient(90deg,#d9e3d7 1px,transparent 1px);
+  background-size:10% 10%;border:2px solid #668a70;border-radius:10px;overflow:hidden;cursor:crosshair}
+.placement-mark{position:absolute;display:grid;place-items:center;pointer-events:none;overflow:hidden;
+  font-size:clamp(.55rem,2vw,.82rem);border:1px solid #80957c;border-radius:6px;background:#d1dbc8;color:#274733}
+.placement-mark[data-kind=hive]{background:#ead9a4}.placement-mark[data-kind=fungus]{background:#e1d4e8}
+.placement-mark.preview{background:#f5f9de;border:2px solid #3e7955;z-index:1}
+.placement-mark.invalid{background:#f6d9cb;border-color:#9a422c}
 .play :focus-visible{outline:2px solid #285b43;outline-offset:3px}
 @media(min-width:920px){.play-feature .play-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:560px){.play-bar,.play-search{width:100%;max-width:none}.play-header{align-items:flex-start}.play-grid{grid-template-columns:1fr 1fr}.play-tile{padding:.72rem}}
@@ -242,6 +252,22 @@ def action_tiles(mode, keys, catalog, *, compact=False):
     return '<div class="play-grid">' + "".join(cards) + '</div>'
 
 
+def placement_map(action, context):
+    layout = context.get("_layout", {"side": 150, "objects": []})
+    sizes = {key: info["footprint_cm2"] ** .5 for key, info in ITEMS.items() if info["kind"] == "pot"}
+    data = escape(json.dumps({**layout, "action": action, "sizes": sizes}, ensure_ascii=False))
+    return (
+        '<div class="placement"><h2>选择摆放位置</h2>'
+        '<p id="placement-guide">点击平面图上的空位。用键盘时可按方向键移动，再按 Enter 选定。</p>'
+        f'<div class="placement-board" tabindex="0" role="group" aria-label="阳台平面图" '
+        f'aria-describedby="placement-guide placement-status" data-placement="{data}"></div>'
+        '<p id="placement-status" role="status">尚未选定位置。</p>'
+        '<noscript><p>请启用 JavaScript 后在平面图上选位置。</p></noscript>'
+        + hidden(arg_x_cm=str(context.get("x_cm", "")), arg_y_cm=str(context.get("y_cm", "")))
+        + '</div>'
+    )
+
+
 def screen(mode, catalog, session, *, group="", action="", query="", context=None, error=""):
     header = play_header(mode)
     groups = {key: name for key, name, _ in GROUPS if any(category(item) == key for item in catalog)}
@@ -264,8 +290,8 @@ def screen(mode, catalog, session, *, group="", action="", query="", context=Non
                         f'<b>{groups[key]} ›</b><small>{description}</small></a></article>'
                         for key, (description, _) in GROUP_FEATURES.items() if key in groups)
         return (header + f'<div class="play-bar"><h1>阳台操作</h1>{search}</div>'
-                f'<section class="play-feature"><h2>常用操作</h2>{action_tiles(mode, home_actions, catalog, compact=True)}</section>'
-                f'<section><h2>玩法分类</h2><div class="play-grid">{cards}</div></section>')
+                f'<details class="play-feature" data-fold="quick" open><summary>常用操作</summary>{action_tiles(mode, home_actions, catalog, compact=True)}</details>'
+                f'<details data-fold="groups" open><summary>玩法分类</summary><div class="play-grid">{cards}</div></details>')
     entry = catalog[action]
     schema = entry["parameters"]
     required = schema.get("required", [])
@@ -273,7 +299,7 @@ def screen(mode, catalog, session, *, group="", action="", query="", context=Non
     title = label(action, entry)
     fields, extra = [], []
     for key, definition in schema["properties"].items():
-        if key in {"request_id", "player_key", "confirm"}:
+        if key in {"request_id", "player_key", "confirm"} or (action in PLACEMENT and key in {"x_cm", "y_cm"}):
             continue
         rendered = field(key, definition, key in required, context)
         if key in {"x_cm", "y_cm", "hang_height_cm", "limit", "offset", "before_id"} and key not in required:
@@ -287,11 +313,12 @@ def screen(mode, catalog, session, *, group="", action="", query="", context=Non
     group = category(action)
     message = f'<p class="play-status error" role="alert">{escape(error)}</p>' if error else ""
     help_text = f'<p>{escape(entry["description"])}</p>' if title != entry["description"] else ""
+    placement = placement_map(action, context) if action in PLACEMENT else ""
     return (header + f'<a href="{escape(operation_url(mode, group=group))}">‹ {groups[group]}</a>'
             f'<article class="play-panel"><h1>{escape(title)}</h1>{help_text}{message}'
             f'<form method="post" action="/play">{hidden(mode=mode, action=action, nonce=nonce, token=token)}'
-            f'<fieldset class="fields">{"".join(fields)}</fieldset>{advanced}'
-            f'<div class="form-actions"><button>{"检查并继续" if CONFIRM.search(action) else escape(ACTION_NAMES.get(action, "执行"))}</button>'
+            f'<fieldset class="fields">{"".join(fields)}</fieldset>{advanced}{placement}'
+            f'<div class="form-actions"><button {"disabled data-place-submit" if placement else ""}>{"检查并继续" if CONFIRM.search(action) else escape(ACTION_NAMES.get(action, "执行"))}</button>'
             f'<a href="{back_url(mode)}">取消</a></div></form></article>'
             + ('<script src="/sketch-pad.js" defer></script>' if action == "upload_garden_sketch" else ""))
 
@@ -427,4 +454,100 @@ document.querySelector('#sketch-file').addEventListener('change', async event =>
   const file = event.target.files[0];
   if (file && file.size <= 1000000) text.value = await file.text();
 });
+"""
+
+GARDEN_UI_JS = """
+(() => {
+  const root = document.querySelector('[data-ui-scope]');
+  if (root) {
+    const key = 'garden-ui-v1/' + root.dataset.uiScope;
+    let state = {};
+    try { state = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
+    const save = () => { try { localStorage.setItem(key, JSON.stringify(state)); } catch {} };
+    for (const panel of root.querySelectorAll('details[data-fold]')) {
+      const id = panel.dataset.fold;
+      if (typeof state[id] === 'boolean') panel.open = state[id];
+      panel.addEventListener('toggle', () => { state[id] = panel.open; save(); });
+    }
+    const compact = root.querySelector('#compact-pots');
+    if (compact) {
+      compact.checked = state.compact === true;
+      compact.addEventListener('change', () => { state.compact = compact.checked; save(); });
+    }
+  }
+
+  const board = document.querySelector('[data-placement]');
+  if (!board) return;
+  const {side, sizes, objects, action} = JSON.parse(board.dataset.placement);
+  const form = board.closest('form');
+  const xInput = form.elements.arg_x_cm;
+  const yInput = form.elements.arg_y_cm;
+  const submit = form.querySelector('[data-place-submit]');
+  const status = form.querySelector('#placement-status');
+  const pot = form.elements.arg_item_id;
+  const heightField = form.elements.arg_hang_height_cm;
+  const width = () => pot ? (sizes[pot.value] || 0) : 40;
+  let point = null;
+  let selected = xInput.value !== '' && yInput.value !== '';
+  if (selected) point = {x:Number(xInput.value), y:Number(yInput.value)};
+  const height = () => pot && pot.value === 'pot_hanging' ? Number(heightField?.value || 0) : 0;
+  const isHive = action === 'install_beehive' || action === 'move_beehive';
+  const occupied = () => objects.filter(object =>
+    !(isHive && object.type === 'hive') &&
+    (isHive ? true : object.type === 'pot' ? Math.abs(height()-object.height) < 100 : !height()));
+  function draw(object, css = '') {
+    const node = document.createElement('span');
+    node.className = 'placement-mark ' + css;
+    node.dataset.kind = object.type || '';
+    node.style.left = (100 * object.x / side) + '%';
+    node.style.top = (100 * object.y / side) + '%';
+    node.style.width = node.style.height = (100 * object.width / side) + '%';
+    node.textContent = object.label;
+    board.append(node);
+  }
+  function valid(point) {
+    if (!point || !width() || point.x < 0 || point.y < 0 ||
+        point.x + width() > side || point.y + width() > side) return false;
+    return !occupied().some(box => point.x < box.x + box.width && point.x + width() > box.x &&
+      point.y < box.y + box.width && point.y + width() > box.y);
+  }
+  function refresh() {
+    board.replaceChildren();
+    occupied().forEach(object => draw(object));
+    const available = valid(point);
+    if (point && width()) draw({...point, width:width(), label:selected && available ? '已选' : '预览'},
+                               available ? 'preview' : 'preview invalid');
+    if (!available) selected = false;
+    xInput.value = selected ? point.x : '';
+    yInput.value = selected ? point.y : '';
+    submit.disabled = !selected;
+    status.textContent = !width() ? '先选择花盆。' : selected ? '已选定位置，可以摆放。' :
+      point ? (available ? '这个位置空闲，按 Enter 确认。' : '这里放不下，请挑另一个空位。') : '请点选一个空位。';
+  }
+  function snap(value) { return Math.min(Math.max(0, Math.round(value / 5) * 5), Math.max(0, side - width())); }
+  board.addEventListener('click', event => {
+    const rect = board.getBoundingClientRect();
+    point = {x:snap((event.clientX - rect.left) * side / rect.width - width()/2),
+             y:snap((event.clientY - rect.top) * side / rect.height - width()/2)};
+    selected = valid(point);
+    refresh();
+  });
+  board.addEventListener('keydown', event => {
+    const steps = {ArrowLeft:[-5,0], ArrowRight:[5,0], ArrowUp:[0,-5], ArrowDown:[0,5]};
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      point ||= {x:0,y:0};
+      selected = valid(point);
+    } else if (steps[event.key]) {
+      event.preventDefault();
+      const [dx,dy] = steps[event.key];
+      point ||= {x:0,y:0};
+      point = {x:snap(point.x+dx),y:snap(point.y+dy)};
+      selected = false;
+    } else return;
+    refresh();
+  });
+  for (const field of [pot,heightField]) field?.addEventListener('change', () => { selected = false; refresh(); });
+  refresh();
+})();
 """

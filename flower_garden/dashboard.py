@@ -68,6 +68,8 @@ small{color:var(--muted)}
 .section-heading h2{margin:0}
 section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:15px}
 .pot-grid,.sketch-grid{grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr))}
+.dashboard-fold{border:1px solid #dce5da;border-radius:10px;padding:.65rem .85rem;margin:1rem 0;background:var(--paper)}
+.dashboard-fold>summary{cursor:pointer;font-weight:700}.dashboard-fold[open]>summary{margin-bottom:.8rem}
 .pot-options{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.9rem}
 .pot-options input{width:auto;margin:0;accent-color:var(--leaf)}
 main:has(#compact-pots:checked) .pot-grid{grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr));gap:8px}
@@ -459,14 +461,14 @@ def render_discovery(book):
         item = book[key]
         entries = "".join(render_discovery_entry(entry) for entry in item["entries"])
         cards.append(
-            f'<details class="index-card" id="index-{key}"><summary><span>{label}</span>'
+            f'<details class="index-card" id="index-{key}" data-fold="discovery-{key}"><summary><span>{label}</span>'
             f'<small>{item["unlocked"]}/{item["total"]}</small>'
             f'<progress aria-label="{label}解锁进度" value="{item["unlocked"]}" '
             f'max="{max(1, item["total"])}"></progress></summary>'
             + (f"<ul>{entries}</ul>" if entries else "<small>还没有解锁记录。</small>")
             + render_unknown(item["locked"]) + '</details>'
         )
-    return ('<details class="discovery-panel" id="discovery"><summary>发现图鉴</summary>'
+    return ('<details class="discovery-panel" id="discovery" data-fold="discovery"><summary>发现图鉴</summary>'
             '<section class="index-grid">' + "".join(cards) + '</section></details>')
 
 
@@ -634,14 +636,15 @@ def render_announcement_history(result, *, offset=0, all_read_proof=None, detail
     )
 
 
-def render_notifications(pending, inbox, *, unread_count=0):
+def render_notifications(pending, inbox, *, unread_count=0, friend_form=None):
     requests = "".join(
         f'<li><div class="visitor-event"><b>{escape(row["name"])}</b>'
-        f'<small>#{escape(row["player_id"])}</small><span>请求成为好友</span></div></li>'
+        f'<small>#{escape(row["player_id"])}</small><span>请求成为好友</span>'
+        + (friend_form(row["player_id"]) if friend_form else "") + "</div></li>"
         for row in pending
     )
     request_list = (
-        f'<ol class="visitor-list">{requests}</ol><p>可让 AI 在联机阳台接受好友申请。</p>'
+        f'<ol class="visitor-list">{requests}</ol>' + ("" if friend_form else "<p>可让 AI 在联机阳台接受好友申请。</p>")
         if requests else '<p>没有待处理的好友申请。</p>'
     )
     announcement = render_announcement(ANNOUNCEMENTS[0], pinned=True)
@@ -676,7 +679,7 @@ def render_fungi(c, now, *, play=None):
     if not fungi.available(c):
         return ""
     saved = fungi.boxes(c,now)
-    parts = ['<h2 id="fungi">观赏菌菇</h2><small>展示最近结算的培养状态</small><section>']
+    parts = ['<details class="dashboard-fold" data-fold="fungi"><summary id="fungi">观赏菌菇</summary><small>展示最近结算的培养状态</small><section>']
     if not saved:
         parts.append('<article class="empty-state">暂无培养箱。观赏菌菇设备可在商店查看。</article>')
     if play:
@@ -703,7 +706,7 @@ def render_fungi(c, now, *, play=None):
     for row in c.execute("SELECT * FROM fungus_specimens ORDER BY displayed DESC,id DESC"):
         parts.append(f'<p><b>{escape(FUNGI[row["species"]].name)}</b>'
                      f' · {"陈列中" if row["displayed"] else "收藏中"} · {escape(row["dedication"])}</p>')
-    return "".join(parts) + "</details>"
+    return "".join(parts) + "</details></details>"
 
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, player_kind=None,
@@ -764,7 +767,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
-    <style>{STYLE}</style><main>
+    <style>{STYLE}</style><main data-ui-scope="dashboard-{player_id or 'local'}-{mode}">
     <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
     <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a><a href="{shop_url}">商店</a>
     <a href="#discovery">图鉴</a><a href="#fungi">菌菇</a>{profile_links}{visitor_link}{account_links}</nav></header>
@@ -774,7 +777,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
     <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
     {account}{controls}{decorations}
-    <div class="section-heading"><h2 id="pots">花盆与植株</h2>
+    <details class="dashboard-fold" data-fold="pots" open><summary id="pots">花盆与植株 · {len(pots)} 盆</summary>
+    <div class="section-heading">
     <label class="pot-options"><input id="compact-pots" type="checkbox">紧凑排列</label>
     <div><a href="#gallery">写生画廊</a> · <a href="#sketchbook">写生画册 ↓</a></div></div>
     <section class="pot-grid" aria-labelledby="pots">"""]
@@ -811,18 +815,20 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
             for k,label in [("health","健康"),("water","水分"),("nutrients","营养")]:
                 parts.append(f'<div class="metric {k}"><span>{label}</span><meter aria-label="{label}" max="100" value="{p[k]}"></meter><span>{p[k]:.0f}</span></div>')
         parts.append('</div></article>')
+    parts.append("</section></details>")
     now = now_utc()
     watering=irrigation.status(c,now)
     if watering["tanks"] or watering["drips"]:
-        parts.append("</section><h2>滴灌系统</h2><section>")
+        parts.append('<details class="dashboard-fold" data-fold="irrigation"><summary>滴灌系统</summary><section>')
         for tank in watering["tanks"]:
             parts.append(f'<article><b>水箱 #{tank["id"]} · {escape(tank["name"])}</b><p>{tank["water_ml"]/1000:.2f} / {tank["capacity_ml"]/1000:g} L</p></article>')
         states={"ready":"待命","empty_tank":"缺水","disabled":"关闭","expired":"到期"}
         for line in watering["drips"]:
             parts.append(f'<article><b>花盆 #{line["pot_id"]} · {states[line["status"]]}</b><p>水箱 #{line["tank_id"]} · {line["trigger_pct"]:g}% → {line["target_pct"]:g}%</p><small>剩余 {line["remaining_hours"]/24:.1f} 游戏天</small></article>')
+        parts.append("</section></details>")
     apiary=bees.status(c,now)
     if apiary["hive"] or apiary["available_bees"]:
-        parts.append("</section><h2>蜜蜂花园</h2><section>")
+        parts.append('<details class="dashboard-fold" data-fold="bees"><summary>蜜蜂花园</summary><section>')
         h=apiary["hive"]
         parts.append(f'<article><b>可用蜜蜂 {apiary["available_bees"]} 只</b><p>捕获 {apiary["wild_bees"]} · 养殖 {apiary["raised_bees"]} · 待用蜂王 {apiary["queen_stock"]}</p></article>')
         if h:
@@ -832,15 +838,28 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         for honey in apiary["honey"]:
             if honey["quantity"]:
                 parts.append(f'<article><b>{escape(honey["name"])}</b><p>{honey["quantity"]}罐 · {honey["price"]}花币/罐</p></article>')
+        parts.append("</section></details>")
     room = storage(c,now)
-    parts.append(f'</section><h2>仓库 · {room["used"]} / {room["capacity"]} 格</h2>')
+    parts.append(f'<details class="dashboard-fold" data-fold="warehouse"><summary>鲜花仓库 · {room["used"]} / {room["capacity"]} 格</summary>'
+                 f'<p>散花占 {room["fresh_flower_slots"]} 格，待售及寄售花束占 {room["bouquet_slots"]} 格。'
+                 '每朵散花或每束花各占一格。</p>')
     has_frames = c.execute("SELECT 1 FROM sqlite_master WHERE name='sketch_frames'").fetchone()
+    for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):
+        f = fresh(row,now)
+        parts.append(f'<p>#{f["id"]} {SPECIES[f["species_id"]]["name"]} · {escape(genes(c,f["plant_id"])[0])} · {f["score"]:g} 分</p>')
+    for b in c.execute("""SELECT b.*,s.due FROM bouquets b LEFT JOIN consignments s
+                           ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
+        state = "待售" if not b["due"] else "寄售 · "+escape(b["due"][:10])+" UTC 到期"
+        parts.append(f'<p>{escape(b["recipe_name"])} · 存档初评 {b["score"]:g} 分 · {state}</p>')
+    parts.append("</details>")
     frames_row = ("UNION ALL SELECT 'sketch_frame',count(*),0 FROM sketch_frames HAVING count(*)>0"
                   if has_frames else "UNION ALL SELECT 'sketch_frame',2,0")
     inventory = c.execute("SELECT i.item_id,i.quantity,coalesce(o.remaining,0) AS opened FROM inventory i "
                           "LEFT JOIN opened_supplies o USING(item_id) WHERE quantity>0 OR o.remaining>0 "
                           + frames_row)
-    parts.append('<section class="shop-grid" aria-label="商品库存">')
+    parts.append('<details class="dashboard-fold" data-fold="inventory"><summary>商品库存</summary>'
+                 '<p>种子、土壤、工具和装饰等商品单独保存，不占鲜花仓库格子。</p>'
+                 '<section class="shop-grid" aria-label="商品库存">')
     for row in inventory:
         item = ITEMS.get(row["item_id"])
         if not item:
@@ -850,14 +869,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         parts.append(f'<article class="shop-card"><b>{escape(item["name"])}</b><small>'
                      f'{row["quantity"]:g} {escape(item["unit"])}{opened}</small>'
                      f'<p>{escape(info["purpose"])}</p>{product_details(info)}</article>')
-    parts.append('</section>')
-    for row in c.execute("SELECT * FROM flowers WHERE status='inventory'"):
-        f = fresh(row,now)
-        parts.append(f'<p>#{f["id"]} {SPECIES[f["species_id"]]["name"]} · {escape(genes(c,f["plant_id"])[0])} · {f["score"]:g} 分</p>')
-    for b in c.execute("""SELECT b.*,s.due FROM bouquets b LEFT JOIN consignments s
-                           ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
-        state = "待售" if not b["due"] else "寄售 · "+escape(b["due"][:10])+" UTC 到期"
-        parts.append(f'<p>{escape(b["recipe_name"])} · 存档初评 {b["score"]:g} 分 · {state}</p>')
+    parts.append('</section></details>')
     book=discovery.summary(c)
     parts.append(render_discovery(book))
     stats=book["achievements"]
@@ -866,7 +878,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     for k in c.execute("SELECT * FROM keepsakes"):
         state = "小屋陈列" if k["displayed"] else "收藏册"
         parts.append(f'<p>{escape(k["name"])} · {state}</p>')
-    parts.append('<h2>花店订单</h2>')
+    parts.append('<details class="dashboard-fold" data-fold="orders"><summary>花店订单与花展</summary><h2>花店订单</h2>')
     for o in board["orders"]:
         done = c.execute("SELECT 1 FROM fulfilled_orders WHERE order_id=?", (o["id"],)).fetchone()
         state = "已交付" if done else f'单花 ≥ {o["min_score"]} 分 · 奖金 {o["bonus"]}'
@@ -883,8 +895,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         result = c.execute("SELECT grade FROM fair_results WHERE event=?",(show["id"],)).fetchone()
         state = result[0] if result else f'报名 {show["fee"]} · 金奖 {show["prizes"][0]} 花币'
         parts.append(f'<article><b>{show["tier"]} · {show["title"]}</b><p>{show["rule"]} · {show["count"]} 朵</p>{state} · 截止 {show["deadline"][5:16]}</article>')
-    parts.append("</section><small>周一零点换赛 · 平均分 88 / 83 / 76 获金 / 银 / 铜奖</small>")
-    parts.append('<details><summary>干花与纪念</summary>')
+    parts.append("</section><small>周一零点换赛 · 平均分 88 / 83 / 76 获金 / 银 / 铜奖</small></details>")
+    parts.append('<details class="dashboard-fold" data-fold="keepsakes"><summary>干花与纪念</summary>')
     for d in c.execute("SELECT id,dedication FROM dried_flowers ORDER BY id DESC"):
         frames = [a["name"] for a in assets if a["kind"]=="memorial" and a["target_id"]==d["id"]]
         parts.append(f'<p>#{d["id"]} {escape(" ".join(frames))}　{escape(d["dedication"])}</p>')
@@ -892,23 +904,33 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         if a["kind"] in ("exhibition","packaging"):
             target = "花束" if a["kind"]=="packaging" else "鲜花"
             parts.append(f'<p>{target} #{a["target_id"]} · {escape(a["name"])}</p>')
-    parts.append('</details><details><summary>最近 20 笔流水</summary>')
+    parts.append('</details><details class="dashboard-fold" data-fold="transactions"><summary>最近 20 笔流水</summary>')
     for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
         parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
     works = view_frames(c, public=True, include_svg=True) if has_frames else []
-    parts.extend(["</details>", render_fungi(c,now,play=play if human else None), '<h2 id="gallery">写生画廊</h2>',
-                  f'<p><a href="{play}&amp;action=upload_garden_sketch">画一张写生</a></p>' if human else '', render_gallery(works), render_sketches(c)])
+    parts.extend(["</details>", render_fungi(c,now,play=play if human else None), '<details class="dashboard-fold" data-fold="gallery"><summary id="gallery">写生画廊与画册</summary>',
+                  f'<p><a href="{play}&amp;action=upload_garden_sketch">画一张写生</a></p>' if human else '', render_gallery(works), render_sketches(c), "</details>"])
     if visitor_events is not None:
         parts.extend([
             '<div class="section-heading"><h2 id="visitors">访客活动</h2>'
             '<a href="/visitors">查看访客簿</a></div>',
             render_visitor_events(visitor_events),
         ])
-    return "".join(parts)+'<small>读档快照 · 离线生长请在 MCP 内更新</small></main></html>'
+    hint = '刷新可查看最近存档。' if human else '读档快照 · 离线生长请在 MCP 内更新'
+    return "".join(parts)+f'<small>{hint}</small></main><script src="/garden-ui.js" defer></script></html>'
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/garden-ui.js":
+            from .human_web import GARDEN_UI_JS
+            body = GARDEN_UI_JS.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/shop":
             body = render_shop().encode()
         elif self.path != "/":
