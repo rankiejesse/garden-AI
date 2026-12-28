@@ -5,6 +5,14 @@ function position(object, side) {
   const pct = value=>100*Number(value)/side+'%';
   return 'left:'+pct(object.x)+';top:'+pct(object.y)+';width:'+pct(object.width)+';height:'+pct(object.width);
 }
+function boundaries(layout) {
+  if(!layout.bands?.length)return "";
+  const edges=[{tier:0,side:layout.base_side},...layout.bands];
+  return edges.map(edge=>{
+    const ratio=100*edge.side/layout.side;
+    return '<span class="plot-edge edge-'+edge.tier+'" aria-hidden="true" style="width:'+ratio+'%;height:'+ratio+'%"></span>';
+  }).join("");
+}
 function icon(object, plants){
   if(object.type!=='pot')return symbols[object.type];
   const occupants=plants.filter(plant=>plant.pot_id===object.id&&plant.alive!==0);
@@ -38,10 +46,12 @@ export function renderScene(g, visitor=null){
   }).join('');
   const zoom=g.button('放大',button=>{const plot=button.closest('.scene').querySelector('.plot');const k=Math.min(3,Number(plot.dataset.zoom||1)+.25);plot.dataset.zoom=k;plot.style.width=(100*k)+'%';})+
     g.button('缩小',button=>{const plot=button.closest('.scene').querySelector('.plot');const k=Math.max(1,Number(plot.dataset.zoom||1)-.25);plot.dataset.zoom=k;plot.style.width=(100*k)+'%';});
+  const capacity = !visitor && d.balcony_expansion
+    ? '<p class="subtle">使用面积 '+g.num(d.balcony_expansion.floor_area_m2)+' ㎡ · 承重 '+g.num(d.balcony_expansion.load_limit_kg)+' kg</p>' : '';
   const empty=visitor&&!scene?g.notice('对方的阳台还没有摆放物品。'):'';
   const build=visitor?'':g.button('摆放物品',()=>placementChooser(g),{style:'primary'});
-  return '<section class="scene stack"><div class="row spread"><h2 class="section-title">'+g.esc(visitor?visitor.name+'的阳台':'我的阳台')+'</h2><div class="row">'+zoom+build+'</div></div>'+
-    '<div class="plot-scroll" tabindex="0" aria-label="可滚动的阳台平面图"><div class="plot">'+scene+'</div></div>'+empty+'</section>';
+  return '<section class="scene stack"><div class="row spread"><h2 class="section-title">'+g.esc(visitor?visitor.name+'的阳台':'我的阳台')+'</h2><div class="row">'+zoom+build+'</div></div>'+capacity+
+    '<div class="plot-scroll" tabindex="0" aria-label="可滚动的阳台平面图"><div class="plot">'+boundaries(d.layout)+scene+'</div></div>'+empty+'</section>';
 }
 function placementChooser(g){
   const d=g.state.data;
@@ -60,7 +70,7 @@ export function place(g,action,item=null){
   let busy=false;
   let request=crypto.randomUUID().replaceAll("-","");
   g.show('选择放置位置','<p class="subtle">在平面图上轻点一个空位，绿色轮廓是预计占地。</p>'+
-    '<div class="plot-scroll"><div class="plot" tabindex="0" aria-label="选择位置">'+markers+'<span class="ghost" hidden></span></div></div>'+
+    '<div class="plot-scroll"><div class="plot" tabindex="0" aria-label="选择位置">'+boundaries(layout)+markers+'<span class="ghost" hidden></span></div></div>'+
     '<p class="feedback" role="status">尚未选择位置</p>'+
     g.button('放在这里',async control=>{
       if(!chosen||busy)return;

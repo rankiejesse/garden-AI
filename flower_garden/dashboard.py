@@ -16,7 +16,7 @@ from . import achievements, discovery, irrigation, bees
 from .fair import fresh
 from .growth import COLORS, describe as growth_description, illustration
 from .gallery import frames as view_frames, data_url, art_content
-from . import fungi
+from . import expansion, fungi
 from .fungi_catalog import FUNGI
 from .shop_usage import usage
 
@@ -392,6 +392,16 @@ def render_shop(*, private=False, human=False):
         sections.append(f'<div class="shop-category" data-category="{key}">'
                         f'<h2 class="shop-title" id="{key}">{label}</h2>'
                         f'<section class="shop-grid" aria-labelledby="{key}">{"".join(cards)}</section></div>')
+    catalog_link = f"/garden?tab=shop&amp;mode={'solo' if private else 'world'}"
+    permanent = '<div class="shop-category" data-category="permanent"><h2 class="shop-title">永久设施</h2><section class="shop-grid">'
+    for item in expansion.shop_entries():
+        button = f'<a href="{catalog_link}">查看状态与购买</a>' if human else ""
+        permanent += (f'<article class="shop-card"><b>{escape(item["name"])}</b><p>{escape(item["purpose"])}</p>'
+                      f'<p>{item["price"]} 花币</p><small>{escape(item["limits"])}</small>{button}</article>')
+    sections.insert(0, permanent + '</section></div>')
+    controls += ('<div class="catalog-filter"><input id="shop-filter-permanent" type="radio" name="shop-filter" '
+                 'value="permanent"><label for="shop-filter-permanent">永久设施</label></div>')
+    filter_style += '.shop-browser:has(#shop-filter-permanent:checked) .shop-category:not([data-category="permanent"]){display:none}'
     return (
         '<!doctype html><html lang="zh"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

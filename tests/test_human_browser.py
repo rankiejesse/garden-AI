@@ -241,3 +241,38 @@ def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
         page.get_by_role("button",name="装饰与其他",exact=True).and_(page.locator("[aria-current=page]")).wait_for()
         assert strip.evaluate("(node) => node.scrollLeft")>0
         browser.close()
+
+def test_mobile_permanent_shop_and_balcony_scroll(live_garden,tmp_path):
+    from flower_garden import db
+
+    base, world = live_garden
+    session, _, _ = world.open_browser_account("扩建园丁","example-password",human=True)
+    with world._transaction() as (c, now):
+        local_path = world._load(c,now,1,tmp_path)
+        with db.using_database(local_path), db.connect() as local:
+            local.execute("UPDATE account SET coins=14000")
+        world._save(c,1,local_path)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME"))
+        page=browser.new_page(viewport={"width":390,"height":640},is_mobile=True,has_touch=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden?tab=shop")
+        page.get_by_role("button",name="永久设施",exact=True).click()
+        cottage=page.locator(".card").filter(has_text="永久花园小屋")
+        first=page.locator(".card").filter(has_text="阳台外围第一层")
+        second=page.locator(".card").filter(has_text="阳台外围第二层")
+        assert second.get_by_role("button",name="先购买第一层").is_disabled()
+        for item in (cottage, first, second):
+            item.get_by_role("button",name="购买",exact=True).click()
+            page.get_by_role("dialog").get_by_role("button",name="购买",exact=False).click()
+            page.get_by_role("button",name="确认购买",exact=True).click()
+            item.get_by_role("button",name="已拥有",exact=True).wait_for()
+        page.get_by_role("button",name="阳台",exact=True).click()
+        page.get_by_text("使用面积 10 ㎡ · 承重 300 kg").wait_for()
+        assert page.locator(".plot-edge").count()==3
+        page.locator(".plot").hover()
+        page.mouse.wheel(0,350)
+        page.wait_for_function("window.scrollY > 0")
+        assert world.human_scene(session,"world")["warehouse"]["cottage"]
+        browser.close()

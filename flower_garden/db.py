@@ -235,8 +235,12 @@ class GardenConnection(sqlite3.Connection):
             self.close()
 
 
+def database_path():
+    return _ACTIVE_DB.get() or DB_PATH
+
+
 def connect():
-    path = _ACTIVE_DB.get() or DB_PATH
+    path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, factory=GardenConnection)
     conn.row_factory = sqlite3.Row
@@ -249,7 +253,8 @@ def init_db():
         from .storage import SCHEMA as storage_schema
         from .aid import SCHEMA as aid_schema
         from .discovery import backfill, backfill_legacy_issues
-        conn.executescript(SCHEMA + storage_schema + aid_schema)
+        from .expansion import SCHEMA as expansion_schema
+        conn.executescript(SCHEMA + storage_schema + aid_schema + expansion_schema)
         if "image_data" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:
             conn.execute("ALTER TABLE garden_sketches ADD COLUMN image_data TEXT")
         if "fungus_species" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:

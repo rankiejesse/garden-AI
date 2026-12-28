@@ -1350,7 +1350,7 @@ def world_actions(query:str='',limit:int=35,offset:int=0,balcony:Literal["world"
     excluded = ("set_game_speed", "configure_balcony", "purchase_market_report") if balcony == "world" else ()
     term = query.casefold()
     matching = set()
-    for product in solo.get_shop_catalog():
+    for product in solo.shop_catalog():
         words = " ".join(str(product[key]) for key in ("item_id", "name", "purpose", "effects"))
         if term and term in words.casefold():
             matching.update(action["action"] for action in product["use_actions"])

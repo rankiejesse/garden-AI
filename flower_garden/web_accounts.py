@@ -255,7 +255,11 @@ def register_pages(mcp, world, world_error):
         mode = "solo" if request.query_params.get("mode") == "solo" else "world"
         proof = human_web.sign(actor[1]["token"], "game", mode)
         visit = escape(request.query_params.get("visit", "").strip()[:24]) if mode == "world" else ""
-        requested_tab = "neighbors" if mode == "world" and (visit or request.query_params.get("tab") == "neighbors") else ""
+        requested_tab = request.query_params.get("tab", "")
+        if mode == "world" and visit:
+            requested_tab = "neighbors"
+        if requested_tab not in {"shop", "neighbors"} or (mode == "solo" and requested_tab == "neighbors"):
+            requested_tab = ""
         return HTMLResponse(
             '<!doctype html><html lang="zh"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'

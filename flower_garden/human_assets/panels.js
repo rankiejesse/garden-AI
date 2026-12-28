@@ -31,12 +31,27 @@ export function shop(g){
   const groupsWithOther=[...groups,['other','其他设施',[]]];
   const current=groupsWithOther.find(row=>row[0]===shopGroup);
   const query=shopQuery.trim().toLowerCase();
-  const visible=data.products.filter(p=>(!current||(current[0]==='other'?!known.has(p.group_kind):current[2].includes(p.group_kind)))&&
-    (!query||(p.name+' '+p.purpose).toLowerCase().includes(query)));
+  const matches=p=>!query||(p.name+' '+p.purpose).toLowerCase().includes(query);
+  const visible=data.products.filter(p=>shopGroup!=="permanent"&&(!current||
+    (current[0]==='other'?!known.has(p.group_kind):current[2].includes(p.group_kind)))&&matches(p));
+  const permanent=(!shopGroup||shopGroup==="permanent")?data.permanent_shop.filter(matches):[];
   return '<div class="row spread"><h2 class="section-title">园艺商店</h2><form class="row" data-live-search><input aria-label="搜索商品" placeholder="搜索种子、花盆…" value="'+g.esc(shopQuery)+'"><button>搜索</button></form></div>'+
-    '<div class="filters" data-scroll-key="shop-filters">'+[['','全部'],...groupsWithOther].map(([key,title])=>g.button(title,()=>{g.state.shopGroup=key;g.update();},{current:shopGroup===key})).join('')+'</div>'+
-    '<div class="cards">'+visible.map(p=>productCard(g,p,true)).join('')+'</div>'+(visible.length?'':g.notice('没有找到商品。'));
+    '<div class="filters" data-scroll-key="shop-filters">'+[['','全部'],['permanent','永久设施'],...groupsWithOther].map(([key,title])=>g.button(title,()=>{g.state.shopGroup=key;g.update();},{current:shopGroup===key})).join('')+'</div>'+
+    (permanent.length?'<section><h3>永久设施</h3><div class="cards">'+permanent.map(item=>permanentCard(g,item)).join('')+'</div></section>':'')+
+    (visible.length?'<div class="cards">'+visible.map(p=>productCard(g,p,true)).join('')+'</div>':'')+
+    (visible.length||permanent.length?'':g.notice('没有找到商品。'));
 }
+function permanentCard(g,item){
+  const label={owned:"已拥有",available:"可购买",locked:"待解锁"}[item.state];
+  const detail=item.state==="available"&&g.state.data.coins<item.price?g.notice("花币不足。"):"";
+  return card(g,item.name,'<span class="amount">'+g.num(item.price)+' 花币</span><span class="pill">'+label+'</span>'+
+    g.notice(item.purpose)+g.notice(item.limits)+detail+
+    g.button(item.state==="owned"?'已拥有':item.state==="locked"?'先购买第一层':'购买',()=>{
+      g.simple('购买 '+item.name,item.action,item.args,{confirm:'确认购买',
+        note:item.purpose+' 一次支付 '+g.num(item.price)+' 花币，购买后余额 '+g.num(g.state.data.coins-item.price)+' 花币。'});
+    },{disabled:item.state!=="available"||g.state.data.coins<item.price,style:"primary"}));
+}
+
 function buy(g,p){
   const max=p.remaining??1000;
   const unit=['soil','amendment'].includes(p.kind)?.5:1;
@@ -285,7 +300,7 @@ export function assets(g){
   const d=g.state.data,w=d.warehouse;
   g.show('场地与仓库',g.notice('鲜花仓库 '+w.used+' / '+w.capacity+' 格')+
     '<div class="row">'+Object.entries(d.storage_plans).map(([cap,price])=>g.button('租 '+cap+' 格 · '+price+' 花币',()=>g.simple('扩充仓库','rent_warehouse',{capacity:Number(cap)},{confirm:'确认租赁',note:'租期 30 个花历日。'}))).join('')+
-    g.button('永久花园小屋',()=>g.simple('购买永久花园小屋','buy_cottage',{},{confirm:'确认购买',note:w.cottage_price+' 花币 · 永久增加 30 格仓位'}),{disabled:w.cottage})+'</div>'+
+    '</div><div class="cards">'+d.permanent_shop.map(item=>permanentCard(g,item)).join('')+'</div>'+
     g.notice(d.facility.name||'阳台场地')+
     '<div class="row">'+Object.entries(d.facility_plans||{}).map(([tier,plan])=>g.button(plan.name+' · '+plan.setup_fee+' 花币',()=>g.simple('租赁 '+plan.name,'lease_flowerhouse',{tier},{confirm:'确认租赁',
       note:'每日 '+plan.rent_per_day+' 花币，增加 '+plan.extra_area_m2+' m² 场地及 '+plan.extra_load_kg+' kg 承重。'}))).join('')+

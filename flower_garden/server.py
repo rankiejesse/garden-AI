@@ -9,14 +9,14 @@ from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
 import sqlite3
 from .facilities import FLOWERHOUSE_TIERS
-from .db import init_db, connect
+from .db import init_db, connect, database_path
 from .catalog import SPECIES, ITEMS
 from .plant_health import ISSUES, active_issue_effects
 from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
-from . import care, fungi, gallery, shop_usage
+from . import care, expansion, fungi, gallery, shop_usage
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
 from .seedlings import advance_seedling, seedling_stage
 
@@ -103,7 +103,8 @@ def get_garden_status() -> dict:
               "stage":x["stage"],"age_days":round(float(x["age_hours"])/24,2),
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
               "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
-          "inventory":get_inventory(), "fungus_boxes":fungi.boxes(c,now_utc())}
+          "inventory":get_inventory(), "fungus_boxes":fungi.boxes(c,now_utc()),
+          "balcony_expansion":expansion.status(c)}
 
 @mcp.tool()
 def get_collection() -> dict:
@@ -388,10 +389,21 @@ def get_species_catalog() -> list[dict]:
     """查看可种植品种及偏好参数。"""
     return [{"species_id":k,**v} for k,v in SPECIES.items()]
 
+def shop_catalog(assets=None):
+    products = [{"item_id":k,**v,**shop_usage.usage(k,v,mcp._tool_manager)} for k,v in ITEMS.items()]
+    return products + (expansion.shop_entries() if assets is None else assets)
+
+
 @mcp.tool()
 def get_shop_catalog() -> list[dict]:
-    """查看商店商品、价格和单位。"""
-    return [{"item_id":k,**v,**shop_usage.usage(k,v,mcp._tool_manager)} for k,v in ITEMS.items()]
+    """查看商品、永久设施的价格和本阳台解锁状态。"""
+    if database_path().is_file():
+        with connect() as c:
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='warehouse'").fetchone():
+                owned = warehouse.storage(c,now_utc())["cottage"]
+                return shop_catalog(expansion.shop_entries(expansion.status(c)["tiers"], cottage_owned=owned))
+    return shop_catalog()
+
 
 @mcp.tool()
 def get_inventory() -> list[dict]:
@@ -1635,6 +1647,42 @@ def get_transactions(limit: int=20) -> list[dict]:
 
 
 
+def expansion_overview(conn):
+    settings = balcony_settings(conn)
+    purchased = expansion.status(conn)
+    return {**purchased, "floor_area_m2":settings["floor_area_m2"], "load_limit_kg":settings["load_limit_kg"]}
+
+
+@mcp.tool()
+def get_balcony_expansion() -> dict:
+    """查看本阳台的永久外围扩容、售价、购买条件、总使用面积与承重。"""
+    with connect() as c:
+        return {"ok":True, **expansion_overview(c)}
+
+
+@mcp.tool()
+def buy_balcony_expansion(tier: int) -> dict:
+    """一次性购买永久阳台扩容。tier=1 或 2，必须依次购买。无需租金，不退款。"""
+    if type(tier) is not int or tier not in (1, 2):
+        return {"ok":False, "error":"请选择第一层或第二层扩容"}
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        selected = expansion.status(c)["tiers"][tier - 1]
+        if selected["state"] == "owned":
+            return {"ok":False, "error":"已购买这一层扩容"}
+        if selected["state"] == "locked":
+            return {"ok":False, "error":"请先购买阳台外围第一层"}
+        price = selected["price"]
+        if balance(c) < price:
+            return {"ok":False, "error":"花币不足", "required":price, "balance":balance(c)}
+        now = now_utc()
+        # Complete elapsed cultivation using the previous layout before changing the boundary.
+        fungi.advance(c, now)
+        c.execute("INSERT INTO balcony_expansions VALUES (?,?)", (tier, now.isoformat()))
+        remaining = ledger(c, "purchase", f'购买{selected["name"]}', -price)
+        return {"ok":True, "cost":price, "balance":remaining, **expansion_overview(c)}
+
+
 @mcp.tool()
 def get_facility_status() -> dict:
     """查看免费阳台或花房租约、每日租金和累计应付租金。"""
@@ -1708,12 +1756,20 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
         c.execute("BEGIN IMMEDIATE")
         position=bees.hive_position(c)
         facility=facility_status(c)
-        extra=facility.get("extra_area_m2",0) if facility.get("active") else 0
-        side=math.sqrt((floor_area_m2+extra)*10000)
+        permanent = expansion.status(c)
+        active_lease = bool(facility.get("active"))
+        extra_area = permanent["extra_area_m2"] + (facility.get("extra_area_m2",0) if active_lease else 0)
+        extra_load = permanent["extra_load_kg"] + (facility.get("extra_load_kg",0) if active_lease else 0)
+        side=math.sqrt((floor_area_m2+extra_area)*10000)
         if c.execute("SELECT 1 FROM fungus_boxes WHERE x+?>? OR y+?>?",(fungi.WIDTH_CM,side,fungi.WIDTH_CM,side)).fetchone():
             return {"ok":False,"error":"缩小后的阳台无法容纳现有菌菇培养箱"}
-        if fungi.total_load(c) and fungi.total_load(c)+c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots").fetchone()[0] > load_limit_kg+facility.get("extra_load_kg",0):
+        if fungi.total_load(c)+c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots").fetchone()[0] > load_limit_kg+extra_load:
             return {"ok":False,"error":"承重低于现有花盆和菌菇培养箱总量"}
+        for x, y, footprint, height in c.execute(
+            "SELECT x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0"
+        ):
+            if max(x,y) + math.sqrt(footprint) > side or (height and height > height_m*100 - 25):
+                return {"ok":False,"error":"缩小后的阳台无法容纳现有花盆"}
         if position:
             if any(v+bees.HIVE_WIDTH_CM>side for v in position):
                 return {"ok":False,"error":"缩小后的阳台无法容纳现有蜂箱，请先移动蜂箱"}

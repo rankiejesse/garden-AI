@@ -3,9 +3,9 @@ from base64 import b64encode
 from datetime import datetime, timedelta
 from io import BytesIO
 
-from . import bees, discovery, fungi, gallery, growth, server, storage
+from . import bees, discovery, expansion, fungi, gallery, growth, server, storage
 from .catalog import ITEMS, SPECIES
-from .environment import balcony_settings
+from .environment import balcony_settings, base_balcony_settings
 from .fair import fresh
 from .fungi_catalog import FUNGI
 from .growth_art import fungus_art
@@ -52,7 +52,15 @@ def layout(conn, *, public=False):
     hive = bees.hive_position(conn)
     if hive:
         result.append(dict(id=1, type="hive", x=hive[0], y=hive[1], width=bees.HIVE_WIDTH_CM, height=0))
-    return {"side":side, "objects":result}
+    base_side = (base_balcony_settings(conn)["floor_area_m2"] * 10000) ** .5
+    permanent = expansion.status(conn)
+    bands = []
+    area = (base_side / 100) ** 2
+    for entry in permanent["tiers"]:
+        if entry["state"] == "owned":
+            area += entry["area_m2"]
+            bands.append({"tier":entry["tier"],"side":(area * 10000) ** .5})
+    return {"side":side, "base_side":base_side, "bands":bands, "objects":result}
 
 
 def snapshot(conn, now, status, *, mode, speed):
@@ -116,12 +124,12 @@ def snapshot(conn, now, status, *, mode, speed):
     art = [dict(row) for row in conn.execute(
         "SELECT id,title,note,album,created_at FROM garden_sketches ORDER BY id DESC")]
     cultivars = [{"id":key,"name":item["name"]} for key,item in SPECIES.items()]
-    environment = balcony_settings(conn)
-    if status["facility"].get("active"):
-        environment["floor_area_m2"] -= status["facility"].get("extra_area_m2", 0)
-        environment["load_limit_kg"] -= status["facility"].get("extra_load_kg", 0)
+    environment = base_balcony_settings(conn)
+    permanent = status["balcony_expansion"]
+    permanent_shop = expansion.shop_entries(permanent["tiers"], cottage_owned=status["warehouse"]["cottage"])
     return {"mode":mode, "speed":speed, "time":now.isoformat(), "season":dates["name"], "layout":layout(conn),
-            "environment":environment, "coins":status["coins"], "pots":status["pots"], "plants":plants, "stock":stock,
+            "environment":environment, "coins":status["coins"], "permanent_shop":permanent_shop,
+            "balcony_expansion":server.expansion_overview(conn), "pots":status["pots"], "plants":plants, "stock":stock,
             "products":products, "warehouse":status["warehouse"], "flowers":flowers,
             "bouquets":[dict(row) for row in conn.execute(
                 "SELECT id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],

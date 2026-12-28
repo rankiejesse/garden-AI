@@ -24,7 +24,7 @@ function saveNavigation(){
   try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors,filterScroll,pageScroll})); } catch {}
 }
 let callbacks = new Map(), counter = 0, rendering = false, shownPage = "";
-if(root.dataset.tab==="neighbors")state.tab="neighbors";
+if(availableTabs.some(tab=>tab[0]===root.dataset.tab))state.tab=root.dataset.tab;
 const id = callback => {const key=String(++counter);callbacks.set(key,callback);return key;};
 const button = (label, callback, options={}) =>
   '<button type="button" class="'+esc(options.style||'')+'" data-call="'+id(callback)+'"'+
