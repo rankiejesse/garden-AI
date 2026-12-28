@@ -232,6 +232,8 @@ class Multiplayer(unittest.TestCase):
                                      "name":"garden_call","arguments":{"action":"list_announcements"}}}).json()["result"]
             data = result.get("structuredContent") or json.loads(result["content"][0]["text"])
             self.assertEqual(data["announcements"][0]["contact_player_id"], "0000")
+            self.assertIn('aria-label="通知，有未读消息"', client.get("/").text)
+            self.w.read_announcements(host)
             self.assertNotIn('aria-label="通知，有未读消息"', client.get("/").text)
             self.w.friendship(self.keys[1], host_id, "remove")
             self.w.friendship(self.keys[1], host_id)

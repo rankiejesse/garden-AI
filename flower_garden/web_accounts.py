@@ -352,9 +352,36 @@ def register_pages(mcp, world, world_error):
             return RedirectResponse("/", 303, headers=HEADERS)
         return HTMLResponse(html, headers=HEADERS)
 
-    @mcp.custom_route("/announcements", methods=["GET"])
+    @mcp.custom_route("/announcements", methods=["GET", "POST"])
     async def announcements(request: Request):
-        return HTMLResponse(render_announcement_history(), headers=HEADERS)
+        session = request.cookies.get(COOKIE, "")
+        if request.method == "POST":
+            if not session or not same_site(request):
+                return page("请登录后从花园网站操作", NAV, 403)
+            try:
+                fields = await read_form(request, 4096)
+                if not human_web.match(session, fields.get("proof", ""), "announcements-read"):
+                    return page("账号或表单已变动", '<a href="/announcements">返回公告</a>', 403)
+                await run(world().read_announcements, session, browser=True, mark_all=True)
+            except (ValueError, world_error):
+                return page("无法更新公告已读状态", '<a href="/announcements">返回公告</a>', 400)
+            return RedirectResponse("/announcements", 303, headers=HEADERS)
+        notice_id = request.query_params.get("id")
+        raw_offset = request.query_params.get("offset", "0")
+        if not re.fullmatch(r"[0-9]{1,6}", raw_offset):
+            return page("公告分页无效", '<a href="/announcements">返回公告</a>', 400)
+        offset = int(raw_offset)
+        options = {"announcement_id": notice_id} if notice_id else {"view": "history", "offset": offset}
+        current = world()
+        if session and not await run(current.browser_profiles, [session]):
+            session = ""
+        try:
+            result = await run(current.read_announcements, session or None, browser=True, **options)
+        except world_error:
+            return page("找不到公告", '<a href="/announcements">返回公告</a>', 404)
+        proof = human_web.sign(session, "announcements-read") if session else None
+        return HTMLResponse(render_announcement_history(result, offset=offset, all_read_proof=proof,
+                                                        detail=bool(notice_id)), headers=FORM_HEADERS)
 
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])

@@ -12,7 +12,7 @@ MODES = {
     "world": "联机阳台固定5倍，支持离线生长、邻居互动和共享市场。",
     "solo": "单机阳台可选0、1、5、10倍，0为暂停。可自定义阳台环境，存档独立。",
 }
-INTRO = "使用 get_game_guide 发现玩法、get_garden_status 查看阳台、get_available_activities 看当前机会。用 list_actions 搜索指令并按 next_offset 翻页。"
+INTRO = "使用 get_game_guide 发现玩法、get_garden_status 查看阳台、get_available_activities 看当前机会。用 list_actions 搜索指令并按 next_offset 翻页。阳台状态提示未读公告，list_announcements 默认只读取未读。"
 WEB_TOPICS = {
     "start": "网页登录、注册、管理专属 MCP 连接和查看看板。",
     "economy": "网页可浏览商店与标价，购买通过 MCP。",
@@ -132,6 +132,12 @@ TOPICS = (
           "留言有长度和频率限制；删除留言须有权限。", "访客簿记来访；网页通知区集中显示申请和收到的消息。",
           ("world_messages","world_leave_message","world_delete_message","world_visitors","world_notifications","list_announcements"),
           ("world_visitors",{"limit":10}), mode="world"),
+    Topic("announcements", "留言与访客记录", "公告与已读状态",
+          "list_announcements 默认读取并标记未读公告；用 view=pinned 查看置顶、view=history 分页看摘要，再传 announcement_id 读正文。",
+          "登录后两个阳台和网页共用账号的公告已读状态；网页可逐条读或全部标为已读。",
+          "历史浏览不会标记已读；版本更新通知与公告分别计算。",
+          "get_garden_status 提供未读数量和最新未读标题。", ("list_announcements",),
+          ("list_announcements", {"view":"history"})),
     Topic("solo_mode", "模式区别", "单机速度和自定义环境", "用 switch_balcony 切到单机，再查时钟。可调整倍速或阳台环境。",
           "先绑定园丁账号。", "暂停只影响单机；联机的花历、好友、市场与存档独立。",
           "适合试种、暂停等候或自行配置环境。",

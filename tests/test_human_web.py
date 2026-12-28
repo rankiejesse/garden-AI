@@ -124,3 +124,43 @@ def test_human_uses_same_planting_fungi_and_svg_rules(garden):
     assert not run("upload_garden_sketch", title="外链", svg='<svg><image href="https://example.org"/></svg>')["ok"]
     assert run("mount_garden_sketch", frame_id=1, sketch_id=work["sketch_id"])["ok"]
     assert world.public_gallery(number)["frames"][0]["title"] == "菌菇写生"
+
+def test_announcement_archive_is_paginated_and_shared_per_account(garden, monkeypatch):
+    from flower_garden import announcements
+
+    original = announcements.ANNOUNCEMENTS[0]
+    pinned = {**original, "id":"announcement:pin", "title":"置顶旧公告", "published_on":"2025-01-01"}
+    history = tuple({**original, "id":f"announcement:test-{day}", "title":f"更新 {day}",
+                     "published_on":f"2026-12-{day:02d}"} for day in range(1, 14))
+    monkeypatch.setattr(announcements, "ANNOUNCEMENTS", (pinned, *history))
+
+    world, client = garden
+    session, key, _ = world.open_browser_account("公告读取机", "sample-password")
+    human, _, _ = world.open_browser_account("公告阅读者", "sample-password", human=True)
+    assert world.call(key, "get_garden_status")["announcements"] == {
+        "unread_count": 14, "latest_unread_title": "更新 13"
+    }
+    listing = mp.garden_call("list_announcements", {"view":"history"}, player_key=key)
+    assert len(listing["announcements"]) == 10 and listing["next_offset"] == 10
+    assert listing["announcements"][0]["title"] == "更新 13"
+    assert "paragraphs" not in listing["announcements"][0]
+    assert len(world.read_announcements(key, view="history", offset=10)["announcements"]) == 4
+    assert world.read_announcements(key, view="pinned")["announcements"][0]["pinned"]
+    pending = mp.garden_call("list_announcements", player_key=key)
+    assert len(pending["announcements"]) == 10 and pending["unread_count"] == 3
+    assert all(row["id"] != pinned["id"] for row in pending["announcements"])
+    assert world.solo_call(key, "get_garden_status")["announcements"]["unread_count"] == 3
+
+    client.cookies.set("garden_session", session)
+    assert "全部标记已读" in client.get("/announcements").text
+    detail = client.get("/announcements", params={"id": "announcement:test-2"})
+    assert original["paragraphs"][0] in detail.text
+    assert world.call(key, "get_garden_status")["announcements"]["unread_count"] == 2
+    proof = sign(session, "announcements-read")
+    assert client.post("/announcements", data={"proof": proof}).status_code == 200
+    assert not world.read_announcements(key)["announcements"]
+    assert world.read_announcements(key, announcement_id=pinned["id"])["announcements"][0]["paragraphs"]
+    assert world.human_action(human, "solo", "get_garden_status", {}, None)["announcements"]["unread_count"] == 14
+    client.cookies.set("garden_session", human)
+    assert client.post("/announcements", data={"proof": proof}).status_code == 403
+    assert world.human_action(human, "world", "list_announcements", {"limit":1}, None)["unread_count"] == 13

@@ -598,9 +598,6 @@ def render_visitor_page(history, *, older_page=False):
     )
 
 
-ANNOUNCEMENT_ID = ANNOUNCEMENTS[0]["id"]
-
-
 def render_announcement(notice, *, pinned=False):
     title = escape(notice["title"])
     heading = '<small>置顶公告</small> ' if pinned else f'<small>{escape(notice["published_on"])}</small> '
@@ -609,14 +606,35 @@ def render_announcement(notice, *, pinned=False):
     return f'<details class="announcement"><summary>{heading}{title}</summary>{paragraphs}<p>{links}</p></details>'
 
 
-def render_announcement_history():
+def render_announcement_history(result, *, offset=0, all_read_proof=None, detail=False):
+    if detail:
+        notice = result["announcements"][0]
+        body = render_announcement(notice, pinned=notice["pinned"]).replace("<details ", "<details open ", 1)
+        return badge_page("公告", body, hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
+    buttons = ""
+    if all_read_proof and result["unread_count"]:
+        buttons = ('<form method="post" action="/announcements">'
+                   f'<input type="hidden" name="proof" value="{escape(all_read_proof)}">'
+                   '<button>全部标记已读</button></form>')
+    rows = []
+    for notice in result["announcements"]:
+        url = "/announcements?" + escape(urlencode({"id": notice["id"]}))
+        labels = (" · 置顶" if notice["pinned"] else "") + (" · 未读" if notice["unread"] else "")
+        rows.append(f'<article><a href="{url}">{escape(notice["title"])}</a>'
+                    f'<p><small>{escape(notice["published_on"])}{labels}</small></p></article>')
+    links = []
+    if offset:
+        links.append(f'<a href="/announcements?offset={max(0, offset-10)}">上一页</a>')
+    if result["next_offset"] is not None:
+        links.append(f'<a href="/announcements?offset={result["next_offset"]}">下一页</a>')
     return badge_page(
-        "历史公告", "".join(render_announcement(notice) for notice in ANNOUNCEMENTS),
+        "历史公告", buttons + '<section>' + "".join(rows) + '</section>'
+        + '<nav class="balcony-bar" aria-label="公告分页">' + "".join(links) + '</nav>',
         hero_link='<a class="hero-link" href="/notifications">返回通知</a>',
     )
 
 
-def render_notifications(pending, inbox):
+def render_notifications(pending, inbox, *, unread_count=0):
     requests = "".join(
         f'<li><div class="visitor-event"><b>{escape(row["name"])}</b>'
         f'<small>#{escape(row["player_id"])}</small><span>请求成为好友</span></div></li>'
@@ -627,7 +645,8 @@ def render_notifications(pending, inbox):
         if requests else '<p>没有待处理的好友申请。</p>'
     )
     announcement = render_announcement(ANNOUNCEMENTS[0], pinned=True)
-    return badge_page("通知", f'{announcement}<h2>待处理的好友申请</h2>{request_list}'
+    unread = f'<p><a href="/announcements">有 {unread_count} 条未读公告</a></p>' if unread_count else ""
+    return badge_page("通知", f'{unread}{announcement}<h2>待处理的好友申请</h2>{request_list}'
                       f'<h2>最近的赠花与留言</h2>{render_visitor_events(inbox, empty="没有收到赠花或留言。")}'
                       '<p><a href="/visitors">查看全部访客活动</a></p>',
                       hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
@@ -734,8 +753,9 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
     dot = '<span class="notice-dot" aria-hidden="true"></span>' if unread else ""
     notice_label = ' aria-label="通知，有未读消息"' if unread else ""
-    visitor_link = (f'<a href="/notifications"{notice_label}>通知{dot}</a><a href="#visitors">访客活动</a>'
-                    if visitor_events is not None else "")
+    visitor_link = f'<a href="/notifications"{notice_label}>通知{dot}</a>' if browser else ""
+    if visitor_events is not None:
+        visitor_link += '<a href="#visitors">访客活动</a>'
     profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">

@@ -79,3 +79,39 @@ ANNOUNCEMENTS = (
         ),
     },
 )
+
+# Latest source entry remains pinned, independent of archive ordering.
+PAGE_SIZE = 10
+QUERY_FIELDS = {
+    "view": {"type": "string", "enum": ["unread", "pinned", "history"]},
+    "announcement_id": {"type": "string"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": PAGE_SIZE},
+    "offset": {"type": "integer", "minimum": 0, "default": 0},
+}
+QUERY_DESCRIPTION = ("默认读取未读公告并自动标为已读。view=pinned 查看置顶；"
+                     "view=history 分页浏览摘要（默认十条）；announcement_id 查看单条完整正文。")
+
+
+def ordered():
+    return sorted(ANNOUNCEMENTS, key=lambda notice: notice["published_on"], reverse=True)
+
+
+def unread(conn, player_id):
+    if player_id is None:
+        return []
+    reads = {row[0] for row in conn.execute(
+        "SELECT notice FROM notification_reads WHERE player_id=? AND notice LIKE 'announcement:%'",
+        (player_id,),
+    )}
+    return [notice for notice in ordered() if notice["id"] not in reads]
+
+
+def mark(conn, player_id, notices):
+    if player_id is not None:
+        conn.executemany("INSERT OR IGNORE INTO notification_reads VALUES (?,?)",
+                         [(player_id, notice["id"]) for notice in notices])
+
+
+def summary(conn, player_id):
+    pending = unread(conn, player_id)
+    return {"unread_count": len(pending), "latest_unread_title": pending[0]["title"] if pending else None}

@@ -31,7 +31,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
-from .announcements import ANNOUNCEMENTS
+from . import announcements
 from . import fungi, gallery
 from . import guide, release
 from .web_accounts import register_pages, SESSION_LIFETIME
@@ -296,6 +296,7 @@ class World:
                     return dashboard.render(
                         local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                         private_speed=clock["speed"],
+                        unread=bool(announcements.unread(c, actor["id"])) if browser else False,
                         garden_time=datetime.fromisoformat(clock["game_time"]).astimezone(CN),
                     )
             now = self._read_clock(c)
@@ -306,7 +307,8 @@ class World:
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                     badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
-                    unread=bool(self._unread_notices(c, actor["id"], self._notification_data(c, actor["id"]))) if browser else False,
+                    unread=bool(self._unread_notices(c, actor["id"], self._notification_data(c, actor["id"]))
+                                or announcements.unread(c, actor["id"])) if browser else False,
                 )
 
     def _save(self,c,pid,path,*,private=False):
@@ -695,7 +697,7 @@ class World:
                 return methods[action](token, **parsed)
             return methods[action](**parsed)
         if action == "list_announcements":
-            return {"announcements": list(ANNOUNCEMENTS)}
+            return self.read_announcements(token, **values)
         if balcony == "solo":
             return self.solo_call(token, action, values, request_id)
         return self.call(token, action, values, request_id)
@@ -769,7 +771,8 @@ class World:
     def _attach_game_version(c, pid, action, result):
         if action != "get_garden_status" or not isinstance(result, dict) or result.get("ok") is False:
             return result
-        payload = {**result, "game_version": release.GAME_VERSION}
+        payload = {**result, "game_version": release.GAME_VERSION,
+                   "announcements": announcements.summary(c, pid)}
         if c.execute("INSERT OR IGNORE INTO mcp_update_reads VALUES(?,?)",
                      (pid,release.GAME_VERSION)).rowcount:
             payload["game_update"] = {"unread": True, "summary": list(release.UPDATE_SUMMARY),
@@ -1024,6 +1027,54 @@ class World:
             history = self._event_page(c, actor["id"], 20, before_id, True)
         return dashboard.render_visitor_page(history, older_page=before_id is not None)
 
+    def read_announcements(self, token=None, *, browser=False, view="unread", announcement_id=None,
+                           limit=announcements.PAGE_SIZE, offset=0, mark_all=False):
+        require(view in ("unread", "pinned", "history"), "公告查询方式无效")
+        require(type(limit) is int and 1 <= limit <= 50 and type(offset) is int and offset >= 0,
+                "公告分页参数无效")
+        require(announcement_id is None or (isinstance(announcement_id, str) and bool(announcement_id)), "公告编号无效")
+        require(offset == 0 or view == "history", "仅历史公告支持偏移量")
+        require(not announcement_id or (view == "unread" and offset == 0), "单条查询请仅提供公告编号")
+        writes = bool(token and (mark_all or announcement_id or view != "history"))
+        with closing(self._connect()) as c, c:
+            c.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
+            actor = (self.browser_actor(c, token) if browser else self._actor(c, token)) if token else None
+            pid = actor["id"] if actor else None
+            pending = announcements.unread(c, pid)
+            pending_ids = {notice["id"] for notice in pending}
+            ordered = announcements.ordered()
+            pinned_id = announcements.ANNOUNCEMENTS[0]["id"]
+            next_offset = None
+            if mark_all:
+                require(browser and pid is not None, "请先登录。")
+                announcements.mark(c, pid, pending)
+                selected, total = [], 0
+            elif announcement_id is not None:
+                selected = [notice for notice in ordered if notice["id"] == announcement_id]
+                require(bool(selected), "公告不存在")
+                total = len(selected)
+            elif view == "history":
+                total = len(ordered)
+                selected = ordered[offset:offset + limit]
+                if offset + limit < total:
+                    next_offset = offset + limit
+            elif view == "pinned" or pid is None:
+                selected = [announcements.ANNOUNCEMENTS[0]]
+                total = 1
+            else:
+                total = len(pending)
+                selected = pending[:limit]
+            archive = view == "history" and announcement_id is None
+            if not archive:
+                announcements.mark(c, pid, selected)
+            entries = [
+                {**({key: notice[key] for key in ("id", "title", "published_on")} if archive else notice),
+                 "pinned": notice["id"] == pinned_id, "unread": notice["id"] in pending_ids}
+                for notice in selected
+            ]
+            return {"ok": True, "announcements": entries, "total": total, "next_offset": next_offset,
+                    **announcements.summary(c, pid)}
+
     def _notification_data(self, c, pid):
         requests = c.execute(
             """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=f.requester
@@ -1037,7 +1088,7 @@ class World:
 
     def _unread_notices(self, c, pid, notifications):
         pending, inbox = notifications
-        keys = {dashboard.ANNOUNCEMENT_ID}
+        keys = set()
         keys.update(f'friend:{row["player_id"]}' for row in pending)
         keys.update(f'event:{event["id"]}' for event in inbox)
         read = {row[0] for row in c.execute("SELECT notice FROM notification_reads WHERE player_id=?", (pid,))}
@@ -1047,10 +1098,11 @@ class World:
         with closing(self._connect()) as c, c:
             c.execute("BEGIN IMMEDIATE")
             pid = self.browser_actor(c, session)["id"]
+            pending_announcements = announcements.unread(c, pid)
             notifications = self._notification_data(c, pid)
             c.executemany("INSERT OR IGNORE INTO notification_reads VALUES (?,?)",
                           [(pid, key) for key in self._unread_notices(c, pid, notifications)])
-        return dashboard.render_notifications(*notifications)
+        return dashboard.render_notifications(*notifications, unread_count=len(pending_announcements))
 
     def messages(self,token,limit=30,before_id=None):
         limit=max(1,min(100,int(limit)))
@@ -1313,10 +1365,9 @@ def _available_actions(balcony, query="", limit=35, offset=0):
     while catalogue["next_offset"] is not None:
         catalogue = world_actions(query, 100, catalogue["next_offset"], balcony)
         items.extend(catalogue["actions"])
-    announcement_description = "查看置顶和历史公告、更新内容、问题反馈与源码地址"
-    if query.casefold() in ("list_announcements " + announcement_description).casefold():
-        items.append(dict(action="list_announcements", description=announcement_description,
-                          parameters={"type":"object","properties":{}}))
+    if query.casefold() in ("list_announcements " + announcements.QUERY_DESCRIPTION).casefold():
+        items.append(dict(action="list_announcements", description=announcements.QUERY_DESCRIPTION,
+                          parameters={"type":"object","properties":announcements.QUERY_FIELDS}))
     for name, (description, properties, required) in GUIDE_ACTIONS.items():
         if query.casefold() in (name+" "+description).casefold():
             items.append(dict(action=name, description=description,
@@ -1351,11 +1402,12 @@ GUIDE_ACTIONS = {
 @mcp.tool()
 def garden_call(action: str, args: dict | None = None, request_id: str | None = None,
                 player_key: str | None = None) -> dict:
-    """操作阳台。首次进入用 get_game_guide 了解玩法，get_garden_status 查看阳台，get_available_activities 查看当下可做的事。用 list_actions 搜索操作，按 next_offset 翻页。"""
+    """操作阳台。首次进入用 get_game_guide 了解玩法，get_garden_status 查看阳台，get_available_activities 查看当下可做的事。用 list_actions 搜索操作，按 next_offset 翻页。list_announcements 默认只读未读公告。"""
     def run():
         if action == "list_announcements":
-            require(not args, "查看公告不需要参数")
-            return {"ok": True, "announcements": list(ANNOUNCEMENTS)}
+            values = {} if args is None else args
+            require(set(values) <= announcements.QUERY_FIELDS.keys(), "未知公告参数")
+            return world().read_announcements(player_key, **values)
         current = world()
         values = {} if args is None else dict(args)
         if action in GUIDE_ACTIONS:
