@@ -1,5 +1,6 @@
 """Reusable sketch frames and the public view of mounted artwork."""
 from .catalog import SPECIES
+from .fungi_catalog import FUNGI
 
 
 FREE_FRAMES = 2
@@ -28,9 +29,11 @@ def frames(conn, *, public=False, frame_id=None, include_svg=False):
         args.append(frame_id)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     raw = ",s.svg" if include_svg else ""
+    has_fungus = any(row[1]=="fungus_species" for row in conn.execute("PRAGMA table_info(garden_sketches)"))
+    fungus_column = "s.fungus_species" if has_fungus else "NULL AS fungus_species"
     rows = conn.execute(
         "SELECT f.id AS frame_id,s.id AS sketch_id,s.title,s.note,s.created_at,s.plant_id,"
-        "p.species_id,CASE WHEN d.plant_id IS NOT NULL THEN v.name END AS plant_name" + raw +
+        "p.species_id," + fungus_column + ",CASE WHEN d.plant_id IS NOT NULL THEN v.name END AS plant_name" + raw +
         " FROM sketch_frames f LEFT JOIN garden_sketches s ON s.id=f.sketch_id"
         " LEFT JOIN plants p ON p.id=s.plant_id LEFT JOIN cultivars v ON v.plant_id=p.id"
         " LEFT JOIN flower_discoveries d ON d.plant_id=p.id" + where + " ORDER BY f.id",
@@ -41,6 +44,9 @@ def frames(conn, *, public=False, frame_id=None, include_svg=False):
         row = dict(source)
         species_id = row.pop("species_id")
         name = row.pop("plant_name")
+        fungus = row.pop("fungus_species")
+        if fungus in FUNGI:
+            row["fungus"] = {"species_id":fungus,"name":FUNGI[fungus].name}
         if species_id in SPECIES:
             row["plant"] = {"plant_id": row["plant_id"], "species": SPECIES[species_id]["name"]}
             if name:

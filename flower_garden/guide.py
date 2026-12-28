@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 
 from .catalog import ITEMS
+from . import fungi
+from .fungi_catalog import BOX
 from .fair import fresh
 from .storage import COTTAGE
 
@@ -145,6 +147,13 @@ TOPICS = (
           "包装与寄售相关，装饰和相框与阳台陈列相关。",
           ("get_extra_spending_catalog","purchase_garden_extra","get_garden_extras","list_badges"),
           ("get_extra_spending_catalog",{})),
+    Topic("fungi", "观赏菌菇", "培养箱、出菇与标本", "部署培养箱，装入菌包。参考物种条件调节环境，成熟后手动采收。",
+          "每箱占40×40厘米与8公斤承重。设备可自动维持不同环境指标。",
+          "成熟窗口12～24小时；错过会散孢衰败，同袋最多三批且逐批减产。观赏菌菇可直接出售或收藏。",
+          "可做标本和写生。单机与联机独立，联机好友只能协助基础补水。",
+          ("get_fungus_catalog","create_fungus_box","load_fungus_bag","get_fungus_box","configure_fungus_box",
+           "install_fungus_device","harvest_fungi","sell_fungi","preserve_fungus","get_fungus_collection"),
+          ("get_fungus_box",{}), items=(BOX,"fungus_bag_fly_agaric","fungus_meter"), snapshot="fungi"),
 )
 
 
@@ -175,6 +184,7 @@ def facts(c, now, *, rent_due, neighbors):
         "cottage": bool(c.execute("SELECT cottage FROM warehouse WHERE id=1").fetchone()[0]),
         "sketches": c.execute("SELECT count(*) FROM garden_sketches").fetchone()[0],
         "rent_due": rent_due, "neighbors": neighbors,
+        "fungi": fungi.boxes(c,now),
     }
 
 
@@ -197,6 +207,8 @@ def readiness(check, state):
         "fresh": (bool(state["flowers"]), "还没有可用鲜花，且需核对订单或活动要求"),
         "cottage": (state["cottage"] or coins >= COTTAGE, f"购屋需要 {COTTAGE:g} 花币"),
         "neighbors": (state["neighbors"] > 0, "暂时没有其他园丁可互访"),
+        "fungi": (bool(state["fungi"] or stock.get(BOX,0)>=1 or coins>=ITEMS[BOX]["price"]),
+                  f'需要培养箱，售价 {ITEMS[BOX]["price"]} 花币'),
     }
     if check not in checks:
         return {"ready": True, "reason": "可查看玩法资料，执行具体动作前请检查所需条件"}
@@ -260,6 +272,12 @@ def activities(mode, state):
         add("urgent","诊断病虫害",f"存档记录 {len(state['issues'])} 项仍活跃","按诊断选择治疗","diagnose_plant",{"plant_id":issue["plant_id"]})
     if state["rent_due"] > 0:
         add("urgent","检查花房租金",f"已累积约 {state['rent_due']:.2f} 花币租金","查看应缴额，再决定是否支付","get_facility_status")
+    for culture in state["fungi"]:
+        if culture["stage"] in {"ripe","spores"}:
+            add("urgent","检查菌菇采收期",f'箱 #{culture["box_id"]} 上次结算为{culture["stage_label"]}',
+                "先确认离线补算后的阶段，成熟期很短","get_fungus_box",{"box_id":culture["box_id"]})
+        elif culture["stage"]=="empty" and any(key.startswith("fungus_bag_") for key in state["stock"]):
+            add("available","装入菌包",f'箱 #{culture["box_id"]} 为空且库存有菌包',"选择条件合适的品种","get_fungus_catalog")
     bloom = next((p for p in state["plants"] if p["stage"] == "flowering" and p["flower_count"]), None)
     if bloom:
         add("available","欣赏或采花",f"植株 #{bloom['id']} 有开放的花","采摘由你决定","inspect_plant",{"plant_id":bloom["id"]})
@@ -279,6 +297,8 @@ def activities(mode, state):
             add("near_unlock","准备蜂箱",f"距离蜂箱价格还差 {price-state['coins']:.2f} 花币","还需合适摆放位置","get_shop_catalog")
     if not state["trays"] and state["stock"].get("seedling_tray", 0) >= 1:
         add("untried","试试育苗","库存里有育苗盘，尚未部署","部署后要填育苗基质再播种","create_seedling_tray")
+    if not state["fungi"] and state["stock"].get(BOX,0) >= 1:
+        add("untried","试试观赏菌菇","库存里有培养箱","准备40×40厘米地面及菌包","get_fungus_catalog")
     if not state["sketches"]:
         add("untried","画第一幅写生","画册还有免费空间，尚未保存任何作品","准备一幅合规 SVG","list_garden_sketches")
     if not state["cottage"]:

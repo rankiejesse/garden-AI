@@ -1,6 +1,7 @@
 """Local snapshot viewer. Run python -m flower_garden.dashboard."""
 from base64 import b64encode
 from contextlib import closing
+from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
@@ -15,6 +16,8 @@ from . import achievements, discovery, irrigation, bees
 from .fair import fresh
 from .growth import COLORS, describe as growth_description, illustration
 from .gallery import frames as view_frames
+from . import fungi
+from .fungi_catalog import FUNGI
 from .shop_usage import usage
 
 STYLE = """
@@ -84,6 +87,25 @@ main:has(#compact-pots:checked) .pot-grid .pot-content{padding:8px;font-size:.82
   border:5px solid #aa8861;border-radius:7px}
 .gallery-frame[open] .gallery-art{max-width:850px;margin-inline:auto}
 .gallery-meta{padding:3px 8px 6px;overflow-wrap:anywhere}
+.fungus-bed{min-height:128px;display:grid;place-items:end center;background:linear-gradient(#e9eee5 72%,#cbb08d 72%);
+  border-radius:12px;padding:12px;margin-bottom:10px}
+.fungus-bed.night{background:linear-gradient(#1c342c 72%,#716049 72%)}
+.fungus-model{position:relative;width:var(--cap);height:var(--stem);min-width:9px;min-height:10px}
+.fungus-model::before,.fungus-model::after{content:"";position:absolute}
+.fungus-model::before{left:46%;top:22%;bottom:0;width:10%;background:#e5d3b3;border-radius:8px}
+.fungus-model::after{inset:0 0 auto;height:45%;background:var(--color);border-radius:55% 55% 20% 20%}
+.fungus-model.fly_agaric::after{background:radial-gradient(circle at 29% 38%,#faf1dd 5%,transparent 6%),
+  radial-gradient(circle at 64% 27%,#faf1dd 6%,transparent 7%),var(--color)}
+.fungus-model.hairy_cup::after{border-radius:5% 5% 50% 50%;border-top:4px solid #7d4527}
+.fungus-model.violet_coral::after{height:80%;border-radius:0;clip-path:polygon(8% 100%,16% 31%,30% 35%,36% 66%,
+  42% 4%,52% 0,59% 61%,72% 22%,86% 30%,79% 100%)}
+.fungus-model.blue_pinkgill::after{border-radius:70% 70% 22% 22%;border-bottom:3px solid #7193d3}
+.night .fungus-model.glowing::after{box-shadow:0 0 var(--glow) #afff8b}
+.fungus-model.spores::after{border-bottom:4px dotted #f5e6c570}
+.fungus-model.decay{opacity:.55;transform:rotate(12deg)}
+.fungus-early{width:52px;height:14px;border-radius:50%;background:#e8dbc7}
+.fungus-early.primordia{background:radial-gradient(circle at 20% 65%,#c9b39a 0 7px,transparent 8px),
+  radial-gradient(circle at 55% 40%,#dfc9a7 0 9px,transparent 10px),#e8dbc7}
 .discovery-panel>summary{font:600 clamp(22px,3vw,30px) var(--serif)}
 .discovery-panel[open]>summary{margin-bottom:12px}
 article,details{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;overflow-wrap:anywhere}
@@ -221,6 +243,7 @@ SHOP_GROUPS = (
     ("water", "储水与滴灌", {"water_tank", "drip_kit"}),
     ("bees", "养蜂用品", {"beehive", "bee_sugar", "bee_queen"}),
     ("albums", "画册与画框", {"album","frame"}),
+    ("fungi", "观赏菌菇", {"fungus_box","fungus_bag","fungus_device"}),
 )
 
 
@@ -470,6 +493,8 @@ def render_gallery(works):
         associated = ""
         if plant:
             associated = f'<small>关联植株 #{plant["plant_id"]} · {escape(plant.get("name") or plant["species"])}</small>'
+        if work.get("fungus"):
+            associated = f'<small>观赏菌菇 · {escape(work["fungus"]["name"])}</small>'
         stamp = escape(work["created_at"][:10])
         cards.append(
             f'<details class="gallery-frame"><summary><img class="gallery-art" loading="lazy" '
@@ -483,13 +508,18 @@ def render_gallery(works):
 
 def render_public_gallery(showcase):
     owner = escape(showcase["name"])
-    return badge_page(f"{owner}的写生画廊", render_gallery(showcase["frames"]),
+    content = render_gallery(showcase["frames"])
+    if showcase.get("fungus_boxes"):
+        now = datetime.fromisoformat(showcase["garden_time"])
+        cards = "".join(f"<article>{fungus_visual(box,now)}</article>" for box in showcase["fungus_boxes"])
+        content += f"<h2>观赏菌菇</h2><section>{cards}</section>"
+    return badge_page(f"{owner}的写生画廊", content,
                       hero_link='<a class="hero-link" href="/gardeners">返回名录</a>')
 
 
 VISITOR_ACTIONS = {
     "visit": "来访", "gift": "赠送鲜花", "steal": "摘走鲜花",
-    "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言",
+    "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言", "fungus_help":"帮菌包补水",
 }
 
 
@@ -575,6 +605,58 @@ def render_notifications(pending, inbox):
                       hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
 
 
+def fungus_visual(box, now):
+    parts = []
+    night = (now.hour+8)%24 < 6 or (now.hour+8)%24 >= 19
+    species = box.get("species","")
+    model = ""
+    if species and box.get("cap_mm"):
+        glow = box.get("glow",0)
+        model = (f'<div class="fungus-model {species} {box["stage"]} {"glowing" if glow else ""}" aria-hidden="true" '
+                 f'style="--cap:{box["cap_mm"]*.85:.1f}px;--stem:{box["stem_mm"]*.78:.1f}px;'
+                 f'--color:{FUNGI[species].color};--glow:{glow*.45:.1f}px"></div>')
+    elif box["stage"] in ("mycelium","primordia"):
+        model = f'<div class="fungus-early {box["stage"]}" aria-hidden="true"></div>'
+    parts.append(f'<div class="fungus-bed {"night" if night else ""}">{model}</div>'
+                 f'<b>培养箱 #{box["box_id"]} · {escape(box.get("name","空箱"))}</b>'
+                 f'<p>{escape(box["stage_label"])}</p>')
+    if "cap_mm" in box:
+        parts.append(f'<small>菌盖 {box["cap_mm"]:g} mm · 菌柄 {box["stem_mm"]:g} mm</small>')
+    return "".join(parts)
+
+
+def render_fungi(c, now):
+    if not fungi.available(c):
+        return ""
+    saved = fungi.boxes(c,now)
+    records = fungi.collection(c)
+    parts = ['<h2 id="fungi">观赏菌菇</h2><small>展示最近结算的培养状态</small><section>']
+    if not saved:
+        parts.append('<article class="empty-state">暂无培养箱。观赏菌菇设备可在商店查看。</article>')
+    for box in saved:
+        parts.append(f'<article>{fungus_visual(box,now)}<p>基质水分 {box["moisture"]:g}%</p>')
+        if box.get("best_until"):
+            parts.append(f'<p><time datetime="{escape(box["best_until"])}">最佳采收截止 {escape(box["best_until"])}</time></p>')
+        labels = "、".join(ITEMS[item]["name"] for item in box["devices"])
+        parts.append(f'<p><small>{escape(labels or "未安装设备")}</small></p>')
+        if "readings" in box:
+            r = box["readings"]
+            parts.append(f'<small>{r["temperature"]:g} °C · 湿度 {r["humidity"]:g}% · 光照 {r["light"]:g} · 通风 {r["air"]:g}</small>')
+        parts.append('</article>')
+    parts.append(f'</section><details><summary>菌菇图鉴 · {records["discovered"]}/{records["total"]}</summary>')
+    for entry in records["records"]:
+        parts.append(f'<p><b>{escape(entry["name"])}</b> · 菌盖 {entry["cap_mm"]:g} mm · 菌柄 '
+                     f'{entry["stem_mm"]:g} mm · 单批 {entry["best_yield"]} 朵</p>')
+        if entry["glow"]:
+            parts.append(f'<small>发光纪录 {entry["glow"]}</small>')
+        parts.append(f'<p>{escape(" · ".join(entry["forms"]))} {" · ".join(["未知"]*entry["unknown_forms"])}</p>')
+    parts.append('</details><details><summary>菌菇标本</summary>')
+    for row in c.execute("SELECT * FROM fungus_specimens ORDER BY displayed DESC,id DESC"):
+        parts.append(f'<p><b>{escape(FUNGI[row["species"]].name)}</b>'
+                     f' · {"陈列中" if row["displayed"] else "收藏中"} · {escape(row["dedication"])}</p>')
+    return "".join(parts) + "</details>"
+
+
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,
            garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False):
     c.row_factory = sqlite3.Row
@@ -624,7 +706,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     <style>{STYLE}</style><main>
     <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
     <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a><a href="{shop_url}">商店</a>
-    <a href="#discovery">图鉴</a>{profile_links}{visitor_link}{account_links}</nav></header>
+    <a href="#discovery">图鉴</a><a href="#fungi">菌菇</a>{profile_links}{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}</span>
     <h1>{heading}</h1><small>{escape(board['name'])}</small>{badge_chips(badges)}</div>
@@ -744,7 +826,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
         parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
     works = view_frames(c, public=True, include_svg=True) if has_frames else []
-    parts.extend(["</details>", '<h2 id="gallery">写生画廊</h2>', render_gallery(works), render_sketches(c)])
+    parts.extend(["</details>", render_fungi(c,now), '<h2 id="gallery">写生画廊</h2>', render_gallery(works), render_sketches(c)])
     if visitor_events is not None:
         parts.extend([
             '<div class="section-heading"><h2 id="visitors">访客活动</h2>'

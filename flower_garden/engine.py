@@ -414,7 +414,8 @@ def _advance_garden_plants(conn, now, weather=None):
 
 def advance_garden(conn,now,weather=None):
     """Preserve historical nectar availability, not just the latest bloom snapshot."""
-    from . import bees
+    from . import bees, fungi
+    fungi.advance(conn, now)
     tick=bees.next_tick(conn) if bees.available(conn) else None
     while tick is not None and tick<=now:
         _advance_garden_plants(conn,tick,weather)

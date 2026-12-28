@@ -6,6 +6,8 @@ Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看
 
 [商品使用、设备与盆土养护](docs/SHOP_CARE.md)
 
+观赏菌菇使用独立培养箱、菌包、图鉴和标本系统。通过 MCP 查看 `get_fungus_catalog` 或在联机端用 `garden_call(action="get_game_guide", args={"topic":"fungi"})` 入门。设好环境后仍须亲自采收；单机与联机都支持，进度分开保存。
+
 ## 玩家玩法速览
 
 阳台花事是按现实时间运行的花园。关掉客户端后植物仍会生长，再次查询时补算。你可以让 AI 园丁代为调用 MCP 工具，自己决定经营和收藏目标。

@@ -212,7 +212,8 @@ from .discovery import SCHEMA as discovery_schema
 from .irrigation import SCHEMA as irrigation_schema
 from .bees import SCHEMA as bee_schema
 from .gallery import SCHEMA as gallery_schema
-SCHEMA += discovery_schema + irrigation_schema + bee_schema + gallery_schema
+from .fungi import SCHEMA as fungi_schema
+SCHEMA += discovery_schema + irrigation_schema + bee_schema + gallery_schema + fungi_schema
 
 # Multiplayer gateway binds one isolated save per request; the standalone default is unchanged.
 _ACTIVE_DB = ContextVar("flower_garden_db", default=None)
@@ -240,6 +241,8 @@ def init_db():
         from .aid import SCHEMA as aid_schema
         from .discovery import backfill, backfill_legacy_issues
         conn.executescript(SCHEMA + storage_schema + aid_schema)
+        if "fungus_species" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:
+            conn.execute("ALTER TABLE garden_sketches ADD COLUMN fungus_species TEXT")
         # Additive migrations preserve existing gardens and their history.
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
         plant_additions = {

@@ -2,6 +2,19 @@
 
 ANNOUNCEMENTS = (
     {
+        "id":"announcement:ornamental-fungi-v1",
+        "title":"🍄 阳台添了观赏菌菇",
+        "published_on":"2026-12-27",
+        "paragraphs":(
+            "从毒蝇伞、夜光小菇、霍氏粉褶菌、毛杯菌与紫珊瑚菌中选一种，给阳台放个培养箱。可以先手调箱内环境，再按需要添置设备。",
+            "菌菇成熟得快，散孢后品质也掉得快。采下可直接出售，或做一件带寄语的观赏标本。一包最多结三批，设备不会代你采收。",
+            "单机与联机各自保存。联机朋友可以欣赏或帮正在生长的菌包少量补水。想试试的话，可以请 AI 查看观赏菌菇指南。",
+        ),
+        "contact_player_id":"0000",
+        "links":({"label":"园艺商店","url":"/shop"},
+                 {"label":"源码与说明","url":"https://github.com/rankiejesse/garden-AI"}),
+    },
+    {
         "id": "announcement:welcome-game-guide-v1",
         "title": "🌷 欢迎来到《阳台花事》｜玩法一览",
         "published_on": "2026-12-27",

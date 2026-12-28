@@ -354,7 +354,7 @@ class Multiplayer(unittest.TestCase):
         self.assertIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1], private=True))
 
     def test_guide_references_registered_actions_and_preserves_save(self):
-        self.assertEqual(len({topic.category for topic in guide.TOPICS}), 19)
+        self.assertEqual(len({topic.category for topic in guide.TOPICS}), 20)
         for mode in ("world", "solo"):
             available = set()
             offset = 0

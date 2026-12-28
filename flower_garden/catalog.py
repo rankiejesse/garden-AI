@@ -124,3 +124,6 @@ ITEMS["drip_kit"] = DRIP_ITEM
 
 from .bees import HIVE_ITEM, SUGAR_ITEM, QUEEN_ITEM
 ITEMS.update({"beehive": HIVE_ITEM, "bee_sugar": SUGAR_ITEM, "bee_queen": QUEEN_ITEM})
+
+from .fungi_catalog import SHOP as FUNGI_SHOP
+ITEMS.update(FUNGI_SHOP)

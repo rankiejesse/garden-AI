@@ -16,7 +16,7 @@ from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
 from .environment import environment_at, balcony_settings
-from . import care, gallery, shop_usage
+from . import care, fungi, gallery, shop_usage
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
 from .seedlings import advance_seedling, seedling_stage
 
@@ -103,7 +103,7 @@ def get_garden_status() -> dict:
               "stage":x["stage"],"age_days":round(float(x["age_hours"])/24,2),
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
               "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
-          "inventory":get_inventory()}
+          "inventory":get_inventory(), "fungus_boxes":fungi.boxes(c,now_utc())}
 
 @mcp.tool()
 def get_collection() -> dict:
@@ -807,8 +807,8 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0, hang_height_cm: float
             item_id != "pot_hanging" or not 100 <= hang_height_cm <= settings["height_m"]*100-25
         )):
             return {"ok":False,"error":"仅吊盆可在100cm以上悬挂，且须保留顶部净距"}
-        if hang_height_cm == 0 and bees.overlaps_hive(c,x_cm,y_cm,width):
-            return {"ok":False,"error":"与现有蜂箱空间重叠"}
+        if hang_height_cm == 0 and (bees.overlaps_hive(c,x_cm,y_cm,width) or fungi.overlaps(c,x_cm,y_cm,width)):
+            return {"ok":False,"error":"与现有蜂箱或菌菇培养箱空间重叠"}
         overlap=c.execute("""SELECT id FROM pots WHERE
             id>0 AND abs(hang_height_cm-?)<100 AND
             NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
@@ -816,7 +816,7 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0, hang_height_cm: float
         if overlap:
             return {"ok":False,"error":f"与现有花盆 #{overlap['id']} 空间重叠"}
         load=c.execute("SELECT COALESCE(SUM(weight_kg+soil_l*1.3),0) total FROM pots").fetchone()["total"]
-        if load+item["capacity_l"]*1.3>float(settings["load_limit_kg"]):
+        if load+fungi.total_load(c)+item["capacity_l"]*1.3>float(settings["load_limit_kg"]):
             return {"ok":False,"error":"预计湿土承重将超过阳台上限"}
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
         cur=c.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm,hang_height_cm)
@@ -1707,11 +1707,17 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         position=bees.hive_position(c)
+        facility=facility_status(c)
+        extra=facility.get("extra_area_m2",0) if facility.get("active") else 0
+        side=math.sqrt((floor_area_m2+extra)*10000)
+        if c.execute("SELECT 1 FROM fungus_boxes WHERE x+?>? OR y+?>?",(fungi.WIDTH_CM,side,fungi.WIDTH_CM,side)).fetchone():
+            return {"ok":False,"error":"缩小后的阳台无法容纳现有菌菇培养箱"}
+        if fungi.total_load(c) and fungi.total_load(c)+c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots").fetchone()[0] > load_limit_kg+facility.get("extra_load_kg",0):
+            return {"ok":False,"error":"承重低于现有花盆和菌菇培养箱总量"}
         if position:
-            extra=facility_status(c).get("extra_area_m2",0) if facility_status(c).get("active") else 0
-            side=math.sqrt((floor_area_m2+extra)*10000)
             if any(v+bees.HIVE_WIDTH_CM>side for v in position):
                 return {"ok":False,"error":"缩小后的阳台无法容纳现有蜂箱，请先移动蜂箱"}
+        fungi.advance(c,now_utc())
         c.execute("""UPDATE garden_settings SET orientation=?,shade_factor=?,ventilation=?,
             rain_exposure=?,floor_area_m2=?,height_m=?,load_limit_kg=? WHERE id=1""",
             (orientation,shade_factor,ventilation,rain_exposure,floor_area_m2,height_m,load_limit_kg))
@@ -1984,7 +1990,7 @@ def _album_numbers(c):
     return [1, *(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))]
 
 @mcp.tool()
-def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | None=None) -> dict:
+def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | None=None, fungus_box_id: int | None=None) -> dict:
     """保存自己绘制的静态SVG花园写生。每幅16KB，可关联植株；从第一本有空位的画册开始填。"""
     try:
         clean = _safe_sketch(svg)
@@ -1997,12 +2003,18 @@ def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | Non
         _sketch_table(c)
         if plant_id is not None and not c.execute("SELECT id FROM plants WHERE id=?",(plant_id,)).fetchone():
             return {"ok":False,"error":"植株不存在"}
+        fungus_species = None
+        if fungus_box_id is not None:
+            bag = fungi.last_bag(c,fungus_box_id)
+            if not bag or plant_id is not None:
+                return {"ok":False,"error":"请选择有菌包的培养箱，或单独关联植株"}
+            fungus_species = bag["species"]
         counts = dict(c.execute("SELECT album,count(*) FROM garden_sketches GROUP BY album"))
         album = next((number for number in _album_numbers(c) if counts.get(number, 0)<100), None)
         if album is None:
             return {"ok":False,"error":"画册已满，可购买额外画册或删除旧画"}
-        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at,album) VALUES(?,?,?,?,?,?)",
-                      (title.strip(),clean,note,plant_id,now_utc().isoformat(),album))
+        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at,album,fungus_species) VALUES(?,?,?,?,?,?,?)",
+                      (title.strip(),clean,note,plant_id,now_utc().isoformat(),album,fungus_species))
         return {"ok":True,"sketch_id":cur.lastrowid,"album":album,"position":counts.get(album,0)+1}
 
 @mcp.tool()
@@ -2010,7 +2022,7 @@ def list_garden_sketches() -> dict:
     """查看写生画册目录，不返回SVG正文。"""
     with connect() as c:
         _sketch_table(c)
-        rows = [dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at,album FROM garden_sketches ORDER BY id DESC")]
+        rows = [dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at,album,fungus_species FROM garden_sketches ORDER BY id DESC")]
         albums = [{"album": number, "capacity": 100, "used": sum(row["album"]==number for row in rows)}
                   for number in _album_numbers(c)]
         return {"ok":True,"sketches":rows,"albums":albums}
@@ -2104,6 +2116,7 @@ def set_game_speed(speed: int) -> dict:
             "offline_progress":True,"message":"离线前可设置0倍暂停"}
 
 care.register(mcp)
+fungi.register(mcp, connect, lambda: now_utc(), lambda c, kind, description, amount: ledger(c, kind, description, amount))
 warehouse.register(mcp, lambda: now_utc(), ledger, balance)
 register_seasons(mcp, _plant, ledger, lambda: now_utc())
 

@@ -75,9 +75,12 @@ def overlaps_hive(conn,x,y,width):
 def choose_hive_position(conn,x=None,y=None):
     """Explicit placement or deterministic first free rectangle. Ignores old hive position when moving."""
     from .environment import balcony_settings
+    from . import fungi
     side=math.sqrt(float(balcony_settings(conn)["floor_area_m2"])*10000)
     pots=[(float(p["x_cm"]),float(p["y_cm"]),math.sqrt(float(p["footprint_cm2"])))
           for p in conn.execute("SELECT x_cm,y_cm,footprint_cm2 FROM pots")]
+    if fungi.available(conn):
+        pots.extend((row["x"],row["y"],fungi.WIDTH_CM) for row in conn.execute("SELECT x,y FROM fungus_boxes"))
     def valid(a,b):
         return (math.isfinite(a) and math.isfinite(b) and a>=0 and b>=0 and
                 a+HIVE_WIDTH_CM<=side and b+HIVE_WIDTH_CM<=side and
