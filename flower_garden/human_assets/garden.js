@@ -1,6 +1,6 @@
 import {renderScene, place} from './scene.js';
 import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus} from './panels.js';
-import {collections, neighbors} from './collections.js';
+import {collections, neighbors, galleryStrip} from './collections.js';
 
 const root = document.querySelector('#garden');
 const mode = root.dataset.mode;
@@ -24,6 +24,7 @@ function saveNavigation(){
   try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors,filterScroll,pageScroll})); } catch {}
 }
 let callbacks = new Map(), counter = 0, rendering = false, shownPage = "";
+let thumbnails;
 if(availableTabs.some(tab=>tab[0]===root.dataset.tab))state.tab=root.dataset.tab;
 const id = callback => {const key=String(++counter);callbacks.set(key,callback);return key;};
 const button = (label, callback, options={}) =>
@@ -72,6 +73,11 @@ async function perform(action,args,request=nonce(),onSuccess) {
       const visit=state.visit, plant=visit.plants.find(row=>row.id===args.plant_id);
       if(action==='world_water_friend'&&plant){plant.water=result.water;visit.interaction.watered.push(plant.id);}
       if(action==='world_steal_flower'&&plant){plant.flower_count=Math.max(0,plant.flower_count-1);visit.interaction.already_picked=true;}
+      if(action==='world_steal_fungus'){
+        const box=visit.fungi.find(row=>row.box_id===args.box_id);
+        if(box)box.harvestable=Math.max(0,box.harvestable-1);
+        visit.interaction.already_picked_fungus=true;
+      }
       if(action==='world_mist_fungus_friend')visit.interaction.misted.push(args.box_id);
       if(action==='world_feed_friend')visit.interaction.fed=true;
     }
@@ -149,7 +155,7 @@ async function renderPage(){
   const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
-  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+'</div>';
+  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+'</div>'+galleryStrip(game);
   if(state.tab==='shop')body=shop(game);
   if(state.tab==='bag')body=bag(game);
   if(state.tab==='neighbors')body=await neighbors(game);
@@ -157,16 +163,43 @@ async function renderPage(){
   let sheet=document.querySelector('#sheet');
   if(sheet?.open) sheet.close();
   const socialCounts = d.social_counts ? '<small class="social-counts">全服园丁 '+num(d.social_counts.gardeners)+' 位 · 好友 '+num(d.social_counts.friends)+' 位</small>' : '';
+  const rentNotice = d.facility.rent_reminder ? '花房欠租已达 '+d.facility.rent_reminder+' 花历日，剩 '+num(d.facility.remaining_flower_days)+' 花历日。' :
+    d.facility.terminated_at ? '花房租约已结束，欠租 '+num(d.facility.rent_due)+' 花币。' : '';
   root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small>'+socialCounts+'</div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
-    button('设置',()=>settings())+'</div></div><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
+    button('设置',()=>settings())+'</div></div>'+
+    (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
+    '<div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
   shownPage=nextPage;
   for(const strip of root.querySelectorAll("[data-scroll-key]")){
     strip.scrollLeft=state.filterScroll[strip.dataset.scrollKey]||0;
   }
   window.scrollTo(0,state.pageScroll[shownPage]||0);
   saveNavigation();
+  thumbnails?.disconnect();
+  thumbnails = new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(!isIntersecting)continue;
+      thumbnails.unobserve(target);
+      const args=target.dataset.publicArt
+        ? ['public-art',{player:target.dataset.publicArt,frame:target.dataset.frame}]
+        : ['art',{id:target.dataset.art}];
+      api(...args).then(art=>{
+        if(!target.isConnected)return;
+        if(art.image_base64){
+          target.src='data:image/webp;base64,'+art.image_base64;
+        }else if(art.svg){
+          const url=URL.createObjectURL(new Blob([art.svg],{type:'image/svg+xml'}));
+          const release=()=>URL.revokeObjectURL(url);
+          target.addEventListener('load',release,{once:true});
+          target.addEventListener('error',release,{once:true});
+          target.src=url;
+        }
+      }).catch(()=>{target.alt='画作预览加载失败';});
+    }
+  });
+  root.querySelectorAll('img[data-art],img[data-public-art]').forEach(img=>thumbnails.observe(img));
   document.querySelectorAll('[data-live-search]').forEach(node=>node.addEventListener('submit',event=>{
     event.preventDefault();const value=node.querySelector('input').value;
     if(state.tab==='shop')state.shopQuery=value;
@@ -175,7 +208,7 @@ async function renderPage(){
   }));
 }
 function settings(){
-  let body='<div class="row">'+link('切换账号','/accounts')+link('高级操作','/play?mode='+mode)+link('旧版看板',mode==='solo'?'/solo?classic=1':'/?classic=1')+'</div>';
+  let body='<div class="row">'+link('切换账号','/accounts')+link('高级操作','/play?mode='+mode)+'</div>';
   if(mode==='solo'){
     const env=state.data.environment;
     const environment=()=>form('阳台环境',field('朝向',select('orientation',[['south','南'],['north','北'],['east','东'],['west','西']],env.orientation))+

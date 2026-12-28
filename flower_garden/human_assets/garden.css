@@ -43,3 +43,12 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 
 .placement-plot{touch-action:none;cursor:grab}.placement-plot:active{cursor:grabbing}
 .social-counts{display:block;margin-top:.25rem;font-size:12px}
+.quiet-meta,.compact-price{display:block;font-size:12px;color:var(--muted)}
+.compact-price,.card .amount{font-size:12px;color:#835626}
+.card .compact-action,.neighbor-actions button{min-height:0;padding:.28rem .55rem;font-size:.8rem}
+.art-strip{display:flex;gap:.5rem;overflow-x:auto;scroll-snap-type:x proximity;padding:.25rem}
+.art-tile{display:grid;gap:.2rem;text-align:left;flex:0 0 8rem;min-width:0;scroll-snap-align:start}
+.art-tile img{width:100%;aspect-ratio:4/3;object-fit:contain;background:var(--warm);border-radius:6px}
+.art-tile span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plant-swipe{touch-action:pan-y;user-select:none}
+.plot-edge.legal-edge{border:2px dashed #a3622e}

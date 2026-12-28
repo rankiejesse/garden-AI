@@ -92,6 +92,8 @@ def test_added_load_is_used_for_placement(tmp_path, monkeypatch):
     with db.connect() as c:
         c.execute("UPDATE account SET coins=5000")
     assert server.buy_item("pot_large")["ok"]
-    assert "承重" in server.create_pot("pot_large")["error"]
+    assert server.buy_item("soil_basic",15)["ok"]
+    pot=server.create_pot("pot_large")["pot_id"]
+    assert "承重" in server.fill_pot(pot,15)["error"]
     assert server.buy_balcony_expansion(1)["load_limit_kg"] == 50
-    assert server.create_pot("pot_large")["ok"]
+    assert server.fill_pot(pot,15)["ok"]

@@ -113,12 +113,14 @@ def status(conn, now):
     if not available(conn):
         return {"tanks": [], "drips": []}
     from .engine import parse_dt
+    from .loads import tank_weight
     tanks = []
     for row in conn.execute("SELECT * FROM irrigation_tanks ORDER BY id"):
         item = dict(row)
         item["name"] = TANK_ITEMS[row["item_id"]]["name"]
         item["water_ml"] = round(row["water_ml"], 3)
         item["total_used_ml"] = round(row["total_used_ml"], 3)
+        item["weight_kg"] = round(tank_weight(row),3)
         tanks.append(item)
     drips = []
     levels = {t["id"]: t["water_ml"] for t in tanks}

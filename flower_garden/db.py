@@ -255,6 +255,17 @@ def init_db():
         from .discovery import backfill, backfill_legacy_issues
         from .expansion import SCHEMA as expansion_schema
         conn.executescript(SCHEMA + storage_schema + aid_schema + expansion_schema)
+        if "stored" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_boxes)")}:
+            conn.execute("ALTER TABLE fungus_boxes ADD COLUMN stored INTEGER NOT NULL DEFAULT 0")
+        for table in ("irrigation_tanks","seedling_trays","bee_hive"):
+            if "stored" not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN stored INTEGER NOT NULL DEFAULT 0")
+        if "picked" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_bags)")}:
+            conn.execute("ALTER TABLE fungus_bags ADD COLUMN picked INTEGER NOT NULL DEFAULT 0")
+        lease_columns = {row["name"] for row in conn.execute("PRAGMA table_info(facility_lease)")}
+        for column in ("real_checkpoint", "game_checkpoint", "debt_at", "ended_at", "rent_intervals"):
+            if column not in lease_columns:
+                conn.execute(f"ALTER TABLE facility_lease ADD COLUMN {column} TEXT")
         if "image_data" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:
             conn.execute("ALTER TABLE garden_sketches ADD COLUMN image_data TEXT")
         if "fungus_species" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:

@@ -1,7 +1,7 @@
 """Canonical Chinese usage information shared by the shop and inventory."""
 
 GROUPS = {
-    "fungus_box": ("安放观赏菌菇培养箱", ("create_fungus_box","get_fungus_box","remove_fungus_box"), "提供独立培养环境", "占40×40厘米和8公斤承重，每箱放一个菌包", "永久箱，每处部署一个"),
+    "fungus_box": ("安放观赏菌菇培养箱", ("create_fungus_box","get_fungus_box","store_fungus_box","place_stored_fungus_box"), "提供独立培养环境；收纳保留菌包及设备", "占40×40厘米，空箱3公斤，菌包另计5公斤；成熟批次收纳期间继续老化", "永久箱，每处部署一个"),
     "fungus_bag": ("接种观赏菌菇", ("load_fungus_bag","get_fungus_catalog","harvest_fungi"), "同包可分三批出菇", "须有培养箱，成熟后及时采收", "每次装入一包"),
     "fungus_device": ("安装菌菇设备", ("install_fungus_device","configure_fungus_box","remove_fungus_device","get_fungus_box"), "检测或自动改善一项箱内环境", "每箱每种一件，支持拆回，无自动采收", "永久设备，每箱每种一件"),
     "album": ("永久扩充写生画册", ("buy_item", "upload_garden_sketch", "list_garden_sketches"), "每本增加100幅容量", "每座阳台限购2本，原有免费画册保留，上传从第一本开始填", "购买后立即写入画册，不需要再安装"),

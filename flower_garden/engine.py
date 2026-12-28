@@ -17,6 +17,7 @@ def clock_at(row, real_now):
     return game + timedelta(seconds=max(0, (real_now-anchor).total_seconds())*row["speed"])
 
 WORLD_NOW = ContextVar("garden_world_now", default=None)
+WORLD_REAL_NOW = ContextVar("garden_world_real_now", default=None)
 WORLD_SALES = ContextVar("garden_world_sales", default=None)
 
 def now_utc():
@@ -415,6 +416,9 @@ def _advance_garden_plants(conn, now, weather=None):
 def advance_garden(conn,now,weather=None):
     """Preserve historical nectar availability, not just the latest bloom snapshot."""
     from . import bees, fungi
+    from .facilities import settle
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='facility_lease'").fetchone():
+        settle(conn,now)
     fungi.advance(conn, now)
     tick=bees.next_tick(conn) if bees.available(conn) else None
     while tick is not None and tick<=now:

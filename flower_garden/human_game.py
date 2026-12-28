@@ -9,6 +9,7 @@ from .environment import balcony_settings, base_balcony_settings
 from .fair import fresh
 from .fungi_catalog import FUNGI
 from .growth_art import fungus_art
+from . import loads
 from .plant_health import ISSUES
 from .seasons import calendar, genes
 from .shop_usage import usage
@@ -47,7 +48,7 @@ def layout(conn, *, public=False):
     for row in conn.execute("SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0 AND stored=0"):
         result.append(dict(id=row["id"], type="pot", x=row["x_cm"], y=row["y_cm"],
                            width=row["footprint_cm2"] ** .5, height=row["hang_height_cm"]))
-    for row in conn.execute("SELECT id,x,y FROM fungus_boxes"):
+    for row in conn.execute("SELECT id,x,y FROM fungus_boxes WHERE stored=0"):
         result.append(dict(id=row["id"], type="fungus", x=row["x"], y=row["y"], width=fungi.WIDTH_CM, height=0))
     hive = bees.hive_position(conn)
     if hive:
@@ -60,7 +61,8 @@ def layout(conn, *, public=False):
         if entry["state"] == "owned":
             area += entry["area_m2"]
             bands.append({"tier":entry["tier"],"side":(area * 10000) ** .5})
-    return {"side":side, "base_side":base_side, "bands":bands, "objects":result}
+    display_side=max([side,*[max(item["x"],item["y"])+item["width"] for item in result]])
+    return {"side":side, "display_side":display_side, "base_side":base_side, "bands":bands, "objects":result}
 
 
 def snapshot(conn, now, status, *, mode, speed):
@@ -73,12 +75,17 @@ def snapshot(conn, now, status, *, mode, speed):
     for key, item in ITEMS.items():
         cap, remaining = limits.get(key, (None, None))
         info = usage(key, item)
+        species = SPECIES.get(item.get("species_id"))
+        fungus = FUNGI.get(item.get("fungus_species"))
         products.append(dict(id=key, name=item["name"], kind=item["kind"],
                              group_kind={"seedling_tray":"seedling_tray","plant_labels":"seedling_label",
                                          "soil_seedling":"nursery_soil"}.get(key,item["kind"]), price=item["price"], unit=item["unit"],
                              purpose=info["purpose"], rules=info["limits"], owned=stock.get(key, 0),
                              limit=cap, remaining=remaining, width=item.get("footprint_cm2", 0) ** .5,
-                             seed=item.get("species_id"), treats=item.get("treats", [])))
+                             seed=item.get("species_id"), treats=item.get("treats", []),
+                             weight_kg=loads.weight(key),root_space_l=round(species["root_volume_l"]*.7,2) if species else None,
+                             soil_range=server.soil_requirements(item["species_id"]) if species else None,
+                             culture_needs={field:getattr(fungus,field) for field in ("temperature","humidity","light","air")} if fungus else None))
     plants = []
     for plant in status["plants"]:
         if plant["uprooted"]:
@@ -134,6 +141,7 @@ def snapshot(conn, now, status, *, mode, speed):
             "bouquets":[dict(row) for row in conn.execute(
                 "SELECT id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],
             "recipes":server.get_bouquet_catalog(), "fungi":status["fungus_boxes"],
+            "stored_fungus_boxes":status["stored_fungus_boxes"], "balcony_load":status["balcony_load"],
             "fungus_species":[{"id": key, "name":item.name, "color":item.color} for key,item in FUNGI.items()],
             "fungus_harvests":[{**dict(row),"species_name":FUNGI[row["species"]].name,
                                "expires":(datetime.fromisoformat(row["taken"])+timedelta(hours=fungi.STOCK_HOURS)).isoformat()}

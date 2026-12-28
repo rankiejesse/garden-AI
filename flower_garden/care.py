@@ -131,6 +131,11 @@ def register(mcp):
             if c.execute("SELECT 1 FROM sticky_traps WHERE pot_id=? AND expires>?", (pot_id, now.isoformat())).fetchone():
                 return {"ok": False, "error": "同盆已有有效粘虫板"}
             engine.advance_garden(c, now)
+            from . import loads
+            if not c.execute("SELECT 1 FROM sticky_traps WHERE pot_id=?",(pot_id,)).fetchone():
+                error=loads.check(c,loads.weight("sticky_trap"))
+                if error:
+                    return error
             remaining = take_unit(c, "sticky_traps", 10)
             if remaining is None:
                 return {"ok": False, "error": "粘虫板不足"}
@@ -183,6 +188,11 @@ def register(mcp):
             if not c.execute(f"SELECT 1 FROM {table} WHERE id=?", (target_id,)).fetchone():
                 return {"ok": False, "error": "找不到标记对象"}
             old = c.execute("SELECT 1 FROM garden_labels WHERE target=? AND target_id=?", (target, target_id)).fetchone()
+            if not old:
+                from . import loads
+                error=loads.check(c,loads.weight("plant_labels"))
+                if error:
+                    return error
             if not old and take_unit(c, "plant_labels", 20) is None:
                 return {"ok": False, "error": "标签不足"}
             c.execute("INSERT OR REPLACE INTO garden_labels VALUES(?,?,?)", (target, target_id, label))
@@ -224,6 +234,10 @@ def change_soil(pot_id, kind, litres=0, substrate=""):
                               (batch["id"], kind)).fetchone()[0]
             if spent+litres > batch["capacity_l"]*.2+1e-9 or batch["soil_l"]+litres > batch["capacity_l"]+1e-9:
                 return {"ok": False, "error": "超过改良上限或没有剩余容积"}
+            from . import loads
+            error=loads.check(c,litres*loads.SOIL_KG_L)
+            if error:
+                return error
             if not c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='perlite' AND quantity>=?",
                              (litres, litres)).rowcount:
                 return {"ok": False, "error": "珍珠岩库存不足"}

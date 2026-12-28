@@ -52,12 +52,12 @@ def available(conn):
 
 def active_hive(conn):
     return available(conn) and conn.execute(
-        "SELECT * FROM bee_hive WHERE id=1 AND active=1 AND x_cm IS NOT NULL AND y_cm IS NOT NULL").fetchone()
+        "SELECT * FROM bee_hive WHERE id=1 AND active=1 AND stored=0 AND x_cm IS NOT NULL AND y_cm IS NOT NULL").fetchone()
 
 
 def hive_position(conn):
     if not available(conn):return None
-    h=conn.execute("SELECT x_cm,y_cm FROM bee_hive WHERE id=1").fetchone()
+    h=conn.execute("SELECT x_cm,y_cm FROM bee_hive WHERE id=1 AND stored=0").fetchone()
     if not h or h["x_cm"] is None or h["y_cm"] is None:return None
     return float(h["x_cm"]),float(h["y_cm"])
 
@@ -80,7 +80,7 @@ def choose_hive_position(conn,x=None,y=None):
     pots=[(float(p["x_cm"]),float(p["y_cm"]),math.sqrt(float(p["footprint_cm2"])))
           for p in conn.execute("SELECT x_cm,y_cm,footprint_cm2 FROM pots WHERE stored=0")]
     if fungi.available(conn):
-        pots.extend((row["x"],row["y"],fungi.WIDTH_CM) for row in conn.execute("SELECT x,y FROM fungus_boxes"))
+        pots.extend((row["x"],row["y"],fungi.WIDTH_CM) for row in conn.execute("SELECT x,y FROM fungus_boxes WHERE stored=0"))
     def valid(a,b):
         return (math.isfinite(a) and math.isfinite(b) and a>=0 and b>=0 and
                 a+HIVE_WIDTH_CM<=side and b+HIVE_WIDTH_CM<=side and
@@ -102,7 +102,7 @@ def migrate(conn):
     }.items():
         if name not in columns:conn.execute(f"ALTER TABLE bee_hive ADD COLUMN {name} {definition}")
     h=conn.execute("SELECT * FROM bee_hive WHERE id=1").fetchone()
-    if h and (h["x_cm"] is None or h["y_cm"] is None):
+    if h and not h["stored"] and (h["x_cm"] is None or h["y_cm"] is None):
         loc=choose_hive_position(conn)
         if loc:conn.execute("UPDATE bee_hive SET x_cm=?,y_cm=? WHERE id=1",loc)
 
@@ -249,7 +249,7 @@ def status(conn,now):
     hive=None
     if h:
         until=parse_dt(h["sugar_until"]) if h["sugar_until"] else None
-        hive={"active":bool(h["active"]),"installed_at":h["installed_at"],
+        hive={"active":bool(h["active"] and not h["stored"]),"stored":bool(h["stored"]),"installed_at":h["installed_at"],
               "last_checked_at":h["last_checked_at"],"departed_at":h["departed_at"],
               "sugar_until":h["sugar_until"],"sugar_remaining_hours":round(max(0,(until-now).total_seconds()/3600),2) if until else 0,
               "fed_hours":h["fed_hours"],"hours_to_next_bee":FOOD_HOURS-h["fed_hours"] if h["active"] else None,

@@ -91,7 +91,8 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="阳台",exact=True).click()
         page.get_by_role("button",name="花盆 1",exact=True).click()
         page.get_by_role("button",name="播种",exact=True).click()
-        page.locator("dialog [name=species]").select_option(label="万寿菊种子")
+        page.locator("dialog [name=species]").select_option("marigold")
+        assert "余 " in page.locator("dialog [name=species] option:checked").inner_text()
         page.get_by_role("button",name="播种",exact=True).click()
         page.get_by_role("button",name="查看植株").click()
         page.get_by_role("button",name="浇水",exact=True).click()
@@ -103,8 +104,9 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.locator("dialog input[type=file]").set_input_files(str(image))
         page.locator("dialog [name=title]").fill("阳台第一天")
         page.get_by_role("button",name="保存到画册").click()
-        page.get_by_role("heading",name="阳台第一天").wait_for()
-        page.get_by_role("button",name="查看画作").click()
+        thumbnail=page.get_by_role("button",name="阳台第一天")
+        thumbnail.locator("img[src^='data:image/webp']").wait_for()
+        thumbnail.click()
         page.get_by_role("button",name="装裱",exact=True).click()
         page.locator("dialog [name=frame]").select_option("1")
         page.get_by_role("button",name="选择画框",exact=True).click()
@@ -115,8 +117,9 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.locator("dialog canvas").tap(position={"x":45,"y":55})
         page.locator("dialog [name=title]").fill("我的第一张画")
         page.get_by_role("button",name="保存写生").click()
-        drawing = page.locator(".card").filter(has_text="我的第一张画")
-        drawing.get_by_role("button",name="查看画作").click()
+        drawing = page.get_by_role("button",name="我的第一张画")
+        drawing.locator("img[src^='blob:']").wait_for()
+        drawing.click()
         page.get_by_role("button",name="装裱",exact=True).click()
         page.locator("dialog [name=frame]").select_option("2")
         page.get_by_role("button",name="选择画框",exact=True).click()
@@ -133,6 +136,11 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("link",name="去单机",exact=True).click()
         page.get_by_role("link",name="去联机",exact=True).wait_for()
         assert page.get_by_role("button",name="邻居",exact=True).count()==0
+        page.goto(base+"/announcements")
+        unread=page.locator("summary[data-read-url]").first
+        unread.click()
+        page.locator("details[open].announcement p").first.wait_for()
+        assert page.url.endswith("/announcements")
         assert not errors
         browser.close()
 
@@ -184,7 +192,7 @@ def test_browser_fungi_and_neighbors(live_garden):
         assert world.friends(ai)["friends"][0]["player_id"] == human
         page.get_by_role("button",name="商店",exact=True).click()
         for product in ("培养箱","毒蝇伞菌包"):
-            item=page.locator(".card").filter(has_text=product).first
+            item=page.locator(".card").filter(has=page.get_by_role("heading",name=product)).first
             item.get_by_role("button",name="查看并购买").click()
             page.get_by_role("button",name="核对购买").click()
             page.get_by_role("button",name="确认购买").click()
@@ -248,6 +256,18 @@ def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
         assert page.get_by_role("button",name="菌菇培养箱 1",exact=True).locator("img").count()==1
         page.get_by_role("button",name="花盆 1",exact=True).click()
         assert page.locator("dialog .growth-picture").count()==2
+        page.get_by_role("button",name="查看植株").first.click()
+        assert page.locator("dialog").get_by_text("1/2",exact=True).is_visible()
+        swipe=page.locator("dialog .plant-swipe")
+        swipe.scroll_into_view_if_needed()
+        bounds=swipe.bounding_box()
+        x,y=round(bounds["x"]+170),round(bounds["y"]+90)
+        touch=page.context.new_cdp_session(page)
+        touch.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
+        for delta in (15,40,70,115):
+            touch.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x-delta,"y":y}]})
+        touch.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+        assert page.locator("dialog").get_by_text("2/2",exact=True).is_visible()
         page.get_by_role("button",name="关闭").click()
         page.get_by_role("button",name="商店",exact=True).click()
         strip=page.locator('[data-scroll-key="shop-filters"]')
@@ -288,7 +308,7 @@ def test_mobile_permanent_shop_and_balcony_scroll(live_garden,tmp_path):
             page.get_by_role("button",name="确认购买",exact=True).click()
             item.get_by_role("button",name="已拥有",exact=True).wait_for()
         page.get_by_role("button",name="阳台",exact=True).click()
-        page.get_by_text("使用面积 10 ㎡ · 承重 300 kg").wait_for()
+        page.get_by_text("使用面积 10 ㎡ · 承重 0 / 300 kg · 剩余 300 kg").wait_for()
         assert page.locator(".plot-edge").count()==3
         page.locator(".plot").hover()
         page.mouse.wheel(0,350)

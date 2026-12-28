@@ -3,7 +3,7 @@ from datetime import timedelta
 import math
 
 from .environment import balcony_settings, environment_at
-from .fungi_catalog import BOX, BOX_KG, DEVICES, FUNGI, WIDTH_CM
+from .fungi_catalog import BOX, DEVICES, FUNGI, WIDTH_CM
 
 
 SCHEMA = """
@@ -63,7 +63,7 @@ def overlaps(conn, x, y, width, *, exclude=None):
     if not available(conn):
         return False
     return bool(conn.execute(
-        "SELECT 1 FROM fungus_boxes WHERE (? IS NULL OR id<>?) AND x<? AND x+?>? AND y<? AND y+?>?",
+        "SELECT 1 FROM fungus_boxes WHERE stored=0 AND (? IS NULL OR id<>?) AND x<? AND x+?>? AND y<? AND y+?>?",
         (exclude,exclude,x+width,WIDTH_CM,x,y+width,WIDTH_CM,y),
     ).fetchone())
 
@@ -75,7 +75,9 @@ def available(conn):
 
 
 def total_load(conn):
-    return BOX_KG*conn.execute("SELECT count(*) FROM fungus_boxes").fetchone()[0] if available(conn) else 0
+    from .loads import box_weight
+    return sum(box_weight(conn, row[0]) for row in conn.execute(
+        "SELECT id FROM fungus_boxes WHERE stored=0")) if available(conn) else 0
 
 
 def devices(conn, box_id):
@@ -134,6 +136,7 @@ def _bloom(conn, bag, spec, tick):
 
 
 def finish_batch(bag):
+    bag["picked"] = 0
     if bag["batch"] >= 3:
         bag.update(stage="spent",yield_count=0)
     else:
@@ -188,6 +191,12 @@ def advance(conn, now):
         spec = FUNGI[bag["species"]]
         while tick+timedelta(hours=1)<=now and bag["stage"] not in TERMINAL:
             tick += timedelta(hours=1)
+            if box["stored"]:
+                if bag["stage"] not in {"ripe","spores","decay"}:
+                    tick = now
+                    break
+                _hour(conn,bag,spec,tick,None,moisture)
+                continue
             weather = cache.get(tick)
             if weather is None:
                 weather = cache[tick] = environment_at(tick,conn)
@@ -199,7 +208,7 @@ def advance(conn, now):
         bag["last_tick"] = tick.isoformat()
         conn.execute("""UPDATE fungus_bags SET batch=:batch,stage=:stage,progress=:progress,
           contamination=:contamination,quality=:quality,last_tick=:last_tick,ripe_at=:ripe_at,
-          yield_count=:yield_count,cap_mm=:cap_mm,stem_mm=:stem_mm,form=:form,glow=:glow WHERE id=:id""",bag)
+          yield_count=:yield_count,picked=:picked,cap_mm=:cap_mm,stem_mm=:stem_mm,form=:form,glow=:glow WHERE id=:id""",bag)
         conn.execute("UPDATE fungus_boxes SET moisture=? WHERE id=?",(moisture,bag["box_id"]))
 
 
@@ -207,14 +216,34 @@ def last_bag(conn, box_id):
     return conn.execute("SELECT * FROM fungus_bags WHERE box_id=? ORDER BY id DESC LIMIT 1",(box_id,)).fetchone()
 
 
-def boxes(conn, now, *, public=False, box_id=None):
+def available_harvest(bag, now):
+    if not bag or bag["stage"] not in {"ripe","spores"}:
+        return 0,0
+    spec = FUNGI[bag["species"]]
+    age = (now-stamp(bag["ripe_at"])).total_seconds()/3600
+    if age >= spec.window+12:
+        return 0,0
+    loss = max(0,age-spec.window)
+    qty = max(1,math.floor(bag["yield_count"]*(1-loss*.055)+1e-9))
+    return max(0,qty-bag["picked"]),round(max(10,bag["quality"]-loss*4),2)
+
+
+def add_harvest(c, bag, now, quantity, quality):
+    return c.execute("""INSERT INTO fungus_harvests(species,taken,quantity,quality,cap_mm,stem_mm,form,glow)
+        VALUES(?,?,?,?,?,?,?,?)""",(bag["species"],now.isoformat(),quantity,quality,
+                                     bag["cap_mm"],bag["stem_mm"],bag["form"],bag["glow"])).lastrowid
+
+
+def boxes(conn, now, *, public=False, box_id=None, stored=False):
     result = []
-    for box in conn.execute("SELECT * FROM fungus_boxes WHERE ? IS NULL OR id=? ORDER BY id",(box_id,box_id)):
+    for box in conn.execute("SELECT * FROM fungus_boxes WHERE stored=? AND (? IS NULL OR id=?) ORDER BY id",
+                            (int(stored),box_id,box_id)):
         row = {"box_id":box["id"],"x_cm":box["x"],"y_cm":box["y"],"stage":"empty","stage_label":"空箱"}
         bag = last_bag(conn,box["id"])
         if bag:
             spec = FUNGI[bag["species"]]
             row.update(species=bag["species"],name=spec.name,stage=bag["stage"],stage_label=STAGES[bag["stage"]],batch=bag["batch"])
+            row["harvestable"] = available_harvest(bag,now)[0] if not stored else 0
             if bag["stage"] in DISPLAY:
                 row.update(cap_mm=bag["cap_mm"],stem_mm=bag["stem_mm"],form=bag["form"],glow=bag["glow"])
                 if bag["stage"]=="fruiting":
@@ -226,6 +255,8 @@ def boxes(conn, now, *, public=False, box_id=None):
                 if bag["ripe_at"] and bag["stage"] in {"ripe","spores","decay"}:
                     row["best_until"] = (stamp(bag["ripe_at"])+timedelta(hours=spec.window)).isoformat()
         if not public:
+            from . import loads
+            row.update(weight_kg=round(loads.box_weight(conn,box["id"]),3),stored=bool(box["stored"]))
             installed = devices(conn,box["id"])
             env = environment(box,installed,now,environment_at(now,conn))
             row.update(devices=installed,moisture=round(box["moisture"],1),manual_until=box["manual_until"],
@@ -239,7 +270,7 @@ def boxes(conn, now, *, public=False, box_id=None):
 
 
 def mist(conn, box_id, humidity_points, ceiling=80):
-    box = conn.execute("SELECT moisture FROM fungus_boxes WHERE id=?",(box_id,)).fetchone()
+    box = conn.execute("SELECT moisture FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone()
     if not box:
         return None
     value = max(box[0], min(ceiling,box[0]+humidity_points))
@@ -259,23 +290,75 @@ def _error(message):
     return {"ok":False,"error":message}
 
 
-def _placement(c,x,y):
+def _placement(c,x,y,*,weight=3,exclude=None):
     from .bees import overlaps_hive
+    from . import loads
+    from .facilities import settle
+    from .engine import now_utc
+    settle(c,now_utc())
     settings = balcony_settings(c)
     side = (settings["floor_area_m2"]*10000)**.5
     if not all(math.isfinite(v) and 0 <= v <= side-WIDTH_CM for v in (x,y)):
         return False
-    if overlaps(c,x,y,WIDTH_CM) or overlaps_hive(c,x,y,WIDTH_CM):
+    if overlaps(c,x,y,WIDTH_CM,exclude=exclude) or overlaps_hive(c,x,y,WIDTH_CM):
         return False
     for p in c.execute("SELECT x_cm,y_cm,footprint_cm2 FROM pots WHERE id>0 AND stored=0 AND hang_height_cm<100"):
         width = p["footprint_cm2"]**.5
         if p["x_cm"]<x+WIDTH_CM and p["x_cm"]+width>x and p["y_cm"]<y+WIDTH_CM and p["y_cm"]+width>y:
             return False
-    pot_load = c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots WHERE stored=0").fetchone()[0]
-    return pot_load+total_load(c)+BOX_KG <= settings["load_limit_kg"]
+    return loads.check(c,weight) is None
 
 
 def register(mcp, connect, clock, ledger):
+    from . import loads
+
+    @mcp.tool()
+    def store_fungus_box(box_id: int) -> dict:
+        """收纳整箱，保留设备、菌包与污染。暂停未成熟生长，已成熟批次继续老化，收纳时不能采收。"""
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            advance(c,clock())
+            if not c.execute("UPDATE fungus_boxes SET stored=1 WHERE id=? AND stored=0",(box_id,)).rowcount:
+                return _error("找不到已摆放的培养箱")
+            return {"ok":True,"box_id":box_id}
+
+    @mcp.tool()
+    def place_stored_fungus_box(box_id: int, x_cm: float, y_cm: float) -> dict:
+        """将收纳的培养箱放回阳台，按箱内菌包和设备的实际重量校验。"""
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=? AND stored=1",(box_id,)).fetchone():
+                return _error("找不到已收纳的培养箱")
+            weight = loads.box_weight(c,box_id)
+            error = loads.new_placement_error(c,weight)
+            if error:
+                return error
+            if not _placement(c,x_cm,y_cm,weight=weight):
+                return _error("培养箱需要40×40厘米合法空地")
+            advance(c,clock())
+            c.execute("""UPDATE fungus_bags SET last_tick=? WHERE box_id=?
+                AND stage IN ('mycelium','primordia','fruiting','rest')""",(clock().isoformat(),box_id))
+            c.execute("UPDATE fungus_boxes SET stored=0,x=?,y=? WHERE id=?",(x_cm,y_cm,box_id))
+            return {"ok":True,"box_id":box_id}
+
+    @mcp.tool()
+    def move_fungus_box(box_id: int, x_cm: float, y_cm: float) -> dict:
+        """移动已摆放的培养箱，可从超额场地搬回合法空地。"""
+        with connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if not _placement(c,x_cm,y_cm,weight=0,exclude=box_id):
+                return _error("培养箱需要40×40厘米合法空地")
+            if not c.execute("UPDATE fungus_boxes SET x=?,y=? WHERE id=? AND stored=0",(x_cm,y_cm,box_id)).rowcount:
+                return _error("找不到已摆放的培养箱")
+            return {"ok":True,"box_id":box_id}
+
+    @mcp.tool()
+    def list_stored_fungus_boxes() -> dict:
+        """查询已收纳的培养箱及保存的菌包状态。"""
+        with connect() as c:
+            advance(c,clock())
+            return {"ok":True,"boxes":boxes(c,clock(),stored=True)}
+
     @mcp.tool()
     def get_fungus_catalog() -> dict:
         """观赏菌菇的游戏培养条件、采收窗口和售价。"""
@@ -288,6 +371,9 @@ def register(mcp, connect, clock, ledger):
         """消耗一个已购买的观赏菌菇培养箱，部署到40×40厘米空位。"""
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
+            error = loads.new_placement_error(c,loads.weight(BOX))
+            if error:
+                return error
             if not _placement(c,x_cm,y_cm):
                 return _error("培养箱需要40×40厘米空地，且不能超出阳台承重")
             if not _consume(c,BOX):
@@ -320,11 +406,14 @@ def register(mcp, connect, clock, ledger):
             c.execute("BEGIN IMMEDIATE")
             now = clock()
             advance(c,now)
-            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=?",(box_id,)).fetchone():
+            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone():
                 return _error("找不到培养箱")
             bag = last_bag(c,box_id)
             if bag and bag["stage"] not in TERMINAL:
                 return _error("已有活跃菌包")
+            error = loads.planting_error(c,box_id,"boxes") or loads.check(c,0 if bag else loads.BAG_KG)
+            if error:
+                return error
             if not _consume(c,f"fungus_bag_{species_id}"):
                 return _error("没有该品种的菌包")
             c.execute("UPDATE fungus_boxes SET moisture=62 WHERE id=?",(box_id,))
@@ -341,9 +430,9 @@ def register(mcp, connect, clock, ledger):
             c.execute("BEGIN IMMEDIATE")
             advance(c,clock())
             bag = last_bag(c,box_id)
-            if not bag or bag["stage"] in TERMINAL:
-                return _error("没有可清理的活跃菌包")
-            c.execute("UPDATE fungus_bags SET stage='spent',yield_count=0 WHERE id=?",(bag["id"],))
+            if not bag:
+                return _error("没有可清理的菌包")
+            c.execute("DELETE FROM fungus_bags WHERE box_id=?",(box_id,))
             return {"ok":True}
 
     @mcp.tool()
@@ -353,10 +442,13 @@ def register(mcp, connect, clock, ledger):
             return _error("这不是菌菇箱设备")
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=?",(box_id,)).fetchone():
+            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone():
                 return _error("找不到培养箱")
             if item_id in devices(c,box_id):
                 return _error("已经安装同种设备")
+            error = loads.check(c,loads.weight(item_id))
+            if error:
+                return error
             advance(c,clock())
             if not _consume(c,item_id):
                 return _error("设备库存不足")
@@ -388,7 +480,7 @@ def register(mcp, connect, clock, ledger):
             advance(c,now)
             until = (now+timedelta(hours=12)).isoformat()
             columns = ",".join(f"{key}=?" for key in targets)
-            if not c.execute(f"UPDATE fungus_boxes SET {columns},manual_until=? WHERE id=?",
+            if not c.execute(f"UPDATE fungus_boxes SET {columns},manual_until=? WHERE id=? AND stored=0",
                              (*targets.values(),until,box_id)).rowcount:
                 return _error("找不到培养箱")
             return {"ok":True,"box":boxes(c,now,box_id=box_id)[0]}
@@ -417,6 +509,9 @@ def register(mcp, connect, clock, ledger):
             stock = []
             for row in c.execute("SELECT * FROM fungus_harvests WHERE quantity>0 ORDER BY id"):
                 stock.append({**dict(row),"sellable": now-stamp(row["taken"])<timedelta(hours=STOCK_HOURS)})
+            capacity=loads.settled_status(c)
+            for box in result:
+                box["overflow"]=box["box_id"] in capacity["overflow_boxes"]
             return {"ok":True,"boxes":result,"harvests":stock}
 
     @mcp.tool()
@@ -426,22 +521,18 @@ def register(mcp, connect, clock, ledger):
             c.execute("BEGIN IMMEDIATE")
             now = clock()
             advance(c,now)
+            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone():
+                return _error("请先摆放培养箱")
             bag = last_bag(c,box_id)
             if not bag or bag["stage"] not in {"ripe","spores"}:
                 return _error("该箱没有可采的成熟菌菇，或已错过采收")
-            spec = FUNGI[bag["species"]]
-            age = (now-stamp(bag["ripe_at"])).total_seconds()/3600
-            if age >= spec.window+12:
-                return _error("已错过采收")
-            loss = max(0,age-spec.window)
-            qty = max(1,math.floor(bag["yield_count"]*(1-loss*.055)+1e-9))
-            score = round(max(10,bag["quality"]-loss*4),2)
-            lot = c.execute("""INSERT INTO fungus_harvests(species,taken,quantity,quality,cap_mm,stem_mm,form,glow)
-                VALUES(?,?,?,?,?,?,?,?)""",(bag["species"],now.isoformat(),qty,score,
-                                             bag["cap_mm"],bag["stem_mm"],bag["form"],bag["glow"])).lastrowid
+            qty, score = available_harvest(bag,now)
+            if not qty:
+                return _error("这批菌菇已无可采收数量")
+            lot = add_harvest(c,bag,now,qty,score)
             updated = dict(bag)
             finish_batch(updated)
-            c.execute("UPDATE fungus_bags SET stage=?,progress=0,yield_count=0,last_tick=? WHERE id=?",
+            c.execute("UPDATE fungus_bags SET stage=?,progress=0,yield_count=0,picked=0,last_tick=? WHERE id=?",
                       (updated["stage"],now.isoformat(),bag["id"]))
             return {"ok":True,"harvest_id":lot,"quantity":qty,"quality":score,"next_stage":updated["stage"]}
 
@@ -457,11 +548,17 @@ def register(mcp, connect, clock, ledger):
             elapsed = (now-stamp(row["taken"])).total_seconds()/3600
             if elapsed >= STOCK_HOURS:
                 return _error("菌菇已过出售期限")
-            unit = sale_unit(FUNGI[row["species"]], row["quality"], elapsed)
-            revenue = round(unit*quantity,2)
+            from .engine import WORLD_SALES
+            base = sale_unit(FUNGI[row["species"]], row["quality"], elapsed)
+            shared = WORLD_SALES.get()
+            sold = shared("fungus:"+row["species"]) if shared else 0
+            unit = round(base*max(.55,1-sold*.025),2)
+            revenue = round(sum(round(base*max(.55,1-(sold+i)*.025),2)
+                                for i in range(quantity)),2) if shared else round(unit*quantity,2)
             c.execute("UPDATE fungus_harvests SET quantity=quantity-? WHERE id=?",(quantity,harvest_id))
             balance = ledger(c,"fungus_sale",f"出售观赏{FUNGI[row['species']].name} × {quantity}",revenue)
-            return {"ok":True,"unit_price":unit,"revenue":revenue,"balance":balance}
+            return {"ok":True,"unit_price":unit,"revenue":revenue,"balance":balance,
+                    "species_id":row["species"],"quantity":quantity}
 
     @mcp.tool()
     def preserve_fungus(harvest_id: int, dedication: str = "") -> dict:

@@ -53,6 +53,7 @@ small{color:var(--muted)}
 .hero h1{margin:.22em 0 .14em}
 .hero-mode{font-size:.85rem;letter-spacing:.14em}
 .social-counts{display:block;margin-top:.25rem;font-size:12px}
+.gardener-name small{font-size:.7rem}.gardener-actions a,.gardener-actions button{min-height:0;padding:.25rem .5rem;font-size:.8rem}
 .garden-stats{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px;margin:0;padding:16px 18px;
   border:1px solid #ffffff40;border-radius:16px;background:#1c3b2b6b}
 .garden-stats dt{font-size:.8rem;color:#e6ead9}
@@ -338,9 +339,9 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
         f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
         f'<small>#{escape(garden["player_id"])} · {"人类" if garden.get("kind") == "human" else "AI"}园丁</small>'
         f'{badge_chips(garden["badges"])}</div>'
-        f'<a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a>'
+        f'<div class="gardener-actions"><a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a>'
         + (f'<a href="/garden?visit={escape(garden["player_id"])}">串门</a>'
-           if human else "") + "</article>" for garden in gardens
+           if human else "") + "</div></article>" for garden in gardens
     ) or '<article class="empty-state">没有符合条件的园丁。</article>'
     links = []
     if offset:
@@ -357,7 +358,19 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
     )
 
 
-def render_shop(*, private=False, human=False):
+def render_market(market):
+    rows="".join(
+        f'<article><b>{escape(item["name"])}</b>'
+        f'<small class="social-counts" style="color:#835626">{item["market_price"]:g} 花币</small>'
+        f'<small class="social-counts">近七花历日售出 {item["sold_last_7_days"]}</small></article>'
+        for item in market["items"]
+    )
+    return badge_page("世界市场",f'<section class="shop-grid">{rows}</section>',
+                      hero_link='<a class="hero-link" href="/">返回阳台</a>')
+
+
+def render_shop(*, private=False, human=False, facility=None):
+    from .loads import weight
     back = "/solo" if private else "/"
     grouped = [(key, label, [(item_id,item) for item_id,item in ITEMS.items() if item["kind"] in kinds])
                for key, label, kinds in SHOP_GROUPS]
@@ -388,6 +401,7 @@ def render_shop(*, private=False, human=False):
             cards.append(
                 f'<article class="shop-card"><b>{escape(item["name"])}</b><p>{escape(info["purpose"])}</p>'
                 f'<div class="shop-price"><strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div>'
+                + (f'<small>重量 {weight(item_id):g} kg</small>' if weight(item_id) else "") +
                 f'{product_details(info)}{buy}</article>'
             )
         sections.append(f'<div class="shop-category" data-category="{key}">'
@@ -403,13 +417,14 @@ def render_shop(*, private=False, human=False):
     controls += ('<div class="catalog-filter"><input id="shop-filter-permanent" type="radio" name="shop-filter" '
                  'value="permanent"><label for="shop-filter-permanent">永久设施</label></div>')
     filter_style += '.shop-browser:has(#shop-filter-permanent:checked) .shop-category:not([data-category="permanent"]){display:none}'
+    lease = rent_line(facility) if facility else ""
     return (
         '<!doctype html><html lang="zh"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>园艺商店 · 阳台花事</title><style>{STYLE}{filter_style}</style><main>'
         f'<header class="brandbar"><a class="brand" href="{back}">阳台花事</a>'
         f'<a href="{back}">返回阳台</a></header>'
-        '<div class="hero"><div class="botanical" aria-hidden="true"></div><div><h1>园艺商店</h1>'
+        '<div class="hero"><div class="botanical" aria-hidden="true"></div><div><h1>园艺商店</h1>' + lease +
         f'<small>{len(ITEMS)} 件商品 · 价格以花币计</small></div></div>'
         f'<div class="shop-browser"><fieldset class="catalog-nav" aria-label="商品分类">'
         f'{controls}</fieldset>{"".join(sections)}</div></main></html>'
@@ -562,7 +577,7 @@ def render_public_gallery(showcase):
 
 
 VISITOR_ACTIONS = {
-    "visit": "来访", "gift": "赠送鲜花", "steal": "摘走鲜花",
+    "visit": "来访", "gift": "赠送鲜花", "steal": "摘走鲜花", "steal_fungus": "摘走菌菇",
     "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言", "fungus_help":"帮菌包补水",
 }
 
@@ -635,9 +650,10 @@ def render_announcement_history(result, *, offset=0, all_read_proof=None, detail
     rows = []
     for notice in result["announcements"]:
         url = "/announcements?" + escape(urlencode({"id": notice["id"]}))
-        labels = (" · 置顶" if notice["pinned"] else "") + (" · 未读" if notice["unread"] else "")
-        rows.append(f'<article><a href="{url}">{escape(notice["title"])}</a>'
-                    f'<p><small>{escape(notice["published_on"])}{labels}</small></p></article>')
+        entry = render_announcement(notice,pinned=notice["pinned"])
+        if notice["unread"]:
+            entry=entry.replace("<summary>",f'<summary data-read-url="{url}"><small class="unread-mark">未读</small> ',1)
+        rows.append(entry)
     links = []
     if offset:
         links.append(f'<a href="/announcements?offset={max(0, offset-10)}">上一页</a>')
@@ -645,6 +661,7 @@ def render_announcement_history(result, *, offset=0, all_read_proof=None, detail
         links.append(f'<a href="/announcements?offset={result["next_offset"]}">下一页</a>')
     return badge_page(
         "历史公告", buttons + '<section>' + "".join(rows) + '</section>'
+        + '<script defer src="/garden-assets/announcement-history.js"></script>'
         + '<nav class="balcony-bar" aria-label="公告分页">' + "".join(links) + '</nav>',
         hero_link='<a class="hero-link" href="/notifications">返回通知</a>',
     )
@@ -723,10 +740,26 @@ def render_fungi(c, now, *, play=None):
     return "".join(parts) + "</details></details>"
 
 
+def rent_line(facility):
+    if facility["kind"] == "free_balcony":
+        return ""
+    due=facility["rent_due"]
+    state=(f'赊账剩 {facility["remaining_flower_days"]:g} 花历日' if facility["active"] else "租约已终止")
+    warning=f' · 已欠租 {facility["rent_reminder"]} 花历日以上' if facility["rent_reminder"] else ""
+    return (f'<small class="social-counts">欠租 {due:.2f} 花币 · {state}{warning}</small>'
+            '<small>按现实时间计费。欠租满 60 花历日退租，结清后可重新租赁。</small>')
+
+
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, player_kind=None,
            garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False,
            social_counts=None):
     c.row_factory = sqlite3.Row
+    from . import loads
+    from .server import facility_status
+    capacity=loads.status(c)
+    weight_line=(f'<small class="social-counts">承重 {capacity["used_kg"]:.2f}/{capacity["limit_kg"]:g} kg'
+                 f' · 剩余 {capacity["remaining_kg"]:.2f} kg</small>')
+    lease_line=rent_line(facility_status(c,garden_time))
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
     assets = []
@@ -781,6 +814,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     if visitor_events is not None:
         visitor_link += '<a href="#visitors">访客活动</a>'
     profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
+    if browser and private_speed is None:
+        profile_links += '<a href="/market">市场行情</a>'
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
@@ -790,7 +825,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     <a href="#discovery">图鉴</a><a href="#fungi">菌菇</a>{profile_links}{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}{identity}</span>
-    <h1>{heading}</h1><small>{escape(board['name'])}</small>{social_line}{badge_chips(badges)}</div>
+    <h1>{heading}</h1><small>{escape(board['name'])}</small>{social_line}{weight_line}{lease_line}{badge_chips(badges)}</div>
     <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
     <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
     {account}{controls}{decorations}

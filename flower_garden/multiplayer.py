@@ -36,6 +36,7 @@ from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from . import announcements
 from . import fungi, gallery
+from .fungi_catalog import FUNGI
 from . import guide, release
 from .growth import illustration as plant_illustration
 from .web_accounts import register_pages, SESSION_LIFETIME
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS guestbook(id INTEGER PRIMARY KEY, actor INTEGER NOT N
 CREATE INDEX IF NOT EXISTS guestbook_target_id ON guestbook(target,id);
 CREATE INDEX IF NOT EXISTS guestbook_actor_day ON guestbook(actor,day);
 CREATE UNIQUE INDEX IF NOT EXISTS one_theft_per_day ON social_log(actor,day) WHERE kind='steal';
+CREATE UNIQUE INDEX IF NOT EXISTS one_fungus_theft_per_day ON social_log(actor,day) WHERE kind='steal_fungus';
 CREATE UNIQUE INDEX IF NOT EXISTS one_water_per_target_plant_day ON social_log(actor,target,day,ref) WHERE kind='water';
 CREATE TABLE IF NOT EXISTS pending_market_sellers(seller INTEGER PRIMARY KEY REFERENCES players(id), next_due TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS world_monotonic(id INTEGER PRIMARY KEY CHECK(id=1), last_game TEXT NOT NULL);
@@ -228,11 +230,11 @@ class World:
         require(isinstance(token,str) and 20<=len(token)<=128,'无效玩家钥匙')
         if token.startswith("link_"):
             row = c.execute(
-                "SELECT p.id,p.name,p.created_at FROM players p JOIN web_accounts a ON a.player_id=p.id WHERE a.link_hash=? AND p.kind='ai'",
+                "SELECT p.id,p.name,p.created_at,p.kind FROM players p JOIN web_accounts a ON a.player_id=p.id WHERE a.link_hash=? AND p.kind='ai'",
                 (digest(token),),
             ).fetchone()
         else:
-            row=c.execute("SELECT id,name,created_at FROM players WHERE token_hash=? AND kind='ai'",(digest(token),)).fetchone()
+            row=c.execute("SELECT id,name,created_at,kind FROM players WHERE token_hash=? AND kind='ai'",(digest(token),)).fetchone()
         require(row is not None,'无效玩家钥匙')
         return row
 
@@ -262,12 +264,14 @@ class World:
     @contextmanager
     def _using(self,c,now,path):
         n=engine.WORLD_NOW.set(now)
+        real=engine.WORLD_REAL_NOW.set(self.real_clock())
         m=engine.WORLD_SALES.set(lambda item:self._count(c,now,item))
         try:
             with db.using_database(path):
                 yield
         finally:
             engine.WORLD_SALES.reset(m)
+            engine.WORLD_REAL_NOW.reset(real)
             engine.WORLD_NOW.reset(n)
 
     def _load(self,c,now,pid,folder):
@@ -301,6 +305,8 @@ class World:
                                                  (actor["id"],)).fetchone():
                         self._save(c, actor["id"], path, private=True)
                     clock = solo.get_game_speed()
+                    local.row_factory = sqlite3.Row
+                    solo.settle_rent(local,engine.parse_dt(clock["game_time"]))
                     return dashboard.render(
                         local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                         private_speed=clock["speed"],
@@ -311,6 +317,8 @@ class World:
             now = self._read_clock(c)
             path = self._load(c, now, actor["id"], folder)
             with self._using(c, now, path), closing(sqlite3.connect(path)) as local:
+                local.row_factory = sqlite3.Row
+                solo.settle_rent(local,now)
                 return dashboard.render(
                     local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
@@ -320,6 +328,16 @@ class World:
                     unread=bool(self._unread_notices(c, actor["id"], self._notification_data(c, actor["id"]))
                                 or announcements.unread(c, actor["id"])) if browser else False,
                 )
+
+    def browser_facility_status(self,token,private=False):
+        from contextlib import nullcontext
+        with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
+            actor=self.browser_actor(c,token)
+            now=self._read_clock(c)
+            source=(self._solo_snapshot(c,actor["id"],folder) if private
+                    else nullcontext(self._load(c,now,actor["id"],folder)))
+            with source as path, (nullcontext() if private else self._using(c,now,path)):
+                return solo.get_facility_status()
 
     def _save(self,c,pid,path,*,private=False):
         # Consistent snapshot, including any future journal mode changes.
@@ -439,16 +457,14 @@ class World:
                 neighbors = c.execute("SELECT count(*) FROM players WHERE id<>?", (pid,)).fetchone()[0]
             with snapshot as path, closing(sqlite3.connect(path)) as local:
                 local.row_factory = sqlite3.Row
-                local.execute("PRAGMA query_only=ON")
                 speed = SPEED
                 if balcony == "solo":
                     clock = solo.get_game_speed()
                     now, speed = engine.parse_dt(clock["game_time"]), clock["speed"]
-                lease = local.execute("SELECT * FROM facility_lease WHERE id=1 AND active=1").fetchone()
-                rent = 0
-                if lease:
-                    days = max(0, (now-engine.parse_dt(lease["last_accrued_at"])).total_seconds()/86400)
-                    rent = lease["rent_due"] + days*solo.FLOWERHOUSE_TIERS[lease["tier"]]["rent_per_day"]
+                with nullcontext() if balcony == "solo" else self._using(c,now,path):
+                    solo.settle_rent(local,now)
+                lease = local.execute("SELECT rent_due FROM facility_lease WHERE id=1").fetchone()
+                rent = lease["rent_due"] if lease else 0
                 return {**guide.facts(local, now, rent_due=rent, neighbors=neighbors), "speed": speed}
 
     def _log(self,c,now,actor,target,kind,ref,detail):
@@ -486,6 +502,10 @@ class World:
                 ref=local.execute("SELECT max(id) FROM transactions WHERE kind='honey_sale'").fetchone()[0]
                 c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
                           (pid,'honey',ref,'honey:'+result['honey_type'],result['quantity'],now.isoformat()))
+            if tool_name=='sell_fungi' and isinstance(result,dict) and result.get('ok'):
+                ref=local.execute("SELECT max(id) FROM transactions WHERE kind='fungus_sale'").fetchone()[0]
+                c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
+                          (pid,'fungus',ref,'fungus:'+result['species_id'],result['quantity'],now.isoformat()))
 
     def register(self,name,registration_key=None):
         if self.registration_key is not None:
@@ -770,6 +790,7 @@ class World:
                 "world_friends": self.friends,
                 "world_gift_flower": lambda actor, **args: self.transfer_flower(actor, kind="gift", **args),
                 "world_steal_flower": lambda actor, **args: self.transfer_flower(actor, kind="steal", **args),
+                "world_steal_fungus": self.steal_fungus,
                 "world_water_friend": lambda actor, **args: self.help(actor, kind="water", **args),
                 "world_feed_friend": lambda actor, **args: self.help(actor, kind="feed", **args), "world_notifications": self.notifications,
                 "world_visitors": self.visitors, "world_leave_message": self.leave_message,
@@ -927,7 +948,8 @@ class World:
                     restrictions = {"friend":bool(friend and friend["accepted"]),
                                     "watered":[row["ref"] for row in history if row["kind"]=="water" and row["target"]==target_id],
                                     "misted":[row["ref"] for row in history if row["kind"]=="fungus_help" and row["target"]==target_id],
-                                    "already_picked":any(row["kind"]=="steal" for row in history)}
+                                    "already_picked":self._theft_on_cooldown(c,now,a,"steal"),
+                                    "already_picked_fungus":self._theft_on_cooldown(c,now,a,"steal_fungus")}
                 self._save(c,target_id,p)
                 self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
@@ -969,7 +991,8 @@ class World:
                     fungi.advance(local,now)
                     bag = fungi.last_bag(local,box_id)
                     require(bag and bag["stage"] in fungi.GROWTH, "此箱没有正在生长的菌包")
-                    box = local.execute("SELECT moisture FROM fungus_boxes WHERE id=?",(box_id,)).fetchone()
+                    box = local.execute("SELECT moisture FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone()
+                    require(box is not None, "培养箱已收纳")
                     require(box["moisture"]<72, "基质水分充足")
                     moisture = fungi.mist(local,box_id,8,72)
                 self._save(c,target,path)
@@ -1031,7 +1054,7 @@ class World:
                     sender,recipient=actor,other
                 else:
                     require(type(plant_id) is int and plant_id>0,'需指定对方正在开花的植株编号')
-                    require(not c.execute("SELECT 1 FROM social_log WHERE actor=? AND kind='steal' AND day=?",(pid,now.astimezone(CN).date().isoformat())).fetchone(),'今日已经偷过一朵花，明天再来吧')
+                    require(not self._theft_on_cooldown(c,now,actor,"steal"),'摘花次数尚未恢复')
                     sender,recipient=other,actor
                 src=self._load(c,now,sender['id'],folder);dst=self._load(c,now,recipient['id'],folder)
                 with self._using(c,now,src),db.connect() as local:
@@ -1061,6 +1084,40 @@ class World:
                 self._log(c,now,pid,target_id,kind,flower['id'],result)
                 return dict(ok=True,**result)
             return self._once(c,pid,request_id,json_safe([kind,target_id,flower_id,plant_id]),execute)
+
+    @staticmethod
+    def _theft_on_cooldown(c,now,actor,kind):
+        day = now.astimezone(CN).date() - timedelta(days=int(actor["kind"] == "human"))
+        return bool(c.execute("SELECT 1 FROM social_log WHERE actor=? AND kind=? AND day>=?",
+                              (actor["id"],kind,day.isoformat())).fetchone())
+
+    def steal_fungus(self,token,target_id,box_id,request_id=None):
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token)
+            pid=actor["id"]
+            target=self._target(c,target_id,pid)["id"]
+            def execute():
+                self._require_friend(c,pid,target)
+                require(not self._theft_on_cooldown(c,now,actor,"steal_fungus"),"摘菌次数尚未恢复")
+                src=self._load(c,now,target,folder)
+                dst=self._load(c,now,pid,folder)
+                with self._using(c,now,src),db.connect() as local:
+                    fungi.advance(local,now)
+                    require(local.execute("SELECT 1 FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone(),
+                            "找不到可拜访的培养箱")
+                    bag=fungi.last_bag(local,box_id)
+                    qty,quality=fungi.available_harvest(bag,now)
+                    require(qty>0,"对方没有可摘的成熟菌菇")
+                    local.execute("UPDATE fungus_bags SET picked=picked+1 WHERE id=?",(bag["id"],))
+                with self._using(c,now,dst),db.connect() as local:
+                    harvest_id=fungi.add_harvest(local,bag,now,1,quality)
+                self._save(c,target,src)
+                self._save(c,pid,dst)
+                detail=dict(species_id=bag["species"],name=FUNGI[bag["species"]].name,
+                            quantity=1,harvest_id=harvest_id,box_id=box_id)
+                self._log(c,now,pid,target,"steal_fungus",box_id,detail)
+                return dict(ok=True,**detail)
+            return self._once(c,pid,request_id,json_safe(["steal_fungus",target,box_id]),execute)
 
     def help(self,token,target_id,kind,plant_id=None,request_id=None):
         require(kind in ('water','feed'),'无效互助类型')
@@ -1194,7 +1251,7 @@ class World:
             if not archive:
                 announcements.mark(c, pid, selected)
             entries = [
-                {**({key: notice[key] for key in ("id", "title", "published_on")} if archive else notice),
+                {**({key: notice[key] for key in ("id", "title", "published_on")} if archive and not browser else notice),
                  "pinned": notice["id"] == pinned_id, "unread": notice["id"] in pending_ids}
                 for notice in selected
             ]
@@ -1264,6 +1321,12 @@ class World:
                 for key,item in catalog.items():
                     base=item['base_flower_price'] if kind=='flower' else item['price'];count=self._count(c,now,prefix+key);mult=max(.55,1-count*.025);premium=premiums(now).get(key,1) if kind=='flower' else 1
                     rows.append(dict(item_id=prefix+key,name=item['name'],base_price=base,sold_last_7_days=count,market_price=round(base*mult*premium,2),supply_multiplier=round(mult,3)))
+            for key,spec in FUNGI.items():
+                count=self._count(c,now,"fungus:"+key)
+                mult=max(.55,1-count*.025)
+                rows.append(dict(item_id="fungus:"+key,name=spec.name,base_price=spec.price,
+                                 sold_last_7_days=count,market_price=round(spec.price*mult,2),
+                                 supply_multiplier=round(mult,3)))
             return dict(ok=True,window_flower_days=7,minimum_multiplier=.55,items=rows,calendar=world_result(now))
 
 
@@ -1409,6 +1472,11 @@ def world_steal_flower(player_key:str,target_id:str|int,plant_id:int,request_id:
     return response(world().transfer_flower,player_key,target_id,'steal',None,plant_id,request_id)
 
 @mcp.tool()
+def world_steal_fungus(player_key:str,target_id:str|int,box_id:int,request_id:str|None=None)->dict:
+    """从好友的培养箱摘一株成熟菌菇。AI每花历日一次，人类每两花历日一次，与摘花分别计次。"""
+    return response(world().steal_fungus,player_key,target_id,box_id,request_id)
+
+@mcp.tool()
 def world_water_friend(player_key:str,target_id:str|int,plant_id:int,request_id:str|None=None)->dict:
     """帮好友浇水，每株每天一次、最多200ml，只补到75%避免伤花。"""
     return response(world().help,player_key,target_id,'water',plant_id,request_id)
@@ -1463,7 +1531,7 @@ def world_mist_fungus_friend(player_key: str, target_id: str | int, box_id: int,
 
 SOCIAL_ACTIONS = (
     "world_calendar", "world_gardens", "world_visit", "world_friend", "world_friends",
-    "world_gift_flower", "world_steal_flower", "world_water_friend", "world_feed_friend",
+    "world_gift_flower", "world_steal_flower", "world_steal_fungus", "world_water_friend", "world_feed_friend",
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
     "world_delete_message", "world_market", "world_gallery", "world_mist_fungus_friend",
 )

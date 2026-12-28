@@ -19,7 +19,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 
 from . import human_web
 from .dashboard import (SPEEDS, STYLE, render_announcement_history, render_badge_collection,
-                        render_gardeners, render_public_gallery, render_shop, speed_field)
+                        render_gardeners, render_market, render_public_gallery, render_shop, speed_field)
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
@@ -241,7 +241,7 @@ def register_pages(mcp, world, world_error):
     @mcp.custom_route("/garden-assets/{asset}", methods=["GET"])
     async def garden_assets(request):
         asset = request.path_params["asset"]
-        allowed = {"garden.css", "garden.js", "scene.js", "panels.js", "collections.js"}
+        allowed = {"garden.css", "garden.js", "scene.js", "panels.js", "collections.js", "announcement-history.js"}
         if asset not in allowed:
             return Response(status_code=404)
         source = files("flower_garden").joinpath("human_assets", asset).read_bytes()
@@ -295,6 +295,13 @@ def register_pages(mcp, world, world_error):
                     if not re.fullmatch(r"[0-9]{1,9}", art_id):
                         raise ValueError("画作编号无效。")
                     return reply(await run(current.human_scene, session, mode, art_id=int(art_id)))
+                if task == "public-art" and mode == "world":
+                    player = request.query_params.get("player","")
+                    frame = request.query_params.get("frame","")
+                    if not re.fullmatch(r"[0-9]{4}",player) or not re.fullmatch(r"[0-9]{1,2}",frame):
+                        raise ValueError("画框编号无效。")
+                    showcase = await run(current.public_gallery,player,int(frame))
+                    return reply(showcase["frames"][0])
                 if task == "neighbors" and mode == "world":
                     raw = request.query_params.get("offset", "0")
                     if not re.fullmatch(r"[0-9]{1,5}", raw):
@@ -447,7 +454,7 @@ def register_pages(mcp, world, world_error):
 
     @mcp.custom_route("/", methods=["GET"])
     async def home(request: Request):
-        if request.query_params.get("classic") != "1" and await active_human(request):
+        if await active_human(request):
             return RedirectResponse("/garden", 303, headers=HEADERS)
         token = request.cookies.get(COOKIE, "")
         if token:
@@ -463,8 +470,14 @@ def register_pages(mcp, world, world_error):
         session = request.cookies.get(COOKIE, "")
         active = await run(world().browser_profiles, [session]) if session else {}
         human = any(profile["kind"] == "human" for profile in active.values())
-        return HTMLResponse(render_shop(private=request.query_params.get("balcony") == "solo", human=human),
+        private = request.query_params.get("balcony") == "solo"
+        facility = await run(world().browser_facility_status,session,private) if active else None
+        return HTMLResponse(render_shop(private=private,human=human,facility=facility),
                             headers=HEADERS)
+
+    @mcp.custom_route("/market", methods=["GET"])
+    async def market_page(request: Request):
+        return HTMLResponse(render_market(await run(world().market)),headers=HEADERS)
 
     @mcp.custom_route("/gardeners", methods=["GET"])
     async def gardeners(request: Request):
@@ -587,7 +600,8 @@ def register_pages(mcp, world, world_error):
             return page("找不到公告", '<a href="/announcements">返回公告</a>', 404)
         proof = human_web.sign(session, "announcements-read") if session else None
         return HTMLResponse(render_announcement_history(result, offset=offset, all_read_proof=proof,
-                                                        detail=bool(notice_id)), headers=FORM_HEADERS)
+                                                        detail=bool(notice_id)), headers={**FORM_HEADERS,
+            "Content-Security-Policy": COPY_POLICY + "; connect-src 'self'"})
 
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])
@@ -607,7 +621,7 @@ def register_pages(mcp, world, world_error):
             return HTMLResponse(bind_account_forms(html, session), headers=FORM_HEADERS)
         if request.method == "GET":
             if action == "solo":
-                if request.query_params.get("classic") != "1" and await active_human(request):
+                if await active_human(request):
                     return RedirectResponse("/garden?mode=solo", 303, headers=HEADERS)
                 try:
                     html = await run(world().render_dashboard, request.cookies.get(COOKIE, ""),
