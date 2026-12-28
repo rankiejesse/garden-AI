@@ -101,7 +101,9 @@ export function bag(g){
   const d=g.state.data;
   const tabs=[['goods','普通库存'],['flowers','鲜花仓库'],['fungi','菌菇收成']];
   let body='';
-  if(g.state.bagGroup==='goods')body=d.products.filter(p=>p.owned>0).map(p=>productCard(g,p,false)).join('');
+  if(g.state.bagGroup==='goods')body=(d.stored_pots||[]).map(p=>card(g,p.label||p.name,
+    g.notice('已收起 · 原土 '+g.num(p.soil_l)+' L')+g.button('重新摆放',()=>g.place('place_stored_pot',p)))).join('')+
+    d.products.filter(p=>p.owned>0).map(p=>productCard(g,p,false)).join('');
   if(g.state.bagGroup==='flowers')body=d.flowers.map(f=>card(g,f.name,g.notice('品质 '+g.num(f.score)+' · '+g.countdown(f.expires))+g.button('查看用途',()=>flowerActions(g,f)))).join('')+
     d.bouquets.map(b=>card(g,b.recipe_name,g.notice('品质 '+g.num(b.score)+' · '+(b.status==='listed'?'寄售中':'待售'))+
       g.button('寄售花束',()=>g.simple('寄售 '+b.recipe_name,'sell_bouquet',{bouquet_id:b.id},{confirm:'确认寄售',note:'花束将于 1–3 个花历日后按游戏规则成交。'}),{disabled:b.status==='listed'}))).join('');
@@ -139,11 +141,16 @@ export function care(g,potId){
   const plants=d.plants.filter(plant=>plant.pot_id===potId);
   const seeds=owned(g,['seed','bulb','cutting']);
   const seedlings=d.seedlings.filter(seed=>seed.status==='active');
-  const actions=g.button('填土',()=>fill(g,pot),{disabled:pot.soil_l>=pot.capacity_l})+
+  const drip=d.irrigation.drips.some(line=>line.pot_id===potId);
+  const actions=g.button('收起花盆',()=>g.simple('收起花盆','store_pot',{pot_id:potId},
+    {note:'原来的盆土和标签会一起收进背包。'}),{disabled:plants.length>0||drip})+
+    (drip?g.button('拆下滴灌',()=>g.simple('拆下滴灌','remove_equipment',{target:'drip',target_id:potId},
+      {confirm:'确认拆下',note:'按原有规则，滴灌耗材不会返还。',onSuccess:()=>care(g,potId)})):'')+
+    g.button('填土',()=>fill(g,pot),{disabled:pot.soil_l>=pot.capacity_l})+
     g.button('播种',()=>g.form('播种',g.field('选择种子',g.select('species',seeds.map(p=>[p.seed||p.id.replace(/^(seed|cutting|bulb)_/,''),p.name]))),'plant_seed',v=>({pot_id:pot.id,species_id:v.species}),{onSuccess:()=>care(g,pot.id)}),{disabled:!pot.soil_l||!seeds.length})+
     g.button('移栽幼苗',()=>g.form('移栽幼苗',g.field('选择幼苗',g.select('seedling',seedlings.map(p=>[p.id,p.label||p.species]))),'transplant_seedling',v=>({seedling_id:Number(v.seedling),destination_pot_id:pot.id})),{disabled:!pot.soil_l||!seedlings.length});
   const soil=!pot.soil_l?'空盆，先填土。':!seeds.length?'背包目前没有种子。':'';
-  g.show('花盆 '+pot.id,g.notice('土量 '+pot.soil_l+'/'+pot.capacity_l+' L')+g.notice(soil)+'<div class="row">'+actions+'</div>'+
+  g.show('花盆 '+pot.id,g.notice('土量 '+pot.soil_l+'/'+pot.capacity_l+' L')+g.notice(soil)+(drip?g.notice('请先拆下滴灌，再收起花盆。'):'')+'<div class="row">'+actions+'</div>'+
     '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
 }
 function plantDetail(g,plantId){

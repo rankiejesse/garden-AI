@@ -44,7 +44,7 @@ TOPICS = (
     Topic("start", "新手入门", "从一盆花开始", "检查仓库，买缺少的种子、花盆或土壤，再部署花盆、填土播种。",
           "需要种子、盆、可用面积及足够根区。先用状态查询确认库存。", "生长需要时间，可以等花开；水免费，用品会消耗花币。",
           "开花可解锁图鉴，鲜花可用于订单、赠送或纪念。",
-          ("get_garden_status","get_inventory","get_shop_catalog","create_pot","fill_pot","plant_seed"),
+          ("get_garden_status","get_inventory","get_shop_catalog","create_pot","fill_pot","store_pot","list_stored_pots","place_stored_pot","plant_seed"),
           ("plant_seed",{"species_id":"marigold","pot_id":1}), items=("seed_marigold","pot_small","soil_basic"), snapshot="planting"),
     Topic("clock", "时间与环境", "花历、四季与天气", "先看环境和季节板，再选择适合该季节的花。",
           "联机时间固定，单机可调；气候及植物习性以环境和物种数据为准。",
@@ -174,13 +174,13 @@ def facts(c, now, *, rent_due, neighbors):
                          WHERE i.status='active' AND p.alive=1 AND p.uprooted=0""").fetchall()
     stock = dict(c.execute("SELECT item_id,quantity FROM inventory WHERE quantity>0"))
     flowers = c.execute("SELECT * FROM flowers WHERE status='inventory' ORDER BY id").fetchall()
-    prepared = c.execute("""SELECT id FROM pots WHERE id>0 AND soil_l>0 AND NOT EXISTS(
+    prepared = c.execute("""SELECT id FROM pots WHERE id>0 AND stored=0 AND soil_l>0 AND NOT EXISTS(
                              SELECT 1 FROM plants WHERE pot_id=pots.id AND alive=1 AND uprooted=0)
                              ORDER BY id LIMIT 1""").fetchone()
     return {
         "plants": [dict(p) for p in plants], "issues": [dict(issue) for issue in issues],
         "coins": c.execute("SELECT coins FROM account").fetchone()[0], "stock": stock,
-        "pots": c.execute("SELECT count(*) FROM pots WHERE id>0").fetchone()[0],
+        "pots": c.execute("SELECT count(*) FROM pots WHERE id>0 AND stored=0").fetchone()[0],
         "prepared": prepared[0] if prepared else None,
         "trays": c.execute("SELECT count(*) FROM seedling_trays").fetchone()[0],
         "tank": c.execute("SELECT id FROM irrigation_tanks ORDER BY id LIMIT 1").fetchone(),

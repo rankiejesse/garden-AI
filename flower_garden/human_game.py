@@ -44,7 +44,7 @@ def normalize_photo(raw):
 def layout(conn, *, public=False):
     side = (balcony_settings(conn)["floor_area_m2"] * 10000) ** .5
     result = []
-    for row in conn.execute("SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0"):
+    for row in conn.execute("SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0 AND stored=0"):
         result.append(dict(id=row["id"], type="pot", x=row["x_cm"], y=row["y_cm"],
                            width=row["footprint_cm2"] ** .5, height=row["hang_height_cm"]))
     for row in conn.execute("SELECT id,x,y FROM fungus_boxes"):
@@ -129,7 +129,7 @@ def snapshot(conn, now, status, *, mode, speed):
     permanent_shop = expansion.shop_entries(permanent["tiers"], cottage_owned=status["warehouse"]["cottage"])
     return {"mode":mode, "speed":speed, "time":now.isoformat(), "season":dates["name"], "layout":layout(conn),
             "environment":environment, "coins":status["coins"], "permanent_shop":permanent_shop,
-            "balcony_expansion":server.expansion_overview(conn), "pots":status["pots"], "plants":plants, "stock":stock,
+            "balcony_expansion":server.expansion_overview(conn), "pots":status["pots"], "stored_pots":status["stored_pots"], "plants":plants, "stock":stock,
             "products":products, "warehouse":status["warehouse"], "flowers":flowers,
             "bouquets":[dict(row) for row in conn.execute(
                 "SELECT id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],

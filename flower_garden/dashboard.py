@@ -733,7 +733,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     plants = list(c.execute("""SELECT p.*,v.name,v.color,v.form,v.scent,v.resistance
                                FROM plants p LEFT JOIN cultivars v ON p.id=v.plant_id
                                WHERE p.uprooted=0 ORDER BY p.id"""))
-    pots = list(c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"))
+    pots = list(c.execute("SELECT * FROM pots WHERE id>0 AND stored=0 ORDER BY id"))
     heading = "阳台花事" if player_name is None else f"{escape(player_name)}的阳台"
     refresh_url = "/solo" if private_speed is not None else "/"
     balcony = "单机阳台" if private_speed is not None or player_name is None else "联机阳台"

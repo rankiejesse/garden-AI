@@ -160,3 +160,10 @@ MCP SDK 提供 `notifications/tools/list_changed`，当前站点使用无状态 
 扩展沿平面图原有边界向外延伸，已有盆、培养箱和蜂箱不移动。
 MCP 使用 `get_balcony_expansion` 查询状态，使用 `buy_balcony_expansion`
 并传入 `tier: 1` 或 `tier: 2` 购买。永久小屋仍由 `buy_cottage` 购买。
+
+### 收起花盆与重新布置
+
+花盆里没有未拔除的植株时，可以连盆带原土一起收起。土壤批次、标签和罩具随盆保留；
+已安装滴灌的盆需先拆下滴灌。已收起的盆不占阳台位置和承重。
+网页可从花盆详情收起，由背包或摆放入口重新摆放。摆放图可以点选，也可以按住拖动。
+MCP 使用 `store_pot`、`list_stored_pots`、`place_stored_pot`，单机与联机独立保存。

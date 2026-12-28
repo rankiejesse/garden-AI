@@ -267,11 +267,11 @@ def _placement(c,x,y):
         return False
     if overlaps(c,x,y,WIDTH_CM) or overlaps_hive(c,x,y,WIDTH_CM):
         return False
-    for p in c.execute("SELECT x_cm,y_cm,footprint_cm2 FROM pots WHERE id>0 AND hang_height_cm<100"):
+    for p in c.execute("SELECT x_cm,y_cm,footprint_cm2 FROM pots WHERE id>0 AND stored=0 AND hang_height_cm<100"):
         width = p["footprint_cm2"]**.5
         if p["x_cm"]<x+WIDTH_CM and p["x_cm"]+width>x and p["y_cm"]<y+WIDTH_CM and p["y_cm"]+width>y:
             return False
-    pot_load = c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots").fetchone()[0]
+    pot_load = c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots WHERE stored=0").fetchone()[0]
     return pot_load+total_load(c)+BOX_KG <= settings["load_limit_kg"]
 
 

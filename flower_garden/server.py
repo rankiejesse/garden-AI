@@ -81,7 +81,7 @@ def get_garden_status() -> dict:
     simulate_all()
     with connect() as c:
         pots=[]
-        for row in c.execute("SELECT * FROM pots WHERE id>0 ORDER BY id"):
+        for row in c.execute("SELECT * FROM pots WHERE id>0 AND stored=0 ORDER BY id"):
             item=dict(row)
             used,count=_pot_root_space(c,item["id"])
             item["plant_count"]=count
@@ -104,7 +104,7 @@ def get_garden_status() -> dict:
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
               "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
           "inventory":get_inventory(), "fungus_boxes":fungi.boxes(c,now_utc()),
-          "balcony_expansion":expansion.status(c)}
+          "balcony_expansion":expansion.status(c), "stored_pots":stored_pots(c)}
 
 @mcp.tool()
 def get_collection() -> dict:
@@ -200,7 +200,7 @@ def purchase_soil_analysis(pot_id: int) -> dict:
     """支付15花币获得专业盆土检测报告，无需自备检测仪。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot or not pot["soil_batch_id"]:
             return {"ok":False,"error":"花盆不存在或尚未装土"}
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
@@ -219,7 +219,7 @@ def purchase_soil_sanitation(pot_id: int) -> dict:
     """支付花币处理空盆旧土，降低病原负荷；不能用于有活株的花盆。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot or not pot["soil_batch_id"]:
             return {"ok":False,"error":"花盆不存在或尚未装土"}
         if c.execute("SELECT 1 FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchone():
@@ -235,7 +235,7 @@ def purchase_soil_sanitation(pot_id: int) -> dict:
 def get_pot_canopy_status(pot_id: int) -> dict:
     """查看同盆植株的冠幅占地、拥挤程度和逐株遮阴影响。"""
     with connect() as c:
-        pot=c.execute("SELECT id,item_id,footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT id,item_id,footprint_cm2 FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot:
             return {"ok":False,"error":"花盆不存在"}
         status=shared_pot_canopy_status(c,pot_id)
@@ -251,7 +251,7 @@ def install_pot_cover(pot_id: int, item_id: str, replace_item_id: str = "") -> d
         return {"ok":False,"error":"该商品不是花盆防护罩"}
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         if not inv or float(inv["quantity"])<1:
@@ -312,7 +312,7 @@ def apply_solid_fertilizer(pot_id: int, item_id: str, amount_g: float) -> dict:
         return {"ok":False,"error":f"单次用量必须在0至{item['grams']}g之间"}
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆尚未装入土壤"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
@@ -357,7 +357,7 @@ def apply_solid_fertilizer(pot_id: int, item_id: str, amount_g: float) -> dict:
 def inspect_soil_with_meter(pot_id: int) -> dict:
     """使用土壤检测仪读取盆土pH、NPK、盐分、有机质和排水状态。"""
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         meter=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_meter'").fetchone()
         if not meter or float(meter["quantity"])<1:
@@ -375,7 +375,7 @@ def inspect_soil_with_meter(pot_id: int) -> dict:
 def get_pot_equipment(pot_id: int) -> dict:
     """查看花盆已安装的防护用品。"""
     with connect() as c:
-        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         rows=c.execute("SELECT item_id,durability,installed_at FROM pot_equipment WHERE pot_id=? ORDER BY id",(pot_id,)).fetchall()
         return {"ok":True,"pot_id":pot_id,"equipment":[{"item_id":r["item_id"],
@@ -752,7 +752,7 @@ def install_drip(pot_id: int, tank_id: int) -> dict:
     now=now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        if not c.execute("SELECT 1 FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?",(tank_id,)).fetchone():
             return {"ok":False,"error":"水箱不存在"}
@@ -799,6 +799,30 @@ def configure_drip(pot_id: int, tank_id: int | None = None,
         return {"ok":True,**next(d for d in irrigation.status(c,now)["drips"] if d["pot_id"]==pot_id)}
 
 
+def pot_placement_error(c, item_id, footprint_cm2, placement_load, x_cm, y_cm, hang_height_cm):
+    settings=balcony_settings(c)
+    side=(float(settings["floor_area_m2"])*10000)**0.5
+    width=footprint_cm2**0.5
+    if not math.isfinite(x_cm) or not math.isfinite(y_cm) or x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
+        return {"ok":False,"error":"花盆超出阳台可用边界"}
+    if not math.isfinite(hang_height_cm) or (hang_height_cm != 0 and (
+        item_id != "pot_hanging" or not 100 <= hang_height_cm <= settings["height_m"]*100-25
+    )):
+        return {"ok":False,"error":"仅吊盆可在100cm以上悬挂，且须保留顶部净距"}
+    if hang_height_cm == 0 and (bees.overlaps_hive(c,x_cm,y_cm,width) or fungi.overlaps(c,x_cm,y_cm,width)):
+        return {"ok":False,"error":"与现有蜂箱或菌菇培养箱空间重叠"}
+    overlap=c.execute("""SELECT id FROM pots WHERE
+        id>0 AND stored=0 AND abs(hang_height_cm-?)<100 AND
+        NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
+        (hang_height_cm,width,x_cm,x_cm,width,width,y_cm,y_cm,width)).fetchone()
+    if overlap:
+        return {"ok":False,"error":f"与现有花盆 #{overlap['id']} 空间重叠"}
+    load=c.execute("SELECT COALESCE(SUM(weight_kg+soil_l*1.3),0) total FROM pots WHERE stored=0").fetchone()["total"]
+    if load+fungi.total_load(c)+placement_load>float(settings["load_limit_kg"]):
+        return {"ok":False,"error":"预计湿土承重将超过阳台上限"}
+    return None
+
+
 @mcp.tool()
 def create_pot(item_id: str, x_cm: float=0, y_cm: float=0, hang_height_cm: float=0) -> dict:
     """将库存花盆部署到阳台。"""
@@ -810,31 +834,66 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0, hang_height_cm: float
         row=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         if not row or row["quantity"]<1:
             return {"ok":False,"error":"花盆库存不足"}
-        settings=balcony_settings(c)
-        side=(float(settings["floor_area_m2"])*10000)**0.5
-        width=item["footprint_cm2"]**0.5
-        if not math.isfinite(x_cm) or not math.isfinite(y_cm) or x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
-            return {"ok":False,"error":"花盆超出阳台可用边界"}
-        if not math.isfinite(hang_height_cm) or (hang_height_cm != 0 and (
-            item_id != "pot_hanging" or not 100 <= hang_height_cm <= settings["height_m"]*100-25
-        )):
-            return {"ok":False,"error":"仅吊盆可在100cm以上悬挂，且须保留顶部净距"}
-        if hang_height_cm == 0 and (bees.overlaps_hive(c,x_cm,y_cm,width) or fungi.overlaps(c,x_cm,y_cm,width)):
-            return {"ok":False,"error":"与现有蜂箱或菌菇培养箱空间重叠"}
-        overlap=c.execute("""SELECT id FROM pots WHERE
-            id>0 AND abs(hang_height_cm-?)<100 AND
-            NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
-            (hang_height_cm,width,x_cm,x_cm,width,width,y_cm,y_cm,width)).fetchone()
-        if overlap:
-            return {"ok":False,"error":f"与现有花盆 #{overlap['id']} 空间重叠"}
-        load=c.execute("SELECT COALESCE(SUM(weight_kg+soil_l*1.3),0) total FROM pots").fetchone()["total"]
-        if load+fungi.total_load(c)+item["capacity_l"]*1.3>float(settings["load_limit_kg"]):
-            return {"ok":False,"error":"预计湿土承重将超过阳台上限"}
+        error = pot_placement_error(c, item_id, item["footprint_cm2"], item["capacity_l"]*1.3,
+                                    x_cm, y_cm, hang_height_cm)
+        if error:
+            return error
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
         cur=c.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm,hang_height_cm)
             VALUES(?,?,?,?,?,?,?,?)""",
           (item_id,item["capacity_l"],0,item["durability"],item["footprint_cm2"],x_cm,y_cm,hang_height_cm))
         return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"],"hang_height_cm":hang_height_cm}
+
+def stored_pots(c):
+    rows = c.execute("""SELECT p.id AS pot_id,p.item_id,p.soil_l,p.capacity_l,p.footprint_cm2,
+        p.hang_height_cm,p.durability,l.label
+        FROM pots p LEFT JOIN garden_labels l ON l.target='pot' AND l.target_id=p.id
+        WHERE p.id>0 AND p.stored=1 ORDER BY p.id""")
+    return [{**dict(row), "name":ITEMS[row["item_id"]]["name"]} for row in rows]
+
+
+@mcp.tool()
+def list_stored_pots() -> dict:
+    """查看已收起的花盆及随盆保存的原土，使用 place_stored_pot 重新摆放。"""
+    with connect() as c:
+        return {"ok":True, "pots":stored_pots(c)}
+
+
+@mcp.tool()
+def store_pot(pot_id: int) -> dict:
+    """收起没有植株的花盆，同时保留原土、花盆标签和防护罩。先拆下滴灌。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        pot = c.execute("SELECT soil_l,stored FROM pots WHERE id=? AND id>0", (pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False, "error":"找不到花盆"}
+        if pot["stored"]:
+            return {"ok":False, "error":"花盆已经收起"}
+        if c.execute("SELECT 1 FROM plants WHERE pot_id=? AND uprooted=0", (pot_id,)).fetchone():
+            return {"ok":False, "error":"盆里还有植株，清空后才能收起"}
+        if c.execute("SELECT 1 FROM pot_drips WHERE pot_id=?", (pot_id,)).fetchone():
+            return {"ok":False, "error":"请先拆下这个花盆的滴灌"}
+        c.execute("DELETE FROM drip_pulses WHERE pot_id=?", (pot_id,))
+        c.execute("UPDATE pots SET stored=1,occupied_by=NULL WHERE id=?", (pot_id,))
+        return {"ok":True, "pot_id":pot_id, "soil_l":pot["soil_l"]}
+
+
+@mcp.tool()
+def place_stored_pot(pot_id: int, x_cm: float, y_cm: float, hang_height_cm: float | None = None) -> dict:
+    """把收起的花盆连同原土放到新位置。默认保留原来的悬挂高度。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        pot = c.execute("SELECT * FROM pots WHERE id=? AND id>0 AND stored=1", (pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False, "error":"找不到已收起的花盆"}
+        height = pot["hang_height_cm"] if hang_height_cm is None else hang_height_cm
+        load = pot["weight_kg"] + pot["soil_l"]*1.3
+        error = pot_placement_error(c,pot["item_id"],pot["footprint_cm2"],load,x_cm,y_cm,height)
+        if error:
+            return error
+        c.execute("UPDATE pots SET stored=0,x_cm=?,y_cm=?,hang_height_cm=? WHERE id=?", (x_cm,y_cm,height,pot_id))
+        return {"ok":True, "pot_id":pot_id, "soil_l":pot["soil_l"], "hang_height_cm":height}
+
 
 @mcp.tool()
 def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict:
@@ -842,7 +901,7 @@ def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict
     if soil_l<=0: return {"ok":False,"error":"土壤量必须大于零"}
     if soil_item_id not in SOIL_PROFILES: return {"ok":False,"error":"未知基质类型"}
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(soil_item_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         # Adding a small top-dressing layer is allowed around established plants;
@@ -879,7 +938,7 @@ def plant_seed(species_id: str, pot_id: int) -> dict:
 def _plant(c, species_id, pot_id, consume_seed):
     sp = SPECIES[species_id]
     root_space = sp["root_volume_l"] * .7
-    pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+    pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
     if not pot: return {"ok":False,"error":"花盆不存在"}
     used,count=_pot_root_space(c,pot_id)
     if float(pot["soil_l"])+1e-9 < used+root_space:
@@ -895,7 +954,7 @@ def _plant(c, species_id, pot_id, consume_seed):
                   (species_id,pot_id,now,now,sp["root_volume_l"]))
     c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(cur.lastrowid,pot_id))
     advice=rotation_advice(c,pot_id,species_id)
-    pot_batch=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(pot_id,)).fetchone()
+    pot_batch=c.execute("SELECT soil_batch_id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
     if advice["risk"]=="high" and pot_batch and pot_batch["soil_batch_id"]:
         c.execute("UPDATE soil_batches SET disease_load=MIN(100,disease_load+6) WHERE id=?",
                   (pot_batch["soil_batch_id"],))
@@ -1114,7 +1173,7 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
                 "hardening_sessions":seedling["hardening_sessions"],"hardening_hours":seedling["hardening_hours"]}
         species_id=seedling["species_id"]
         sp=SPECIES[species_id]
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(destination_pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"目标花盆不存在"}
         if not pot["soil_batch_id"] or float(pot["soil_l"])<=0:
             return {"ok":False,"error":"目标花盆尚未装土"}
@@ -1233,7 +1292,7 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
         remaining=cooldown_remaining(mother["last_propagated_at"])
         if remaining>0:
             return {"ok":False,"error":"母株仍在繁殖冷却期","cooldown_remaining_seconds":remaining}
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(destination_pot_id,)).fetchone()
         if not pot:
             return {"ok":False,"error":"目标花盆不存在"}
         used,count=_pot_root_space(c,destination_pot_id)
@@ -1284,7 +1343,7 @@ def water_with_can(target_pct: float = 75, pot_id: int | None = None) -> dict:
     capacity = ITEMS["watering_can"]["durability"]
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        if pot_id is not None and (pot_id <= 0 or not c.execute("SELECT 1 FROM pots WHERE id=?", (pot_id,)).fetchone()):
+        if pot_id is not None and (pot_id <= 0 or not c.execute("SELECT 1 FROM pots WHERE id=? AND stored=0", (pot_id,)).fetchone()):
             return {"ok": False, "error": "花盆不存在"}
         stock = c.execute("SELECT quantity FROM inventory WHERE item_id='watering_can'").fetchone()
         cans = int(stock["quantity"]) if stock else 0
@@ -1347,7 +1406,7 @@ def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutri
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(nutrient_item_id,)).fetchone()
         available=(inv["quantity"] if inv else 0)*100
         if available<amount_ml: return {"ok":False,"error":"对应营养液库存不足"}
-        pot=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
+        pot=c.execute("SELECT soil_batch_id FROM pots WHERE id=? AND stored=0",(p["pot_id"],)).fetchone()
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot and pot["soil_batch_id"] else None
         dose=amount_ml/100.0
         n,pv,k,plant_gain=(2.8,1.8,2.6,.12) if nutrient_item_id=="nutrient_balanced" else (1.2,3.2,3.8,.10)
@@ -1372,7 +1431,7 @@ def flush_soil(pot_id: int, water_l: float) -> dict:
     """用清水淋洗花盆降低盐分，同时少量淋失氮钾；排水差时效果较弱。"""
     if water_l<=0: return {"ok":False,"error":"淋洗水量必须大于零"}
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆没有土壤批次"}
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
@@ -1395,7 +1454,7 @@ def flush_soil(pot_id: int, water_l: float) -> dict:
 def replace_soil(pot_id: int) -> dict:
     """清理空花盆中的旧土壤批次；有植物时必须先拔除，旧土不返还库存。"""
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         plant_count=c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchone()["n"]
         if plant_count: return {"ok":False,"error":"花盆仍有植物；请先逐株拔除，不能清空仍在生长的根区"}
@@ -1549,7 +1608,7 @@ def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
         was_alive=bool(p["alive"])
         if was_alive and not confirm:
             return {"ok":False,"confirmation_required":True,"error":"植株仍然存活，拔除不可逆；确认后请传入 confirm=True"}
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(p["pot_id"],)).fetchone()
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
         c.execute("UPDATE plants SET uprooted=1, alive=0 WHERE id=?",(plant_id,))
@@ -1763,10 +1822,10 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
         side=math.sqrt((floor_area_m2+extra_area)*10000)
         if c.execute("SELECT 1 FROM fungus_boxes WHERE x+?>? OR y+?>?",(fungi.WIDTH_CM,side,fungi.WIDTH_CM,side)).fetchone():
             return {"ok":False,"error":"缩小后的阳台无法容纳现有菌菇培养箱"}
-        if fungi.total_load(c)+c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots").fetchone()[0] > load_limit_kg+extra_load:
+        if fungi.total_load(c)+c.execute("SELECT coalesce(sum(weight_kg+soil_l*1.3),0) FROM pots WHERE stored=0").fetchone()[0] > load_limit_kg+extra_load:
             return {"ok":False,"error":"承重低于现有花盆和菌菇培养箱总量"}
         for x, y, footprint, height in c.execute(
-            "SELECT x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0"
+            "SELECT x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0 AND stored=0"
         ):
             if max(x,y) + math.sqrt(footprint) > side or (height and height > height_m*100 - 25):
                 return {"ok":False,"error":"缩小后的阳台无法容纳现有花盆"}
@@ -1783,7 +1842,7 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
 def get_soil_status(pot_id: int) -> dict:
     """查看土壤体积、NPK、pH、盐分、轮作历史及当前植物适配度。"""
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         history=[dict(x) for x in c.execute("SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
@@ -1816,7 +1875,7 @@ def check_crop_rotation(pot_id: int, species_id: str) -> dict:
     if species_id not in SPECIES:
         return {"ok":False,"error":"未知品种"}
     with connect() as c:
-        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         return {"ok":True,**rotation_advice(c,pot_id,species_id)}
 

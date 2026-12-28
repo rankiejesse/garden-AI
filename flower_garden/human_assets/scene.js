@@ -56,21 +56,27 @@ export function renderScene(g, visitor=null){
 function placementChooser(g){
   const d=g.state.data;
   const objects=d.products.filter(p=>p.owned>0&&['pot','fungus_box','beehive'].includes(p.kind));
-  g.show('摆放物品',objects.length?'<div class="row">'+objects.map(p=>g.button(p.name,()=>place(g,p.kind==='pot'?'create_pot':p.kind==='fungus_box'?'create_fungus_box':'install_beehive',p))).join('')+'</div>':
+  const packed=d.stored_pots||[];
+  const options=objects.map(p=>g.button(p.name,()=>place(g,p.kind==='pot'?'create_pot':p.kind==='fungus_box'?'create_fungus_box':'install_beehive',p))).join('')+
+    packed.map(p=>g.button('摆回 '+(p.label||p.name)+' · '+g.num(p.soil_l)+' L 土',()=>place(g,'place_stored_pot',p))).join('');
+  g.show('摆放物品',options?'<div class="row">'+options+'</div>':
     g.notice('背包里还没有可摆放的物品。')+g.button('去商店',()=>{g.close();g.go('shop');},{style:'primary'}));
 }
+
 export function place(g,action,item=null){
   const {layout}=g.state.data;
-  const size=item?.width||40;
+  const size=item?.width||(item?.footprint_cm2?Math.sqrt(item.footprint_cm2):40);
   let chosen=null;
   const params={};
   if(action==='create_pot')params.item_id=item.id;
+  if(action==='place_stored_pot')params.pot_id=item.pot_id;
+  const height=item?.hang_height_cm||0;
   const movable=layout.objects.filter(object=>!(action==='move_beehive'&&object.type==='hive'));
   const markers=movable.map(object=>'<span class="plot-object '+object.type+'" style="'+position(object,layout.side)+'" aria-hidden="true">'+symbols[object.type]+'</span>').join('');
   let busy=false;
   let request=crypto.randomUUID().replaceAll("-","");
-  g.show('选择放置位置','<p class="subtle">在平面图上轻点一个空位，绿色轮廓是预计占地。</p>'+
-    '<div class="plot-scroll"><div class="plot" tabindex="0" aria-label="选择位置">'+boundaries(layout)+markers+'<span class="ghost" hidden></span></div></div>'+
+  g.show('选择放置位置','<p class="subtle">在图上点选空位，或按住拖动来微调。绿色轮廓表示位置可用。</p>'+
+    '<div class="plot-scroll"><div class="plot placement-plot" tabindex="0" aria-label="选择位置">'+boundaries(layout)+markers+'<span class="ghost" hidden></span></div></div>'+
     '<p class="feedback" role="status">尚未选择位置</p>'+
     g.button('放在这里',async control=>{
       if(!chosen||busy)return;
@@ -84,7 +90,7 @@ export function place(g,action,item=null){
       const submit=sheet.querySelector('.dialog-body button');
       const update=(x,y)=>{
         const inside=x>=0&&y>=0&&x+size<=layout.side&&y+size<=layout.side;
-        const hit=movable.some(ob=>(ob.height||0)<100&&x<ob.x+ob.width&&x+size>ob.x&&y<ob.y+ob.width&&y+size>ob.y);
+        const hit=movable.some(ob=>(ob.type==="pot"?Math.abs((ob.height||0)-height)<100:!height)&&x<ob.x+ob.width&&x+size>ob.x&&y<ob.y+ob.width&&y+size>ob.y);
         if(chosen?.x!==x||chosen?.y!==y)request=crypto.randomUUID().replaceAll("-","");
         chosen=inside&&!hit?{x,y}:null;
         status.textContent=chosen?'位置可用':inside?'这里有别的物品，请换个空位。':'这个位置超出阳台边界。';
@@ -92,11 +98,26 @@ export function place(g,action,item=null){
         ghost.style.cssText=position({x,y,width:size},layout.side);
         submit.disabled=!chosen;
       };
-      plot.addEventListener('click',event=>{
+      let x=0,y=0,pointer=null;
+      const drag=event=>{
         const r=plot.getBoundingClientRect();
-        update(Math.round((event.clientX-r.left)*layout.side/r.width-size/2),Math.round((event.clientY-r.top)*layout.side/r.height-size/2));
+        const limit=layout.side-size;
+        x=Math.min(limit,Math.max(0,Math.round((event.clientX-r.left)*layout.side/r.width-size/2)));
+        y=Math.min(limit,Math.max(0,Math.round((event.clientY-r.top)*layout.side/r.height-size/2)));
+        update(x,y);
+      };
+      plot.addEventListener("pointerdown",event=>{
+        if(busy||pointer!==null||event.button!==0)return;
+        pointer=event.pointerId;plot.setPointerCapture(pointer);drag(event);
       });
-      let x=0,y=0;
+      plot.addEventListener("pointermove",event=>{if(event.pointerId===pointer)drag(event);});
+      for(const type of ["pointerup","pointercancel","lostpointercapture"]){
+        plot.addEventListener(type,event=>{
+          if(event.pointerId!==pointer)return;
+          if(type==="pointerup")drag(event);
+          pointer=null;
+        });
+      }
       plot.addEventListener('keydown',event=>{
         const steps={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,-5],ArrowDown:[0,5]};
         if(!steps[event.key]&&event.key!=='Enter')return;

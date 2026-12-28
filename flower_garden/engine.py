@@ -79,7 +79,7 @@ def advance_dimensions(species_id, age_days, height, canopy, growth, health, sup
 
 def shared_pot_canopy_status(conn, pot_id: int):
     """Estimate canopy crowding and asymmetric shade among plants sharing one pot."""
-    pot=conn.execute("SELECT footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
+    pot=conn.execute("SELECT footprint_cm2 FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
     if not pot:
         return {"plant_count":0,"canopy_cover_ratio":0.0,"plants":[]}
     rows=conn.execute("""SELECT id,species_id,height_cm,canopy_cm,alive
@@ -171,10 +171,10 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     soil_batch_id = None
     overhead = False
     try:
-        pot_row = conn.execute("SELECT * FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
+        pot_row = conn.execute("SELECT * FROM pots WHERE id=? AND stored=0", (plant["pot_id"],)).fetchone()
         if pot_row:
             width = pot_row["footprint_cm2"]**.5
-            for upper in conn.execute("SELECT * FROM pots WHERE hang_height_cm>?", (pot_row["hang_height_cm"],)):
+            for upper in conn.execute("SELECT * FROM pots WHERE stored=0 AND hang_height_cm>?", (pot_row["hang_height_cm"],)):
                 above_width = upper["footprint_cm2"]**.5
                 if all(upper[k]+above_width > pot_row[k] and pot_row[k]+width > upper[k]
                        for k in ("x_cm", "y_cm")):

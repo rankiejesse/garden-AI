@@ -60,7 +60,7 @@ def take_unit(conn, item_id, pack):
 
 def pot_soil(conn, pot_id):
     return conn.execute("SELECT s.*,p.capacity_l,p.soil_l FROM pots p JOIN soil_batches s "
-                        "ON p.soil_batch_id=s.id WHERE p.id=?", (pot_id,)).fetchone()
+                        "ON p.soil_batch_id=s.id WHERE p.id=? AND p.stored=0", (pot_id,)).fetchone()
 
 
 def soil_report(conn, pot_id, batch):
@@ -126,7 +126,7 @@ def register(mcp):
         with db.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             now = engine.now_utc()
-            if not c.execute("SELECT 1 FROM pots WHERE id=? AND id>0", (pot_id,)).fetchone():
+            if not c.execute("SELECT 1 FROM pots WHERE id=? AND stored=0 AND id>0", (pot_id,)).fetchone():
                 return {"ok": False, "error": "花盆不存在"}
             if c.execute("SELECT 1 FROM sticky_traps WHERE pot_id=? AND expires>?", (pot_id, now.isoformat())).fetchone():
                 return {"ok": False, "error": "同盆已有有效粘虫板"}

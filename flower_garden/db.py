@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS pots (
  soil_l REAL NOT NULL DEFAULT 0, durability REAL NOT NULL, footprint_cm2 REAL NOT NULL,
  occupied_by INTEGER, soil_batch_id INTEGER, x_cm REAL NOT NULL DEFAULT 0,
  y_cm REAL NOT NULL DEFAULT 0, height_cm REAL NOT NULL DEFAULT 20,
- weight_kg REAL NOT NULL DEFAULT 0
+ weight_kg REAL NOT NULL DEFAULT 0, stored INTEGER NOT NULL DEFAULT 0 CHECK(stored IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS plants (
  id INTEGER PRIMARY KEY AUTOINCREMENT, species_id TEXT NOT NULL, pot_id INTEGER NOT NULL REFERENCES pots(id),
@@ -293,7 +293,8 @@ def init_db():
                          (species_data["root_volume_l"], species_id))
         pot_columns = {row["name"] for row in conn.execute("PRAGMA table_info(pots)").fetchall()}
         for column, definition in {
-            "soil_batch_id": "INTEGER", "x_cm": "REAL NOT NULL DEFAULT 0",
+            "soil_batch_id": "INTEGER", "stored": "INTEGER NOT NULL DEFAULT 0 CHECK(stored IN (0,1))",
+            "x_cm": "REAL NOT NULL DEFAULT 0",
             "y_cm": "REAL NOT NULL DEFAULT 0", "height_cm": "REAL NOT NULL DEFAULT 20",
             "weight_kg": "REAL NOT NULL DEFAULT 0"
         }.items():

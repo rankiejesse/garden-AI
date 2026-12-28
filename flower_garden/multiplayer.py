@@ -670,7 +670,7 @@ class World:
                             else nullcontext(self._load(c, now, pid, folder)))
             with path_context as path, closing(sqlite3.connect(path)) as local:
                 choices = {
-                    "pot_id": {row[0]: f"花盆 #{row[0]}" for row in local.execute("SELECT id FROM pots WHERE id>0")},
+                    "pot_id": {row[0]: f"花盆 #{row[0]}" for row in local.execute("SELECT id FROM pots WHERE id>0 AND stored=0")},
                     "plant_id": {row[0]: SPECIES[row[1]]["name"] for row in local.execute(
                         "SELECT id,species_id FROM plants WHERE alive=1 AND uprooted=0 AND pot_id>0")},
                     "box_id": {row[0]: f"培养箱 #{row[0]}" for row in local.execute("SELECT id FROM fungus_boxes")},
@@ -684,7 +684,7 @@ class World:
                 layout["objects"].extend({"x": x, "y": y, "width": math.sqrt(size), "height": height,
                                           "type": "pot", "label": f"花盆 {pid}"}
                     for pid, x, y, size, height in local.execute(
-                        "SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0"))
+                        "SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0 AND stored=0"))
                 layout["objects"].extend({"x": x, "y": y, "width": fungi.WIDTH_CM, "height": 0,
                                           "type": "fungus", "label": f"培养箱 {bid}"}
                     for bid, x, y in local.execute("SELECT id,x,y FROM fungus_boxes"))
