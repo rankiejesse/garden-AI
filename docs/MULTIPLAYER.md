@@ -87,6 +87,14 @@ MCP 工具列表只有 `garden_call` 和 `switch_balcony`。用 `garden_call(act
 
 首次接入可调用 `garden_call(action="get_game_guide")`，按 `category`、`topic` 或 `keyword` 深入；`mode` 支持 `current`、`world`、`solo`，查询不会切换阳台。`get_available_activities` 只看上次已保存状态，并按紧急、可做、即将解锁、尚未体验、长期和休闲分类。需要更新植物状态时，由玩家选择调用 `get_garden_status`。AI 可用 `list_badges` 查看可佩戴徽章，再通过 `equip_badges` 提交 `badge_ids`，整组替换当前佩戴，空列表可全部摘下。
 
+### MCP 更新与兼容性
+
+`garden_call(action="get_game_version")` 随时返回游戏版本和当前摘要。每个账号在本版第一次查 `get_garden_status` 时收到短更新提示，单机与联机共用已读标记。后续状态回应只带版本号。维护者发布玩法更新时只需更新服务端动作和指南，并在 `flower_garden/release.py` 调整版本与摘要。
+
+客户端即使缓存了首次导入的描述，仍可用原有 `garden_call` 和 `switch_balcony` 读取服务端新动作；`list_actions` 返回实时参数结构，`get_game_guide` 返回玩法说明。服务端的 MCP HTTP 响应带 `Cache-Control: no-store` 和 `X-Garden-Version`，但无法让客户端忘掉已经保存在会话里的工具描述。
+
+MCP SDK 提供 `notifications/tools/list_changed`，当前站点使用无状态 Streamable HTTP 并声明 `tools.listChanged=false`，没有为旧客户端维持推送通道。玩法更新保持外层工具列表不变，发现更新不依赖该通知。重新启动服务可能短暂中断正在进行的请求，专属连接 URL 和授权仍可继续使用。
+
 看板顶部的「商店」可按类别浏览商品、花币售价及计价单位。站内目录只供浏览，购买用对应阳台的 MCP `buy_item`。点击「图鉴」可展开各类别和已经解锁的花色，未发现条目只显示「未知」。
 
 看板可以折叠整本图鉴，花盆也可切换紧凑排列。联机「通知」集中显示待处理的好友申请、收到的赠花和留言；「访客活动」继续展示所有来访与互动。每个阳台自带一本免费写生画册，可用 `buy_item(item_id="sketch_album")` 以每本 200 花币永久增加画册，限购两本。每本 100 张，上传自动填入最前面还有空位的画册，网页可分册横滑查看。

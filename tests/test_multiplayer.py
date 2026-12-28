@@ -12,7 +12,7 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from flower_garden import db, multiplayer as mp
-from flower_garden import achievements, discovery, guide
+from flower_garden import achievements, discovery, guide, release
 
 class Multiplayer(unittest.TestCase):
     def setUp(self):
@@ -22,6 +22,57 @@ class Multiplayer(unittest.TestCase):
         self.w=mp.World(self.path,lambda:self.real)
         self.a=self.w.register('甲');self.b=self.w.register('乙');self.c=self.w.register('丙')
         self.keys={int(p['player_id'])+1:p['player_key'] for p in (self.a,self.b,self.c)}
+
+    def test_cached_tool_contract_and_read_once_release_on_same_link(self):
+        _, token, _ = self.w.open_browser_account("更新检查", "sample-password")
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            def rpc(method, params, protocol="2025-03-26"):
+                reply = client.post(
+                    "/mcp", params={"token":token},
+                    headers={"accept":"application/json, text/event-stream","mcp-protocol-version":protocol},
+                    json={"jsonrpc":"2.0","id":1,"method":method,"params":params},
+                )
+                self.assertEqual(reply.status_code, 200)
+                self.assertIn("no-store", reply.headers["cache-control"])
+                self.assertEqual(reply.headers["x-garden-version"], release.GAME_VERSION)
+                return reply.json()["result"]
+
+            for version in ("2025-03-26", "2025-11-25"):
+                handshake = rpc("initialize", {"protocolVersion":version,"capabilities":{},
+                                                "clientInfo":{"name":"compat-test","version":"1"}}, version)
+                self.assertEqual(handshake["protocolVersion"], version)
+                self.assertEqual(handshake["serverInfo"]["version"], release.GAME_VERSION)
+                self.assertFalse(handshake["capabilities"]["tools"]["listChanged"])
+            cached = {entry["name"]:entry for entry in rpc("tools/list", {})["tools"]}
+            self.assertEqual(set(cached), {"garden_call", "switch_balcony"})
+            self.assertEqual(set(cached["garden_call"]["inputSchema"]["properties"]),
+                             {"action", "args", "request_id", "player_key"})
+            self.assertEqual(cached["garden_call"]["inputSchema"]["required"], ["action"])
+            self.assertEqual(set(cached["switch_balcony"]["inputSchema"]["properties"]), {"balcony","player_key"})
+            for entry in ("get_game_guide","get_garden_status","get_available_activities"):
+                self.assertIn(entry, cached["garden_call"]["description"])
+
+            def invoke(name, args):
+                result = rpc("tools/call", {"name":name,"arguments":args})
+                self.assertFalse(result["isError"], result)
+                return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+            args = {"action":"get_garden_status"}
+            self.assertTrue(invoke("garden_call", {"action":"get_game_version"})["unread"])
+            # Calling the cached tool name and old argument shape is sufficient.
+            first = invoke("garden_call", args)
+            self.assertTrue(first["game_update"]["unread"])
+            self.assertEqual(first["game_version"], release.GAME_VERSION)
+            invoke("switch_balcony", {"balcony":"solo"})
+            self.assertNotIn("game_update", invoke("garden_call", args))
+            self.assertFalse(invoke("garden_call", {"action":"get_game_version"})["unread"])
+            with patch.object(release,"GAME_VERSION","0.2.1-test"):
+                self.assertIn("game_update", invoke("garden_call", args))
+                self.assertNotIn("game_update", invoke("garden_call", args))
+            self.assertEqual(rpc("tools/list", {})["tools"],
+                             [cached["switch_balcony"], cached["garden_call"]])
+
     def befriend(self,a,b):
         self.w.friendship(self.keys[a],b)
         self.w.friendship(self.keys[b],a,'accept')

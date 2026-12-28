@@ -33,7 +33,7 @@ from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from .announcements import ANNOUNCEMENTS
 from . import gallery
-from . import guide
+from . import guide, release
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS active_balconies(
 CREATE TABLE IF NOT EXISTS notification_reads(
     player_id INTEGER NOT NULL REFERENCES players(id), notice TEXT NOT NULL,
     PRIMARY KEY(player_id,notice)
+);
+CREATE TABLE IF NOT EXISTS mcp_update_reads(
+    player_id INTEGER NOT NULL REFERENCES players(id), version TEXT NOT NULL,
+    PRIMARY KEY(player_id,version)
 );
 '''
 
@@ -628,7 +632,7 @@ class World:
                 with self._solo_snapshot(c, pid, folder) as path:
                     result = tool.fn(**values)
                     self._save(c, pid, path, private=True)
-                    return result
+                    return self._attach_game_version(c, pid, action, result)
 
             return self._once(c, pid, request_id, json_safe(["solo_call", action, values]), execute)
 
@@ -642,6 +646,28 @@ class World:
             row = c.execute("SELECT balcony FROM active_balconies WHERE player_id=?", (pid,)).fetchone()
             return row["balcony"] if row else "world"
 
+    def game_version(self, token=None):
+        result = {"ok": True, **release.update_details()}
+        if token:
+            with closing(self._connect()) as c:
+                pid = self._actor(c,token)["id"]
+                result["unread"] = not c.execute(
+                    "SELECT 1 FROM mcp_update_reads WHERE player_id=? AND version=?",
+                    (pid, release.GAME_VERSION),
+                ).fetchone()
+        return result
+
+    @staticmethod
+    def _attach_game_version(c, pid, action, result):
+        if action != "get_garden_status" or not isinstance(result, dict) or result.get("ok") is False:
+            return result
+        payload = {**result, "game_version": release.GAME_VERSION}
+        if c.execute("INSERT OR IGNORE INTO mcp_update_reads VALUES(?,?)",
+                     (pid,release.GAME_VERSION)).rowcount:
+            payload["game_update"] = {"unread": True, "summary": list(release.UPDATE_SUMMARY),
+                                      "details_action": "get_game_version"}
+        return payload
+
     def call(self,token,action,args=None,request_id=None):
         args={} if args is None else args
         require(isinstance(action,str),'指令名无效')
@@ -654,7 +680,7 @@ class World:
                     result=self._validate_action(path,c,now,action,args)
                     self._record_sales(c,now,pid,action,result)
                 self._save(c,pid,path)
-                return result
+                return self._attach_game_version(c, pid, action, result)
             return self._once(c,pid,request_id,json_safe(['call',action,args]),execute)
 
     def visit(self,token,target_id):
@@ -955,6 +981,7 @@ class GardenMCP(FastMCP):
             if request.url.path == self.settings.streamable_http_path:
                 result.headers["Cache-Control"] = "no-store"
                 result.headers["Referrer-Policy"] = "no-referrer"
+                result.headers["X-Garden-Version"] = release.GAME_VERSION
             return result
 
         app.add_middleware(BaseHTTPMiddleware, dispatch=bind_link)
@@ -963,6 +990,7 @@ class GardenMCP(FastMCP):
 
 mcp = GardenMCP(
     "阳台花事联机世界",
+    instructions=guide.INTRO,
     host=os.getenv("FLOWER_GARDEN_WORLD_HOST", "127.0.0.1"),
     port=int(os.getenv("FLOWER_GARDEN_WORLD_PORT", "8765")),
     stateless_http=True,
@@ -973,6 +1001,7 @@ mcp = GardenMCP(
         allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
     ),
 )
+mcp._mcp_server.version = release.GAME_VERSION
 _world = None
 
 
@@ -1150,6 +1179,7 @@ def _available_actions(balcony, query="", limit=35, offset=0):
 
 MODE_PARAM = {"type":"string","enum":["current","world","solo"]}
 GUIDE_ACTIONS = {
+    "get_game_version": ("查看当前版本、更新摘要以及账号是否已看到这版更新", {}, []),
     "get_game_guide": ("查看游戏总览，按分类、主题或关键词探索玩法指南",
                        {**{key:{"type":"string"} for key in ("category","topic","keyword")}, "mode":MODE_PARAM}, []),
     "get_available_activities": ("只读推荐当前可参与的活动、紧急养护及长期目标", {"mode":MODE_PARAM}, []),
@@ -1172,6 +1202,8 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
         if action in GUIDE_ACTIONS:
             _, allowed, required = GUIDE_ACTIONS[action]
             require(set(required) <= set(values) <= set(allowed), "缺少必填参数或有未知参数")
+            if action == "get_game_version":
+                return current.game_version(player_key)
             if action == "list_badges":
                 return {"ok": True, "badges": current.manage_badges(player_key, mcp_player=True)}
             if action == "equip_badges":
