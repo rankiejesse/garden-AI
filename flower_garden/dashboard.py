@@ -743,9 +743,13 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         '<a href="/accounts">切换账号</a>' + ("" if human else '<a href="/link">管理 MCP 链接</a>') +
         '<form method="post" action="/logout"><button>退出登录</button></form>'
     ) if browser else ""
-    controls = (f'<nav class="balcony-switch"><a href="{play}">游玩操作</a>'
-                f'<a href="{play}&amp;action=buy_item">购买商品</a>'
-                f'<a href="{play}&amp;action=create_pot">摆放花盆</a></nav>') if human else ""
+    controls = (
+        f'<nav class="balcony-switch" aria-label="人类园丁操作"><a href="{play}">玩法操作</a>'
+        f'<a href="{play}&amp;action=buy_item">买物资</a>'
+        f'<a href="{play}&amp;action=get_inventory">看库存</a>'
+        f'<a href="{play}&amp;group=plants">照料植物</a>'
+        f'<a href="{play}&amp;action=create_pot">摆放花盆</a></nav>'
+    ) if human else ""
     identity = (" · 人类园丁" if human else " · AI园丁") if browser else ""
     clock = ""
     if garden_time is not None:

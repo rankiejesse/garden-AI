@@ -35,14 +35,73 @@ ACTION_NAMES = {
     "upload_garden_sketch": "上传或绘制写生", "world_friend": "处理好友关系",
     "world_friends": "查看好友及申请", "world_visit": "串门", "world_market": "查看世界市场",
 }
-CSS = '''<style>
-.play{max-width:1050px;margin:auto;padding:16px}.play nav{display:flex;flex-wrap:wrap;gap:.8rem;margin:.8rem 0}
-.play label{display:block}.play input,.play textarea,.play select{max-width:100%;width:100%;box-sizing:border-box}
-.play input[type=checkbox]{width:auto}.play textarea{min-height:6rem}.play fieldset{min-width:0;border:0;padding:0}
-.play .fields{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
-.play pre{white-space:pre-wrap;overflow-wrap:anywhere}.play dt{font-weight:700}.play dd{margin:0 0 .5rem}
-.play details{margin:.5rem 0}.play svg{max-width:100%;height:auto}
-</style>'''
+GROUP_FEATURES = {
+    "plants": ("摆盆、播种与日常照料", ("create_pot", "fill_pot", "plant_seed", "water_plant")),
+    "assets": ("买物资、查库存与账目", ("buy_item", "get_inventory", "get_transactions")),
+    "fungi": ("查看培养箱、调节环境与采收", ("get_fungus_box", "create_fungus_box", "load_fungus_bag", "harvest_fungi")),
+    "seedlings": ("从育苗到移栽与繁殖", ("sow_seedling", "get_seedling_status", "transplant_seedling")),
+    "bees": ("管理蜂箱和自动滴灌", ("get_bee_status", "feed_bees", "get_irrigation_status")),
+    "flowers": ("采花、插花与完成订单", ("harvest_flowers", "make_bouquet", "get_bouquet_catalog")),
+    "gallery": ("画一幅写生或布置画廊", ("upload_garden_sketch", "list_garden_sketches", "list_sketch_frames")),
+    "social": ("串门、交友或查询行情", ("world_visit", "world_friends", "world_market")),
+}
+QUICK_HINTS = {"buy_item": "挑选种子、花盆和养护用品", "create_pot": "从库存选盆并放到阳台",
+               "plant_seed": "选花盆和种子", "water_plant": "选一株植物补水"}
+
+ACTION_NAMES.update({
+    "apply_nutrient": "给植株施肥", "water_with_can": "用水壶浇水", "inspect_plant": "查看植株",
+    "get_inventory": "查看库存", "get_transactions": "查看交易流水", "get_fungus_box": "查看培养箱",
+    "create_fungus_box": "摆放培养箱", "load_fungus_bag": "装入菌包", "harvest_fungi": "采收菌菇",
+    "get_seedling_status": "查看幼苗", "sow_seedling": "在育苗盘播种", "transplant_seedling": "移栽幼苗",
+    "get_bee_status": "查看蜂箱", "feed_bees": "喂蜜蜂", "get_irrigation_status": "查看滴灌",
+    "harvest_flowers": "采收鲜花", "make_bouquet": "制作花束", "get_bouquet_catalog": "查看花束配方",
+    "list_garden_sketches": "打开写生画册", "list_sketch_frames": "查看画框",
+})
+FIELD_NAMES.update({"label": "标签", "ok": "状态", "coins": "花币", "error": "原因",
+                    "cost": "花费", "stage": "阶段", "name": "名称", "balance": "余额",
+                    "balance_after": "剩余花币", "price": "价格", "added_l": "新增土量（升）"})
+
+CSS = """<style>
+.play{max-width:1050px;margin:auto;color:var(--ink)}
+.play a{color:#285b43}.play p{margin:.45rem 0;color:#4e6557}
+.play-header,.play-bar,.play-links{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+.play-header{justify-content:space-between;margin:1.15rem 0 .9rem}.play-header a,.play-links a{font-size:.94rem}
+.play-switch{display:flex;gap:4px;padding:4px;background:#e9eee6;border-radius:10px}
+.play-switch a{padding:.48rem .8rem;text-decoration:none;border-radius:7px}
+.play-switch a[aria-current]{background:#fff;font-weight:700}
+.play-bar{justify-content:space-between;margin:1rem 0}.play-search{display:flex;gap:.55rem;flex:1;max-width:32rem}
+.play-search input{flex:1;min-width:0}.play-search button{white-space:nowrap;margin:0;padding:.58rem .85rem;align-self:center}
+.play h1{margin:.5rem 0;font-size:clamp(1.65rem,4vw,2.35rem)}
+.play h2{margin:.2rem 0 .75rem;color:var(--ink);font-size:1.2rem}
+.play-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.7rem}
+.play-tile,.play-panel{border:1px solid #dce5da;border-radius:12px;background:#fffdf7;padding:1rem;min-width:0}
+.play-tile a{display:block;text-decoration:none}.play-tile a:hover{text-decoration:underline}
+.play-tile b{display:block;font-size:1rem;overflow-wrap:anywhere}.play-tile small{display:block;line-height:1.5;color:#4e6557;margin-top:.32rem}
+.play-panel{max-width:780px;padding:clamp(1rem,3vw,1.6rem);margin:1rem 0}
+.play>section{display:block}.play-feature{margin:1.3rem 0}.play-panel details{margin-top:.85rem}
+.play label{display:block;font-weight:600}.play input,.play textarea,.play select{max-width:100%;box-sizing:border-box}
+.play :is(.fields,.play-extra) :is(input,textarea,select){width:100%;display:block;margin-top:.32rem}
+.play :is(input,textarea,select){border:1px solid #9eb5a5;border-radius:8px;background:#fff;padding:.58rem;color:inherit;font:inherit}
+.play textarea{min-height:5rem}.play fieldset{min-width:0;border:0;padding:0;margin:1rem 0}
+.play .fields{display:grid;gap:.9rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}
+.play .wide{grid-column:1/-1}.play .form-actions{border-top:1px solid #e3eae1;margin-top:1rem;padding-top:.8rem;display:flex;align-items:center;gap:.85rem}
+.play-status{padding:.75rem;background:#eaf2e9;border-radius:8px;margin-bottom:.75rem}.play-status.error{background:#f7eae3;color:#743c28}
+.play dl{display:grid;grid-template-columns:minmax(5rem,auto) 1fr;gap:.35rem .85rem;overflow-wrap:anywhere}
+.play dt{font-weight:600}.play dd{margin:0;min-width:0}.play dd dl{grid-template-columns:1fr}
+.play-list{display:grid;gap:.45rem;padding:0;list-style:none}.play-list li{border-bottom:1px solid #e3eae1;padding:.5rem 0}
+.play-list small{display:block}.play-canvas{display:block;width:100%;max-width:520px;touch-action:none;background:#faf6e7;border:1px solid #dce5da;border-radius:10px;margin:.65rem 0}
+.play :focus-visible{outline:2px solid #285b43;outline-offset:3px}
+@media(min-width:920px){.play-feature .play-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:560px){.play-bar,.play-search{width:100%;max-width:none}.play-header{align-items:flex-start}.play-grid{grid-template-columns:1fr 1fr}.play-tile{padding:.72rem}}
+</style>"""
+
+
+def category(action):
+    return next(key for key, _, pattern in GROUPS if re.search(pattern, action))
+
+
+def back_url(mode):
+    return "/solo" if mode == "solo" else "/"
 
 
 def sign(session, *parts):
@@ -87,7 +146,7 @@ def parse_values(schema, fields):
 
 
 def label(action, entry):
-    return ACTION_NAMES.get(action, re.split(r"[；。！\n]", entry["description"], 1)[0] or action)
+    return ACTION_NAMES.get(action, re.split(r"[；。！：\n]", entry["description"], 1)[0] or action)
 
 
 def field(key, schema, required, context):
@@ -112,7 +171,28 @@ def field(key, schema, required, context):
     if key == "species_id" and context.get("_action") == "load_fungus_bag":
         from .fungi_catalog import FUNGI
         choices = {item_id: item.name for item_id, item in FUNGI.items()}
-    if options:
+    action = context.get("_action", "")
+    item_kind = {"create_pot": "pot", "install_fungus_device": "fungus_device",
+                 "remove_fungus_device": "fungus_device", "install_water_tank": "tank"}.get(action)
+    if key == "item_id" and item_kind:
+        filtered = {item_id: title for item_id, title in choices.items()
+                    if ITEMS[item_id]["kind"] == item_kind}
+        choices = filtered or choices
+    if key in {"item_id", "soil_item_id"}:
+        inventory = context.get("_inventory", {})
+        choices = {item_id: (
+            f'{title} · {ITEMS[item_id]["price"]:g} 花币/{ITEMS[item_id]["unit"]}' if action == "buy_item"
+            else f"{title} · 库存 {inventory[item_id]:g}" if inventory.get(item_id, 0) else title
+        ) for item_id, title in choices.items()}
+    select_choices = (key in {"item_id", "soil_item_id", "species_id"} or
+                      (key in {"pot_id", "plant_id", "box_id", "flower_id"} and not action.startswith("world_")))
+    if choices and select_choices:
+        if value and value not in {str(option) for option in choices}:
+            choices = {**choices, value: value}
+        opts = "".join(f'<option value="{escape(str(option))}" {"selected" if str(option) == value else ""}>'
+                       f'{escape(str(title))}</option>' for option, title in choices.items())
+        control = f'<select {attrs}><option value="">请选择{heading}</option>{opts}</select>'
+    elif options:
         names = {"request": "发送申请", "accept": "接受申请", "remove": "解除好友", "true": "是", "false": "否"}
         opts = "".join(f'<option value="{escape(str(opt))}" {"selected" if str(opt) == value else ""}>'
                        f'{escape(names.get(str(opt), str(opt)))}</option>' for opt in options)
@@ -123,7 +203,7 @@ def field(key, schema, required, context):
         control = f'<textarea {attrs} placeholder="{placeholder}">{escape(value)}</textarea>'
         if key == "svg":
             control += '<label>选择 SVG 文件 <input type="file" id="sketch-file" accept=".svg,image/svg+xml"></label>'
-            control += '<canvas id="sketch-pad" width="520" height="320" style="max-width:100%;touch-action:none;background:ivory" aria-label="写生画板"></canvas><button type="button" id="clear-sketch">清空画板</button>'
+            control += '<canvas id="sketch-pad" width="520" height="320" class="play-canvas" aria-label="写生画板"></canvas><button type="button" id="clear-sketch">清空画板</button>'
     else:
         input_type = "number" if typ in {"integer", "number"} else "text"
         step = ' step="any"' if typ == "number" else ""
@@ -132,39 +212,87 @@ def field(key, schema, required, context):
             control += f'<datalist id="{name}-options">' + "".join(
                 f'<option value="{escape(str(key))}">{escape(str(title))}</option>' for key, title in choices.items()
             ) + "</datalist>"
-    return f'<label for="{name}">{heading}{control}</label>'
+    wide = ' class="wide"' if key in {"svg","body","note","dedication"} else ""
+    if key == "svg":
+        return f'<div{wide}><label for="{name}">{heading}</label>{control}</div>'
+    return f'<label{wide} for="{name}">{heading}{control}</label>'
 
 
 def operation_url(mode, **params):
     return "/play?" + urlencode({"mode": mode, **params})
 
 
-def screen(mode, catalog, session, *, group="", action="", query="", context=None):
-    nav = '<nav><a href="/">联机阳台</a><a href="/solo">单机阳台</a><a href="/shop">查看商店</a><a href="/gardeners">园丁名录</a></nav>'
-    nav += "<nav>" + "".join(f'<a href="{escape(operation_url(mode, group=key))}">{title}</a>' for key, title, _ in GROUPS) + "</nav>"
-    nav += (f'<form action="/play"><input type="hidden" name="mode" value="{mode}"><label>搜索玩法 '
-            f'<input name="q" value="{escape(query)}" maxlength="80"></label><button>搜索</button></form>')
+def play_header(mode):
+    tabs = "".join(f'<a href="{escape(operation_url(key))}" {"aria-current=page" if mode == key else ""}>{title}</a>'
+                   for key, title in (("world", "联机"), ("solo", "单机")))
+    return (f'<header class="play-header"><a href="{back_url(mode)}">‹ 返回阳台</a>'
+            f'<nav class="play-switch" aria-label="选择阳台">{tabs}</nav></header>')
+
+
+def action_tiles(mode, keys, catalog, *, compact=False):
+    cards = []
+    for key in keys:
+        if key in catalog:
+            entry = catalog[key]
+            title = label(key, entry)
+            description = QUICK_HINTS.get(key, entry["description"]) if compact else entry["description"]
+            detail = f'<small>{escape(description[:80])}{"…" if len(description)>80 else ""}</small>' if title != description else ""
+            cards.append(f'<article class="play-tile"><a href="{escape(operation_url(mode, action=key))}">'
+                         f'<b>{escape(title)}</b>{detail}</a></article>')
+    return '<div class="play-grid">' + "".join(cards) + '</div>'
+
+
+def screen(mode, catalog, session, *, group="", action="", query="", context=None, error=""):
+    header = play_header(mode)
+    groups = {key: name for key, name, _ in GROUPS if any(category(item) == key for item in catalog)}
     if not action:
-        links = []
-        for key, entry in catalog.items():
-            category = next(group_id for group_id, _, pattern in GROUPS if re.search(pattern, key))
-            if (group and category != group) or (query and query.casefold() not in (key + entry["description"]).casefold()):
-                continue
-            if group or query:
-                links.append(f'<li><a href="{escape(operation_url(mode, action=key))}">{escape(label(key, entry))}</a></li>')
-        return nav + ("<ul>" + "".join(links) + "</ul>" if links else "<p>选择一类玩法，或搜索对应操作。</p>")
+        search = (f'<form class="play-search" action="/play"><input type="hidden" name="mode" value="{mode}">'
+                  f'<input name="q" aria-label="搜索玩法" placeholder="搜索浇水、蜂箱、订单…" value="{escape(query)}" maxlength="80">'
+                  '<button>搜索</button></form>')
+        if group or query:
+            keys = [key for key, entry in catalog.items() if
+                    (not group or category(key) == group) and
+                    (not query or query.casefold() in f'{key} {label(key, entry)} {entry["description"]}'.casefold())]
+            title = "搜索结果" if query else groups.get(group, "玩法操作")
+            featured = [key for key in GROUP_FEATURES.get(group, ("", ()))[1] if key in keys]
+            keys = featured + [key for key in keys if key not in featured]
+            body = action_tiles(mode, keys, catalog) if keys else '<p>没有匹配的操作。试试其他关键词。</p>'
+            return (header + f'<div class="play-bar"><a href="{escape(operation_url(mode))}">全部分类</a>{search}</div>'
+                    f'<h1>{title}</h1>{body}')
+        home_actions = ("buy_item", "create_pot", "plant_seed", "water_plant")
+        cards = "".join(f'<article class="play-tile"><a href="{escape(operation_url(mode, group=key))}">'
+                        f'<b>{groups[key]} ›</b><small>{description}</small></a></article>'
+                        for key, (description, _) in GROUP_FEATURES.items() if key in groups)
+        return (header + f'<div class="play-bar"><h1>阳台操作</h1>{search}</div>'
+                f'<section class="play-feature"><h2>常用操作</h2>{action_tiles(mode, home_actions, catalog, compact=True)}</section>'
+                f'<section><h2>玩法分类</h2><div class="play-grid">{cards}</div></section>')
     entry = catalog[action]
     schema = entry["parameters"]
     required = schema.get("required", [])
     context = {**(context or {}), "_action": action}
-    controls = "".join(field(key, definition, key in required, context)
-                       for key, definition in schema["properties"].items()
-                       if key not in {"request_id", "player_key", "confirm"})
+    title = label(action, entry)
+    fields, extra = [], []
+    for key, definition in schema["properties"].items():
+        if key in {"request_id", "player_key", "confirm"}:
+            continue
+        rendered = field(key, definition, key in required, context)
+        if key in {"x_cm", "y_cm", "hang_height_cm", "limit", "offset", "before_id"} and key not in required:
+            extra.append(rendered)
+        else:
+            fields.append(rendered)
+    advanced = (f'<details><summary>更多设置</summary><fieldset class="fields">{"".join(extra)}</fieldset></details>'
+                if extra else "")
     nonce = secrets.token_hex(16)
     token = sign(session, "play", mode, action, nonce)
-    return (nav + f'<h2>{escape(label(action, entry))}</h2><p>{escape(entry["description"])}</p>'
+    group = category(action)
+    message = f'<p class="play-status error" role="alert">{escape(error)}</p>' if error else ""
+    help_text = f'<p>{escape(entry["description"])}</p>' if title != entry["description"] else ""
+    return (header + f'<a href="{escape(operation_url(mode, group=group))}">‹ {groups[group]}</a>'
+            f'<article class="play-panel"><h1>{escape(title)}</h1>{help_text}{message}'
             f'<form method="post" action="/play">{hidden(mode=mode, action=action, nonce=nonce, token=token)}'
-            f'<fieldset class="fields">{controls}</fieldset><button>{"检查并继续" if CONFIRM.search(action) else "提交"}</button></form>'
+            f'<fieldset class="fields">{"".join(fields)}</fieldset>{advanced}'
+            f'<div class="form-actions"><button>{"检查并继续" if CONFIRM.search(action) else escape(ACTION_NAMES.get(action, "执行"))}</button>'
+            f'<a href="{back_url(mode)}">取消</a></div></form></article>'
             + ('<script src="/sketch-pad.js" defer></script>' if action == "upload_garden_sketch" else ""))
 
 
@@ -175,17 +303,34 @@ def hidden(**fields):
 def confirmation(mode, action, nonce, session, values, entry):
     payload = json.dumps(values, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     signature = sign(session, "confirm", mode, action, nonce, payload)
-    return (f'<h2>确认{escape(label(action, entry))}</h2>{display(values)}'
+    shown = dict(values)
+    item = ITEMS.get(values.get("item_id"))
+    if item:
+        shown["item_id"] = item["name"]
+    if action == "buy_item" and item:
+        shown["cost"] = f'{item["price"] * values.get("quantity", 1):g} 花币'
+    return (play_header(mode) + f'<article class="play-panel"><h1>确认{escape(label(action, entry))}</h1>{display(shown)}'
             f'<form method="post" action="/play">{hidden(mode=mode, action=action, nonce=nonce, payload=payload, token=signature)}'
-            f'<button>确认执行</button> <a href="{escape(operation_url(mode, action=action))}">取消</a></form>')
+            f'<button>确认执行</button> <a href="{escape(operation_url(mode, action=action))}">取消</a></form></article>')
 
 
 def result_screen(mode, action, result):
     def link(operation, title, **params):
         return f'<a href="{escape(operation_url(mode, action=operation, **params))}">{title}</a>'
-    back = "/solo" if mode == "solo" else "/"
-    nav = (f'<nav><a href="{back}">返回阳台</a><a href="{escape(operation_url(mode))}">更多操作</a>'
-           f'{link(action, "再次操作")}</nav>')
+    nav = f'<a href="{escape(operation_url(mode))}">更多操作</a>{link(action, "再次操作")}'
+    if action == "get_inventory":
+        rows = "".join(f'<li><b>{escape(item.get("name", item["item_id"]))}</b>'
+                       f' · {item["quantity"]:g} {escape(ITEMS.get(item["item_id"], {}).get("unit", ""))}'
+                       f'<small>{escape(item.get("purpose", ""))}</small></li>' for item in result)
+        return (play_header(mode) + f'<article class="play-panel"><h1>库存</h1><nav class="play-links">'
+                f'{link("buy_item", "购买商品")}</nav>'
+                + (f'<ul class="play-list">{rows}</ul>' if rows else "<p>库存还是空的。</p>") + '</article>')
+    if action == "world_market":
+        rows = "".join(f'<li><b>{escape(item["name"])}</b> · {item["market_price"]:g} 花币'
+                       f'<small>近七个花历日售出 {item["sold_last_7_days"]:g} 件</small></li>'
+                       for item in result.get("items", []))
+        return (play_header(mode) + '<article class="play-panel"><h1>世界市场</h1>'
+                f'<ul class="play-list">{rows}</ul></article>')
     links = []
     if action == "world_visit" and result.get("ok"):
         target = result["player_id"]
@@ -203,7 +348,28 @@ def result_screen(mode, action, result):
         links.extend(link("world_friend", f'接受 {escape(friend["name"])} 的申请',
                           target_id=friend["player_id"], action_value="accept")
                      for friend in result.get("friends", []) if friend["status"] == "received")
-    return nav + "<nav>" + "".join(links) + "</nav>" + display(result)
+    result_values = result if isinstance(result, dict) else {}
+    next_operations = {
+        "create_pot": (("fill_pot", "给新花盆填土", "pot_id"),),
+        "fill_pot": (("plant_seed", "在这盆播种", "pot_id"),),
+        "plant_seed": (("water_plant", "给新苗浇水", "plant_id"),),
+        "create_fungus_box": (("load_fungus_bag", "装入菌包", "box_id"),),
+        "harvest_fungi": (("sell_fungi", "出售本批菌菇", "harvest_id"),),
+        "upload_garden_sketch": (("mount_garden_sketch", "装裱这幅画", "sketch_id"),),
+    }
+    for operation, title, key in next_operations.get(action, ()):
+        if key in result_values:
+            links.append(link(operation, title, **{key: result_values[key]}))
+    failed = result_values.get("ok") is False
+    headline = result_values.get("error", "操作未完成") if failed else "操作完成"
+    details = {key: value for key, value in result_values.items() if key not in {"ok", "error"}}
+    if not isinstance(result, dict):
+        details = result
+    return (play_header(mode) + f'<article class="play-panel"><h1>{escape(ACTION_NAMES.get(action, "操作结果"))}</h1>'
+            f'<p role="status" class="play-status{" error" if failed else ""}">{escape(str(headline))}</p>'
+            f'<nav class="play-links">{nav}{"".join(links)}</nav>'
+            + (f'<details{" open" if action.startswith(("get_", "list_", "world_")) else ""}>'
+               f'<summary>查看详情</summary>{display(details)}</details>' if details else "") + '</article>')
 
 
 def display(value):

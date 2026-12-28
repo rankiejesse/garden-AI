@@ -657,7 +657,8 @@ class World:
                         """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END
                            WHERE f.a=? OR f.b=?""", (pid,pid,pid))},
                 }
-        return {"_choices": choices}
+                inventory = dict(local.execute("SELECT item_id,quantity FROM inventory WHERE quantity>0"))
+        return {"_choices": choices, "_inventory": inventory}
 
     def human_action(self, session, balcony, action, values, request_id):
         require(balcony in {"world", "solo"}, "阳台无效")

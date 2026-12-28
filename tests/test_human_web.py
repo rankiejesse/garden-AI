@@ -33,15 +33,22 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
         world.current_mcp_link(session)
     with pytest.raises(mp.WorldError):
         world.call(session, "get_garden_status")
-    assert "游玩操作" in client.get("/").text
-    assert "购买商品" in client.get("/play?mode=world&action=buy_item").text
+    assert "玩法操作" in client.get("/").text
+    hub = client.get("/play")
+    assert "常用操作" in hub.text and "玩法分类" in hub.text
+    assert "邻居与市场" not in client.get("/play?mode=solo").text
+    purchase = client.get("/play?mode=world&action=buy_item")
+    assert 'select name="arg_item_id"' in purchase.text and "花币" in purchase.text
+    watering = client.get("/play?mode=world&action=create_pot")
+    assert "更多设置" in watering.text and "横向位置" in watering.text
     assert "sketch-pad" in client.get("/play?mode=world&action=upload_garden_sketch").text
     assert "人类园丁" in client.get("/gardeners").text
     action, nonce = "buy_item", "1"*32
     token = sign(session, "play", "world", action, nonce)
     form = {"mode":"world", "action":action, "nonce":nonce, "token":token, "arg_item_id":"pot_small"}
     confirm = client.post("/play", data=form)
-    assert "确认执行" in confirm.text
+    assert "确认执行" in confirm.text and ITEMS["pot_small"]["name"] in confirm.text
+    assert "15 花币" in confirm.text
     before = world.human_action(session, "world", "get_garden_status", {}, None)["coins"]
     payload = '{"item_id":"pot_small"}'
     proof = sign(session, "confirm", "world", action, nonce, payload)
@@ -66,6 +73,7 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
     assert client.get("/play").status_code == 403
     profile = client.get("/accounts")
     assert "联机小机" in profile.text and "人类园丁" in profile.text
+    assert profile.text.count('class="account-remove"') == 2
     switch = {"account": human, "command":"switch", "proof":sign(active, "accounts", human, session)}
     client.post("/accounts", data=switch)
     assert client.cookies.get("garden_session") == session

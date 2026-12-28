@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from . import human_web
-from .dashboard import (badge_page, SPEEDS, STYLE, render_announcement_history, render_badge_collection,
+from .dashboard import (SPEEDS, STYLE, render_announcement_history, render_badge_collection,
                         render_gardeners, render_public_gallery, render_shop, speed_field)
 
 SESSION_LIFETIME = 7 * 86400
@@ -162,6 +162,20 @@ def register_pages(mcp, world, world_error):
         tokens.append(request.cookies.get(COOKIE, ""))
         return await run(world().browser_profiles, tokens[-10:])
 
+    accounts_style = """<style>
+    .account-list{display:grid;gap:.55rem;margin-top:1rem}
+    .account-row{display:flex;justify-content:space-between;align-items:center;gap:.7rem;padding:.7rem;
+      border:1px solid #dce5da;background:#fffdf7;border-radius:10px}
+    .account-row .account-name{min-width:0;overflow-wrap:anywhere}
+    .account-row small{display:block;color:#4c6556;font-size:.82rem;margin-top:.2rem}
+    .account-row .account-actions{display:flex;align-items:center;gap:.4rem;margin:0;flex-shrink:0}
+    .account-row .account-actions button{width:auto;margin:0;padding:.38rem .58rem;font-size:.82rem;white-space:nowrap}
+    .account-row .account-actions .account-remove{margin-left:auto;background:#edf1eb;color:#526356;
+      border:1px solid #dbe4da;font-size:.76rem;padding:.3rem .45rem}
+    .account-row .account-remove:hover{background:#e1e9de}
+    @media(max-width:420px){.account-row .account-actions{flex-direction:column}.account-row .account-remove{align-self:flex-end}}
+    </style>"""
+
     @mcp.custom_route("/accounts", methods=["GET", "POST"])
     async def accounts(request):
         active = request.cookies.get(COOKIE, "")
@@ -190,18 +204,21 @@ def register_pages(mcp, world, world_error):
                     response.delete_cookie(COOKIE)
             return response
         cards = []
-        for pid, profile in saved.items():
+        for pid, profile in sorted(saved.items(), key=lambda entry: entry[1]["token"] != active):
             selected = profile["token"] == active
             name = escape(profile["name"])
             role = "人类" if profile["kind"] == "human" else "AI"
             proof = human_web.sign(active, "accounts", pid, profile["token"])
             buttons = "" if selected else '<button name="command" value="switch">切换账号</button>'
             fields = human_web.hidden(account=pid, proof=proof)
-            cards.append(f'<article><p>{name} · #{pid} · {role}园丁 {"· 当前账号" if selected else ""}</p>'
-                         f'<form method="post" action="/accounts">{fields}{buttons}'
-                         '<button name="command" value="remove">移除账号</button></form></article>')
-        return page("账号管理", NAV + '<p><a href="/accounts/add">添加账号</a></p>' + "".join(cards),
-                    headers=FORM_HEADERS)
+            status = " · 当前账号" if selected else ""
+            cards.append(f'<article class="account-row"><div class="account-name"><b>{name}</b>'
+                         f'<small>#{pid} · {role}园丁{status}</small></div>'
+                         f'<form class="account-actions" method="post" action="/accounts">{fields}{buttons}'
+                         '<button class="account-remove" name="command" value="remove">移除</button></form></article>')
+        body = ("".join(cards) or "<p>当前浏览器还没有保存账号。</p>")
+        return page("账号管理", accounts_style + '<p><a href="/accounts/add">添加账号</a></p>'
+                    f'<div class="account-list">{body}</div>', headers=FORM_HEADERS)
 
     @mcp.custom_route("/accounts/add", methods=["GET"])
     async def add_account(request):
@@ -210,6 +227,15 @@ def register_pages(mcp, world, world_error):
     @mcp.custom_route("/sketch-pad.js", methods=["GET"])
     async def sketch_pad(request):
         return Response(human_web.SKETCH_JS, media_type="text/javascript", headers=HEADERS)
+
+    def play_page(title, body):
+        return ('<!doctype html><html lang="zh"><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                f'<title>{escape(title)} · 阳台花事</title><style>{STYLE}</style>{human_web.CSS}'
+                f'<main class="play">{body}</main></html>')
+
+    def headers_for_play(action):
+        return {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY} if action == "upload_garden_sketch" else FORM_HEADERS
 
     @mcp.custom_route("/play", methods=["GET", "POST"])
     async def play(request):
@@ -221,6 +247,7 @@ def register_pages(mcp, world, world_error):
             return page("请用人类园丁账号登录", '<a href="/accounts">选择账号</a>', 403)
         if request.method == "POST" and not same_site(request):
             return page("请从花园网站提交表单", NAV, 403)
+        mode, action, catalogue, values, editable = "world", "", {}, {}, False
         try:
             fields = (await read_form(request, 1_500_000) if request.method == "POST"
                       else request.query_params)
@@ -249,20 +276,30 @@ def register_pages(mcp, world, world_error):
                 if payload is not None:
                     if not human_web.match(session, proof, "confirm", mode, action, nonce, payload):
                         raise ValueError("账号或表单已变动，请重新打开操作。")
+                    editable = True
                     values = json.loads(payload)
                 else:
                     if not human_web.match(session, proof, "play", mode, action, nonce):
                         raise ValueError("账号或表单已变动，请重新打开操作。")
+                    editable = True
                     values = human_web.parse_values(catalogue[action]["parameters"], fields)
                     if human_web.CONFIRM.search(action):
                         body = human_web.confirmation(mode, action, nonce, session, values, catalogue[action])
-                        return HTMLResponse(badge_page(title, human_web.CSS + f'<div class="play">{body}</div>'),
+                        return HTMLResponse(play_page(title, body),
                                             headers=FORM_HEADERS)
                 result = await run(current.human_action, session, mode, action, values, "web-" + nonce)
+                if isinstance(result, dict) and result.get("ok") is False:
+                    raise ValueError(result.get("error") or result.get("message") or "操作未完成，请检查条件。")
                 body = human_web.result_screen(mode, action, result)
-            headers = {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY} if action == "upload_garden_sketch" else FORM_HEADERS
-            return HTMLResponse(badge_page(title, human_web.CSS + f'<div class="play">{body}</div>'), headers=headers)
+            headers = headers_for_play(action)
+            return HTMLResponse(play_page(title, body), headers=headers)
         except (ValueError, world_error) as error:
+            if editable and action in catalogue:
+                context = await run(current.human_context, session, mode)
+                entered = {key[4:]: value for key, value in fields.items() if key.startswith("arg_")}
+                context.update(values or entered)
+                body = human_web.screen(mode, catalogue, session, action=action, context=context, error=str(error))
+                return HTMLResponse(play_page(title, body), status_code=400, headers=headers_for_play(action))
             return page("操作未完成", f'<p role="alert">{escape(str(error))}</p><a href="/">返回阳台</a>', 400)
 
     @mcp.custom_route("/copy-link.js", methods=["GET"])
