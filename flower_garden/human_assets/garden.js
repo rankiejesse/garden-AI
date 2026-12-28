@@ -156,7 +156,8 @@ async function renderPage(){
   if(state.tab==='collections')body=collections(game);
   let sheet=document.querySelector('#sheet');
   if(sheet?.open) sheet.close();
-  root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small></div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
+  const socialCounts = d.social_counts ? '<small class="social-counts">全服园丁 '+num(d.social_counts.gardeners)+' 位 · 好友 '+num(d.social_counts.friends)+' 位</small>' : '';
+  root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small>'+socialCounts+'</div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
     button('设置',()=>settings())+'</div></div><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';

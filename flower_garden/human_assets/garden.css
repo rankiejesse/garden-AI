@@ -42,3 +42,4 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 @media(max-width:620px){.scene>.plot-scroll{max-height:none}}
 
 .placement-plot{touch-action:none;cursor:grab}.placement-plot:active{cursor:grabbing}
+.social-counts{display:block;margin-top:.25rem;font-size:12px}

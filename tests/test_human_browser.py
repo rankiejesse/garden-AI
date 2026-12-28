@@ -51,6 +51,9 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="注册并领取编号").click()
         page.get_by_role("link",name="进入阳台").click()
         page.get_by_role("heading",name="我的阳台").wait_for()
+        counts = page.locator(".social-counts")
+        assert counts.inner_text() == "全服园丁 1 位 · 好友 0 位"
+        assert counts.evaluate("el => getComputedStyle(el).fontSize") == "12px"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("button",name="商店",exact=True).click()
         for product in ("小型塑料盆","通用营养土","万寿菊种子"):

@@ -292,6 +292,7 @@ class World:
         with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
             c.execute("BEGIN IMMEDIATE" if browser else "BEGIN")
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
+            social_counts = self._social_counts(c, actor["id"]) if browser else None
             if browser:
                 self._record_activity(c, actor["id"], "solo" if private else "world")
             if private:
@@ -303,6 +304,7 @@ class World:
                     return dashboard.render(
                         local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                         private_speed=clock["speed"],
+                        social_counts=social_counts,
                         unread=bool(announcements.unread(c, actor["id"])) if browser else False,
                         garden_time=datetime.fromisoformat(clock["game_time"]).astimezone(CN),
                     )
@@ -312,6 +314,7 @@ class World:
                 return dashboard.render(
                     local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
+                    social_counts=social_counts,
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                     badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
                     unread=bool(self._unread_notices(c, actor["id"], self._notification_data(c, actor["id"]))
@@ -633,6 +636,16 @@ class World:
     def calendar(self):
         with self._transaction() as (c,now):return world_result(now)
 
+    @staticmethod
+    def _social_counts(c, pid):
+        gardeners = c.execute("SELECT count(*) FROM players WHERE account_state='active'").fetchone()[0]
+        friends = c.execute("""
+            SELECT count(*) FROM friendships f
+            JOIN players p ON p.id = CASE WHEN f.a = ? THEN f.b ELSE f.a END
+            WHERE f.accepted = 1 AND (f.a = ? OR f.b = ?) AND p.account_state = 'active'
+        """, (pid, pid, pid)).fetchone()[0]
+        return {"gardeners": gardeners, "friends": friends}
+
     def list_gardens(self, limit=30, offset=0, *, session=None, relationship="all", query=""):
         with closing(self._connect()) as c:
             c.execute("BEGIN")
@@ -718,6 +731,7 @@ class World:
                 self._save(c, pid, path, private=mode == "solo")
             notices = self._notification_data(c, pid)
             result.update(profile={"id": public_id(pid), "name":player["name"]},
+                          social_counts=self._social_counts(c, pid),
                           flower_date=flower_date(local_now),
                           unread=len(self._unread_notices(c,pid,notices)) + len(announcements.unread(c,pid)))
             return result

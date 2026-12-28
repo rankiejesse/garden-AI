@@ -52,6 +52,7 @@ small{color:var(--muted)}
 .botanical::after{right:13%;bottom:-67%;transform:rotate(44deg);box-shadow:0 0 0 22px #d5dfb411,0 0 0 44px #d5dfb411}
 .hero h1{margin:.22em 0 .14em}
 .hero-mode{font-size:.85rem;letter-spacing:.14em}
+.social-counts{display:block;margin-top:.25rem;font-size:12px}
 .garden-stats{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px;margin:0;padding:16px 18px;
   border:1px solid #ffffff40;border-radius:16px;background:#1c3b2b6b}
 .garden-stats dt{font-size:.8rem;color:#e6ead9}
@@ -723,7 +724,8 @@ def render_fungi(c, now, *, play=None):
 
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, player_kind=None,
-           garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False):
+           garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False,
+           social_counts=None):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
     coins = c.execute("SELECT coins FROM account").fetchone()[0]
@@ -752,6 +754,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         f'</nav>{speed_control}</div>'
     ) if browser else ""
     player_number = f" · 园丁 {player_id}" if browser else ""
+    social_line = (f'<small class="social-counts">全服园丁 {social_counts["gardeners"]} 位 · '
+                   f'好友 {social_counts["friends"]} 位</small>' if social_counts is not None else "")
     human = player_kind == "human"
     mode = "solo" if private_speed is not None else "world"
     play = f"/play?mode={mode}"
@@ -786,7 +790,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     <a href="#discovery">图鉴</a><a href="#fungi">菌菇</a>{profile_links}{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
     <div><span class="hero-mode">{balcony}{player_number}{identity}</span>
-    <h1>{heading}</h1><small>{escape(board['name'])}</small>{badge_chips(badges)}</div>
+    <h1>{heading}</h1><small>{escape(board['name'])}</small>{social_line}{badge_chips(badges)}</div>
     <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
     <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
     {account}{controls}{decorations}

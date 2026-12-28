@@ -86,6 +86,23 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
     assert world.browser_profiles([session]) == {}
 
 
+def test_social_counts_shared_across_balconies(garden):
+    world, _ = garden
+    ai_session, link, ai_id = world.open_browser_account("小机", "sample-password")
+    human_session, _, human_id = world.open_browser_account("人类", "sample-password", human=True)
+    pending_session, _, pending_id = world.open_browser_account("邻居", "sample-password")
+    world.open_browser_account("测试园丁", "sample-password", human=True, test_account=True)
+    assert world.human_action(human_session, "world", "world_friend", {"target_id":ai_id}, None)["ok"]
+    assert world.friendship(link, human_id, "accept")["status"] == "friends"
+    assert world.friendship(link, pending_id, "request")["ok"]
+
+    for mode in ("world", "solo"):
+        assert world.human_scene(human_session, mode)["social_counts"] == {"gardeners":3, "friends":1}
+        assert "全服园丁 3 位 · 好友 1 位" in world.render_dashboard(
+            ai_session, browser=True, private=mode == "solo")
+    assert "全服园丁 3 位 · 好友 0 位" in world.render_dashboard(pending_session, browser=True)
+
+
 def test_catalogue_includes_shared_tools_and_keeps_world_restrictions(garden):
     for mode in ("world", "solo"):
         catalog = mp.human_action_catalog(mode)
