@@ -35,7 +35,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from . import announcements
-from . import fungi, gallery
+from . import fungi, gallery, gifts
 from .fungi_catalog import FUNGI
 from . import guide, release
 from .growth import illustration as plant_illustration
@@ -789,6 +789,8 @@ class World:
                 "world_visit": self.visit, "world_friend": self.friendship,
                 "world_friends": self.friends,
                 "world_gift_flower": lambda actor, **args: self.transfer_flower(actor, kind="gift", **args),
+                "world_gift_items": self.gift_items,
+                "world_gift_item": self.gift_item,
                 "world_steal_flower": lambda actor, **args: self.transfer_flower(actor, kind="steal", **args),
                 "world_steal_fungus": self.steal_fungus,
                 "world_water_friend": lambda actor, **args: self.help(actor, kind="water", **args),
@@ -1032,19 +1034,23 @@ class World:
             a=self._actor(c,token)['id'];rows=c.execute('''SELECT p.id AS player_id,p.name,f.accepted,f.requester FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END WHERE f.a=? OR f.b=?''',(a,a,a)).fetchall()
             return dict(ok=True,friends=[dict(player_id=public_id(r['player_id']),name=r['name'],status='friends' if r['accepted'] else 'sent' if r['requester']==a else 'received') for r in rows])
 
-    def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id):
+    def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id,*,status="inventory"):
         # A dead, uprooted archival parent retains exact traits for ordinary flower
         # tools. It is not a growable plant, visible pot, or discovered cultivar.
-        require(storage.storage(local,now)['available']>=1,'接收方仓库空间不足，花朵未转移')
+        if status == "inventory":
+            require(storage.storage(local,now)['available']>=1,'接收方仓库空间不足，花朵未转移')
         local.execute("INSERT OR IGNORE INTO pots(id,item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm) VALUES(-1,'received_archive',0,0,100,0,-10000,-10000)")
         pid=local.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,alive,uprooted,stage) VALUES(?,?,?,?,0,1,'dead')",(flower['species_id'],HIDDEN_POT,flower['harvested_at'],now.isoformat())).lastrowid
         local.execute('INSERT INTO cultivars VALUES(?,?,?,?,?,?,NULL,NULL)',(pid,SPECIES[flower['species_id']]['name'],*traits))
         local.execute('INSERT INTO received_flower_origins VALUES(?,?,?,?,?,?)',(pid,source_name,source_id,kind,sender_name,now.isoformat()))
-        fid=local.execute('INSERT INTO flowers(plant_id,species_id,harvested_at,score,freshness) VALUES(?,?,?,?,?)',(pid,flower['species_id'],flower['harvested_at'],flower['score'],flower['freshness'])).lastrowid
+        fid=local.execute('INSERT INTO flowers(plant_id,species_id,harvested_at,score,freshness,status) VALUES(?,?,?,?,?,?)',
+                          (pid,flower['species_id'],flower['harvested_at'],flower['score'],flower['freshness'],status)).lastrowid
         return dict(flower_id=fid,species_id=flower['species_id'],color=traits[0],score=fresh(flower,now)['score'],source_garden=source_name,from_garden=sender_name,discovery_unlocked=False)
 
-    def transfer_flower(self,token,target_id,kind,flower_id=None,plant_id=None,request_id=None):
+    def transfer_flower(self,token,target_id,kind,flower_id=None,plant_id=None,request_id=None,note=""):
         require(kind in ('gift','steal'),'无效转移方式')
+        note=note.strip()
+        require(len(note)<=300,"赠语不能超过300字")
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
             actor=self._actor(c,token);other=self._target(c,target_id,actor['id']);pid=actor['id'];target_id=other['id']
             def execute():
@@ -1061,6 +1067,7 @@ class World:
                     if kind=='gift':
                         row=local.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'",(flower_id,)).fetchone()
                         require(row is not None and fresh(row,now)['score']>0,'鲜花不存在、已使用或已枯萎')
+                        require(not gifts.flower_is_gift(local,row),"收到的礼物不能转赠")
                         flower=dict(row);local.execute("UPDATE flowers SET status='gifted' WHERE id=?",(flower_id,))
                     else:
                         row=local.execute('SELECT * FROM plants WHERE id=? AND alive=1 AND uprooted=0',(plant_id,)).fetchone()
@@ -1081,9 +1088,96 @@ class World:
                     result=self._receive(local,now,flower,traits,source_name,sender['name'],kind,source_id)
                 with self._using(c,now,dst):self._record_sales(c,now,recipient['id'])
                 self._save(c,sender['id'],src);self._save(c,recipient['id'],dst)
+                if note:
+                    result["note"]=note
                 self._log(c,now,pid,target_id,kind,flower['id'],result)
                 return dict(ok=True,**result)
-            return self._once(c,pid,request_id,json_safe([kind,target_id,flower_id,plant_id]),execute)
+            signature=[kind,target_id,flower_id,plant_id]
+            return self._once(c,pid,request_id,json_safe(signature+[note] if note else signature),execute)
+
+    def gift_items(self,token):
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            pid=self._actor(c,token)["id"]
+            path=self._load(c,now,pid,folder)
+            with self._using(c,now,path),db.connect() as local:
+                return {"ok":True,"items":gifts.choices(local,now)}
+
+    def gift_item(self,token,target_id,item_kind,item_id,quantity=1,note="",request_id=None):
+        require(item_kind in gifts.KINDS,"未知礼物类别")
+        require(type(quantity) is int and quantity>0 and (item_kind=="honey" or quantity==1),"礼物数量无效")
+        note=note.strip()
+        require(len(note)<=300,"赠语不能超过300字")
+        if item_kind=="flower":
+            require(item_id.isascii() and item_id.isdecimal() and len(item_id)<=12,"鲜花编号无效")
+            return self.transfer_flower(token,target_id,"gift",int(item_id),request_id=request_id,note=note)
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token)
+            other=self._target(c,target_id,actor["id"])
+            pid,target=actor["id"],other["id"]
+
+            def execute():
+                self._require_friend(c,pid,target)
+                source=self._load(c,now,pid,folder)
+                destination=self._load(c,now,target,folder)
+                with db.using_database(source),db.connect() as src, db.using_database(destination),db.connect() as dst:
+                    item=next((row for row in gifts.choices(src,now)
+                               if row["kind"]==item_kind and row["item_id"]==item_id),None)
+                    require(item is not None and quantity<=item["quantity"],"礼物不可赠送、已过期或数量不足")
+                    if item_kind=="honey":
+                        src.execute("UPDATE bee_honey_stock SET quantity=quantity-? WHERE honey_type=?",(quantity,item_id))
+                        dst.execute("""INSERT INTO bee_honey_stock(honey_type,quantity) VALUES(?,?)
+                            ON CONFLICT(honey_type) DO UPDATE SET quantity=quantity+excluded.quantity""",(item_id,quantity))
+                        dst.execute("""INSERT INTO received_honey VALUES(?,?)
+                            ON CONFLICT(honey_type) DO UPDATE SET quantity=quantity+excluded.quantity""",(item_id,quantity))
+                        received=item_id
+                    else:
+                        received=self._gift_arrangement(src,dst,now,actor["name"],item_kind,int(item_id))
+                self._save(c,pid,source)
+                self._save(c,target,destination)
+                detail={"item_kind":item_kind,"name":item["name"],"quantity":quantity,
+                        "received_id":received,"note":note}
+                self._log(c,now,pid,target,"gift_item",None,detail)
+                return {"ok":True,**detail}
+
+            return self._once(c,pid,request_id,json_safe(["gift_item",target,item_kind,item_id,quantity,note]),execute)
+
+    def _gift_arrangement(self,src,dst,now,sender,kind,key):
+        fresh_bouquet=kind=="bouquet"
+        if fresh_bouquet:
+            require(storage.storage(dst,now)["available"]>=1,"接收方仓库空间不足，花束未转移")
+            item=src.execute("SELECT * FROM bouquets WHERE id=?",(key,)).fetchone()
+            received=dst.execute("""INSERT INTO bouquets(created_at,score,market_price,actual_price,recipe_id,recipe_name)
+                VALUES(?,?,?,?,?,?)""",tuple(item[k] for k in ("created_at","score","market_price","actual_price","recipe_id","recipe_name"))).lastrowid
+            stems=gifts.bouquet_stems(src,key)
+            src.execute("UPDATE bouquets SET status='gifted' WHERE id=?",(key,))
+        elif kind=="dried_bouquet":
+            item=src.execute("SELECT name,created FROM keepsakes WHERE id=?",(key,)).fetchone()
+            received=dst.execute("INSERT INTO keepsakes(name,created) VALUES(?,?)",tuple(item)).lastrowid
+            stems=gifts.dried_stems(src,key)
+            src.execute("DELETE FROM keepsake_stems WHERE keepsake_id=?",(key,))
+            src.execute("DELETE FROM keepsakes WHERE id=?",(key,))
+        else:
+            stems=src.execute("""SELECT d.id AS dried_id,d.preserved_at,d.dedication,d.image_url,f.*
+                FROM dried_flowers d JOIN flowers f ON f.id=d.flower_id WHERE d.id=?""",(key,)).fetchall()
+        for stem in stems:
+            traits=genes(src,stem["plant_id"])
+            origin=src.execute("SELECT * FROM received_flower_origins WHERE plant_id=?",(stem["plant_id"],)).fetchone()
+            flower=self._receive(dst,now,stem,traits,origin["source_garden"] if origin else sender,sender,
+                                 "gift",origin["source_flower_id"] if origin else stem["id"],
+                                 status="in_bouquet" if fresh_bouquet else "dried")["flower_id"]
+            if fresh_bouquet:
+                dst.execute("INSERT INTO bouquet_flowers VALUES(?,?)",(received,flower))
+                dst.execute("UPDATE flowers SET bouquet_id=? WHERE id=?",(received,flower))
+            else:
+                dried=dst.execute("""INSERT INTO dried_flowers(flower_id,preserved_at,dedication,image_url)
+                    VALUES(?,?,?,?)""",(flower,stem["preserved_at"],stem["dedication"],stem["image_url"])).lastrowid
+                src.execute("DELETE FROM dried_flowers WHERE id=?",(stem["dried_id"],))
+                if kind=="dried_bouquet":
+                    dst.execute("INSERT INTO keepsake_stems VALUES(?,?)",(dried,received))
+                else:
+                    received=dried
+            src.execute("UPDATE flowers SET status='gifted' WHERE id=?",(stem["id"],))
+        return received
 
     @staticmethod
     def _theft_on_cooldown(c,now,actor,kind):
@@ -1265,7 +1359,7 @@ class World:
             (pid, pid, pid),
         ).fetchall()
         pending = [{"name": row["name"], "player_id": public_id(row["id"])} for row in requests]
-        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "message"))["events"]
+        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message"))["events"]
                  if not event["detail"].get("deleted")]
         return pending, inbox
 
@@ -1462,9 +1556,20 @@ def world_friends(player_key:str)->dict:
     return response(world().friends,player_key)
 
 @mcp.tool()
-def world_gift_flower(player_key:str,target_id:str|int,flower_id:int,request_id:str|None=None)->dict:
+def world_gift_flower(player_key:str,target_id:str|int,flower_id:int,request_id:str|None=None,note:str="")->dict:
     """送好友一朵库存鲜花，保留原始花色、评分与来源；不解锁花色图鉴。"""
-    return response(world().transfer_flower,player_key,target_id,'gift',flower_id,None,request_id)
+    return response(world().transfer_flower,player_key,target_id,'gift',flower_id,None,request_id,note)
+
+@mcp.tool()
+def world_gift_items(player_key:str)->dict:
+    """列出当前可以送给好友的库存礼物，排除收到的礼物和过期物品。"""
+    return response(world().gift_items,player_key)
+
+@mcp.tool()
+def world_gift_item(player_key:str,target_id:str|int,item_kind:str,item_id:str,quantity:int=1,
+                    note:str="",request_id:str|None=None)->dict:
+    """赠送好友礼物，可附最多300字赠语。用品类及编号以 world_gift_items 为准；收到的礼物不能转赠。"""
+    return response(world().gift_item,player_key,target_id,item_kind,item_id,quantity,note,request_id)
 
 @mcp.tool()
 def world_steal_flower(player_key:str,target_id:str|int,plant_id:int,request_id:str|None=None)->dict:
@@ -1531,7 +1636,7 @@ def world_mist_fungus_friend(player_key: str, target_id: str | int, box_id: int,
 
 SOCIAL_ACTIONS = (
     "world_calendar", "world_gardens", "world_visit", "world_friend", "world_friends",
-    "world_gift_flower", "world_steal_flower", "world_steal_fungus", "world_water_friend", "world_feed_friend",
+    "world_gift_flower", "world_gift_item", "world_gift_items", "world_steal_flower", "world_steal_fungus", "world_water_friend", "world_feed_friend",
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
     "world_delete_message", "world_market", "world_gallery", "world_mist_fungus_friend",
 )

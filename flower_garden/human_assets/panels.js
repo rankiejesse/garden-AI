@@ -136,7 +136,9 @@ function flowerActions(g,f){
       const result=await g.api('act',{}, {action:'world_friends',args:{},nonce:crypto.randomUUID().replaceAll('-','')});
       const friends=result.friends.filter(friend=>friend.status==='friends');
       if(!friends.length){g.show('赠花',g.notice('先添加好友。'));return;}
-      g.form('赠送鲜花',g.field('收花人',g.select('target',friends.map(fr=>[fr.player_id,fr.name]))),'world_gift_flower',v=>({target_id:v.target,flower_id:f.id}),{confirm:'确认赠送'});
+      g.form('赠送鲜花',g.field('收花人',g.select('target',friends.map(fr=>[fr.player_id,fr.name])))+
+        g.field('赠语（选填）',g.textarea('note',300)),'world_gift_flower',
+        v=>({target_id:v.target,flower_id:f.id,note:v.note}),{confirm:'确认赠送'});
     }):'')+'</div>'+g.notice('散花可用于花束、订单或花展。'));
 }
 function fill(g,pot,soilId){

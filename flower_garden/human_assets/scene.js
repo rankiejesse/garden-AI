@@ -31,16 +31,18 @@ export function renderScene(g, visitor=null){
   const scene=(d.layout.objects||[]).map(object=>{
     const heading={pot:'花盆',fungus:'菌菇培养箱',hive:'蜂箱'}[object.type];
     const label=heading+(object.type!=='hive'?' '+object.id:'');
-    const color=targets.find(plant=>plant.pot_id===object.id&&plant.flower_count>0)?.color;
+    const color=object.type==='pot'?targets.find(plant=>plant.pot_id===object.id&&plant.flower_count>0)?.color:null;
     const palette={'红色':'#b64447','黄色':'#b8770c','蓝色':'#487bb2','紫色':'#875488','粉色':'#c8688c','白色':'#6f8877'};
     let controls=g.button(icon(object,targets),()=>visitor?visitorObject(g,d,object):object.type==='pot'?care(g,object.id):object.type==='fungus'?fungus(g,object.id):equipment(g,'hive'));
-    controls=controls.replace('class=""','class="plot-object '+object.type+(object.height?' hanging':'')+'" style="'+position(object,d.layout.display_side||d.layout.side)+(palette[color]?';box-shadow:inset 0 -5px '+palette[color]:'')+'" aria-label="'+g.esc(label)+'"');
+    const side=d.layout.display_side||d.layout.side;
+    const layer=2+Math.round(((object.y+object.width)/side)*100)+(object.height?101:0);
+    controls=controls.replace('class=""','class="plot-object '+object.type+(object.height?' hanging':'')+'" style="'+position(object,side)+';z-index:'+layer+(palette[color]?';--flower-accent:'+palette[color]:'')+'" aria-label="'+g.esc(label)+'"');
     const inhabitants=object.type==='pot'?targets.filter(plant=>plant.pot_id===object.id&&plant.icon):[];
     const culture=object.type==='fungus'?(d.fungi||[]).find(box=>box.box_id===object.id):null;
     if(inhabitants.length){
       const pictures=inhabitants.map(plant=>'<img alt="" src="data:image/svg+xml;base64,'+g.esc(plant.icon)+'">').join('');
       controls=controls.replace('>'+icon(object,targets)+'</button>',
-        '><span class="pot-canopy" style="--columns:'+Math.ceil(Math.sqrt(inhabitants.length))+'">'+pictures+'</span>'+
+        '><span class="pot-canopy" style="--columns:'+Math.ceil(Math.sqrt(inhabitants.length))+';--rows:'+Math.ceil(inhabitants.length/Math.ceil(Math.sqrt(inhabitants.length)))+'">'+pictures+'</span>'+
         (inhabitants.length>1?'<small class="pot-count" aria-label="'+inhabitants.length+' 株">'+inhabitants.length+'</small>':'')+'</button>');
     } else if(culture?.icon){
       controls=controls.replace('>'+icon(object,targets)+'</button>',

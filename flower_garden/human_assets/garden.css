@@ -52,3 +52,7 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 .art-tile span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plant-swipe{touch-action:pan-y;user-select:none}
 .plot-edge.legal-edge{border:2px dashed #a3622e}
+.plot{isolation:isolate}.plot-object{grid-template:minmax(0,1fr)/minmax(0,1fr)}
+.plot-object.pot{border-bottom-color:var(--flower-accent,#ac8d6e)}
+.pot-canopy{grid-template-rows:repeat(var(--rows,1),minmax(0,1fr));min-height:0}
+.pot-count{z-index:1;pointer-events:none}.art-mounted{color:#436748}

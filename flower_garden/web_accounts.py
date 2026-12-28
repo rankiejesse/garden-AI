@@ -477,7 +477,9 @@ def register_pages(mcp, world, world_error):
 
     @mcp.custom_route("/market", methods=["GET"])
     async def market_page(request: Request):
-        return HTMLResponse(render_market(await run(world().market)),headers=HEADERS)
+        kind=request.query_params.get("kind","")
+        query=request.query_params.get("q","").strip()[:60]
+        return HTMLResponse(render_market(await run(world().market),kind,query),headers=HEADERS)
 
     @mcp.custom_route("/gardeners", methods=["GET"])
     async def gardeners(request: Request):

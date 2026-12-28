@@ -358,14 +358,22 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
     )
 
 
-def render_market(market):
+def render_market(market,kind="",query=""):
+    filters="".join(
+        f'<a href="/market?{escape(urlencode({"kind":key,"q":query}))}"'
+        f'{" aria-current=page" if kind==key else ""}>{label}</a>'
+        for key,label in (("","全部"),("flower","鲜花"),("fungus","菌菇"),("honey","蜂蜜"))
+    )
     rows="".join(
         f'<article><b>{escape(item["name"])}</b>'
         f'<small class="social-counts" style="color:#835626">{item["market_price"]:g} 花币</small>'
         f'<small class="social-counts">近七花历日售出 {item["sold_last_7_days"]}</small></article>'
         for item in market["items"]
+        if (not kind or item["item_id"].startswith(kind+":")) and query.casefold() in item["name"].casefold()
     )
-    return badge_page("世界市场",f'<section class="shop-grid">{rows}</section>',
+    search=(f'<form action="/market"><input type="hidden" name="kind" value="{escape(kind)}">'
+            f'<input name="q" aria-label="搜索行情" placeholder="搜索行情" value="{escape(query)}"><button>搜索</button></form>')
+    return badge_page("世界市场",f'<nav class="balcony-switch">{filters}</nav>{search}<section class="shop-grid">{rows or "没有符合条件的商品。"}</section>',
                       hero_link='<a class="hero-link" href="/">返回阳台</a>')
 
 
@@ -577,7 +585,7 @@ def render_public_gallery(showcase):
 
 
 VISITOR_ACTIONS = {
-    "visit": "来访", "gift": "赠送鲜花", "steal": "摘走鲜花", "steal_fungus": "摘走菌菇",
+    "visit": "来访", "gift": "赠送鲜花", "gift_item": "赠送礼物", "steal": "摘走鲜花", "steal_fungus": "摘走菌菇",
     "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言", "fungus_help":"帮菌包补水",
 }
 
@@ -587,9 +595,11 @@ def visitor_detail(event):
     kind = event["kind"]
     if kind == "message":
         return "留言已删除" if detail.get("deleted") else detail.get("body") or ""
+    if kind == "gift_item":
+        return " · ".join(filter(None,(f'{detail["name"]} × {detail["quantity"]}',detail.get("note"))))
     if kind in ("gift", "steal"):
         species = SPECIES.get(detail.get("species_id"), {}).get("name", "")
-        return " · ".join(filter(None, (species, detail.get("color"))))
+        return " · ".join(filter(None, (species, detail.get("color"),detail.get("note"))))
     if kind == "water" and "water_ml" in detail:
         return f'植株 #{detail["plant_id"]} · {detail["water_ml"]:g} mL'
     return ""

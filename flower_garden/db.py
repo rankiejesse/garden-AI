@@ -153,6 +153,9 @@ CREATE TABLE IF NOT EXISTS received_flower_origins (
  source_garden TEXT NOT NULL, source_flower_id INTEGER NOT NULL, transfer_kind TEXT NOT NULL,
  sender_garden TEXT NOT NULL, received_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS received_honey (
+ honey_type TEXT PRIMARY KEY, quantity INTEGER NOT NULL CHECK(quantity>=0)
+);
 CREATE TABLE IF NOT EXISTS dried_flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  flower_id INTEGER NOT NULL UNIQUE REFERENCES flowers(id),

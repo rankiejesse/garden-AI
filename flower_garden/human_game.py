@@ -151,4 +151,9 @@ def snapshot(conn, now, status, *, mode, speed):
             "bees":status["bees"], "irrigation":status["irrigation"], "facility":status["facility"],
             "board":board, "facility_plans":server.FLOWERHOUSE_TIERS, "art":art, "frames":frames, "albums":albums+1,
             "collection":discovery.summary(conn), "storage_plans":storage.RENT,
-            "dried":[dict(row) for row in conn.execute("SELECT id,dedication FROM dried_flowers ORDER BY id DESC")]}
+            "dried":[dict(row) for row in conn.execute("""SELECT d.id,d.dedication,f.species_id FROM dried_flowers d
+                JOIN flowers f ON f.id=d.flower_id WHERE d.id NOT IN (SELECT dried_id FROM keepsake_stems)
+                ORDER BY d.id DESC""")],
+            "keepsakes":[dict(row) for row in conn.execute("""SELECT k.*,
+                (SELECT count(*) FROM keepsake_stems s WHERE s.keepsake_id=k.id) AS stems
+                FROM keepsakes k ORDER BY k.id DESC""")]}

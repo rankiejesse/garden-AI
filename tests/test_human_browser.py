@@ -126,6 +126,7 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="确认装裱").click()
         page.get_by_role("dialog").wait_for(state="hidden")
         assert world.public_gallery("0000",2)["frames"][0]["mime_type"]=="image/svg+xml"
+        assert page.get_by_role("button",name="我的第一张画").get_by_text("已装裱",exact=False).is_visible()
         page.get_by_role("button",name="成就与徽章").click()
         page.get_by_text("未获得的成就").click()
         assert page.locator(".badge-progress progress").count()>0
@@ -145,7 +146,9 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         browser.close()
 
 
-def test_browser_fungi_and_neighbors(live_garden):
+def test_browser_fungi_and_neighbors(live_garden,tmp_path):
+    from flower_garden import db
+
     base,world=live_garden
     _,ai,ai_id=world.open_browser_account("邻居小机","example-password")
     session,_,human=world.open_browser_account("菌菇小院","example-password",human=True)
@@ -154,6 +157,12 @@ def test_browser_fungi_and_neighbors(live_garden):
     assert world.call(ai,"buy_item",{"item_id":"seed_marigold"})["ok"]
     assert world.call(ai,"plant_seed",{"pot_id":pot,"species_id":"marigold"})["ok"]
     world.friendship(ai,human)
+    with world._transaction() as (c,now):
+        pid=int(human)+1
+        path=world._load(c,now,pid,tmp_path)
+        with db.using_database(path),db.connect() as local:
+            local.execute("INSERT INTO bee_honey_stock VALUES('wildflower',2,2)")
+        world._save(c,pid,path)
     with playwright.sync_playwright() as run:
         browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME"))
         page=browser.new_page(viewport={"width":412,"height":870},is_mobile=True,has_touch=True)
@@ -164,12 +173,24 @@ def test_browser_fungi_and_neighbors(live_garden):
         page.get_by_role("button",name="登录").click()
         page.get_by_role("heading",name="我的阳台").wait_for()
         page.get_by_role("button",name="邻居",exact=True).click()
+        page.get_by_role("button",name="市场行情").click()
+        page.get_by_role("button",name="菌菇",exact=True).click()
+        assert page.get_by_role("dialog").get_by_role("heading",name="夜光小菇").is_visible()
+        assert page.get_by_role("dialog").get_by_role("heading",name="百花蜜").count()==0
+        page.get_by_role("button",name="关闭",exact=True).click()
         page.get_by_text("好友申请 · 1").wait_for()
         page.get_by_role("button",name="接受",exact=True).first.click()
         page.get_by_role("button",name="接受好友申请",exact=True).click()
         page.get_by_text("好友申请 · 0").wait_for()
         page.get_by_role("button",name="串门",exact=True).click()
         page.get_by_role("heading",name="邻居小机的阳台").wait_for()
+        page.get_by_role("button",name="送礼",exact=True).click()
+        page.locator("dialog [name=item]").select_option("wildflower")
+        page.locator("dialog textarea").fill("愿你今天甜甜的")
+        page.locator("dialog form [type=submit]").click()
+        page.get_by_role("button",name="确认赠送",exact=True).click()
+        page.get_by_role("dialog").wait_for(state="hidden")
+        assert world.notifications(ai)["events"][0]["detail"]["note"]=="愿你今天甜甜的"
         neighbor_pot = page.get_by_role("button",name="花盆 1",exact=True)
         assert neighbor_pot.locator("img").get_attribute("src").startswith("data:image/svg+xml;base64,")
         neighbor_pot.click()
@@ -253,6 +274,7 @@ def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
         page.goto(base+"/garden")
         page.get_by_role("button",name="花盆 1",exact=True).wait_for()
         assert page.locator(".pot-canopy img").count()==2
+        assert page.locator(".pot-canopy").evaluate("(el) => [...el.querySelectorAll('img')].every(img => img.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1)")
         assert page.get_by_role("button",name="菌菇培养箱 1",exact=True).locator("img").count()==1
         page.get_by_role("button",name="花盆 1",exact=True).click()
         assert page.locator("dialog .growth-picture").count()==2

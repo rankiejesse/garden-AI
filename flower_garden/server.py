@@ -612,6 +612,8 @@ def sell_honey(honey_type: str,quantity: int=1) -> dict:
         changed=c.execute("UPDATE bee_honey_stock SET quantity=quantity-? WHERE honey_type=? AND quantity>=?",
                          (quantity,honey_type,quantity)).rowcount
         if not changed:return {"ok":False,"error":"库存蜂蜜不足"}
+        c.execute("""UPDATE received_honey SET quantity=min(quantity,
+            (SELECT quantity FROM bee_honey_stock WHERE honey_type=?)) WHERE honey_type=?""",(honey_type,honey_type))
         item=catalog[honey_type]
         from .engine import honey_market_revenue
         revenue=honey_market_revenue(honey_type,item["price"],quantity)
