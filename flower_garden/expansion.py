@@ -1,4 +1,7 @@
 """Permanent balcony extensions. Each save owns its purchases independently."""
+import sqlite3
+
+
 TIERS = (
     {"tier": 1, "name": "阳台外围第一层", "price": 3000, "area_m2": 2, "load_kg": 40},
     {"tier": 2, "name": "阳台外围第二层", "price": 7000, "area_m2": 4, "load_kg": 80},
@@ -13,7 +16,7 @@ CREATE TABLE IF NOT EXISTS balcony_expansions (
 
 
 def status(conn):
-    has_table = conn.execute(
+    has_table = isinstance(conn, sqlite3.Connection) and conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='balcony_expansions'"
     ).fetchone()
     purchased = dict(conn.execute("SELECT tier,purchased_at FROM balcony_expansions")) if has_table else {}
