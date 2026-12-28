@@ -24,6 +24,8 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
     assert world.valid_mcp_link(link)
     page = client.get("/register")
     assert 'name="human"' in page.text
+    assert '你要创建人类账号吗？' in page.text
+    assert '勾选后创建人类园丁账号；不勾选则创建 AI 园丁账号，并生成 MCP 连接链接。' in page.text
     assert not re.search(r'<input[^>]*name="human"[^>]*checked', page.text)
     result = client.post("/register", data={"name":"人类园丁", "password":"sample-password", "human":"yes"})
     assert "人类园丁注册成功" in result.text and "/mcp?token=" not in result.text

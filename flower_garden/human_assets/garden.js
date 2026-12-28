@@ -23,7 +23,8 @@ function saveNavigation(){
   const {tab,shopGroup,shopQuery,bagGroup,neighbors}=state;
   try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors})); } catch {}
 }
-let callbacks = new Map(), counter = 0;
+let callbacks = new Map(), counter = 0, rendering = false;
+if(root.dataset.tab==="neighbors")state.tab="neighbors";
 const id = callback => {const key=String(++counter);callbacks.set(key,callback);return key;};
 const button = (label, callback, options={}) =>
   '<button type="button" class="'+esc(options.style||'')+'" data-call="'+id(callback)+'"'+
@@ -65,9 +66,15 @@ function show(title, html, setup) {
 async function refresh() {state.data=await api('scene');await render();}
 async function perform(action,args,request=nonce(),onSuccess) {
   const result=await api('act',{}, {action,args,nonce:request});
-  if (action==='world_visit') {state.visit=result;close();await render();}
+  if (action==='world_visit') {state.tab='neighbors';state.visit=result;await render();}
   else {
-    close();
+    if(state.visit&&state.visit.player_id===args.target_id){
+      const visit=state.visit, plant=visit.plants.find(row=>row.id===args.plant_id);
+      if(action==='world_water_friend'&&plant){plant.water=result.water;visit.interaction.watered.push(plant.id);}
+      if(action==='world_steal_flower'&&plant){plant.flower_count=Math.max(0,plant.flower_count-1);visit.interaction.already_picked=true;}
+      if(action==='world_mist_fungus_friend')visit.interaction.misted.push(args.box_id);
+      if(action==='world_feed_friend')visit.interaction.fed=true;
+    }
     await refresh();
     toast('操作完成');
     if(onSuccess) onSuccess(result);
@@ -109,10 +116,24 @@ function countdown(target) {
   const estimate=state.data.speed>0 ? '约现实 '+num(Math.ceil(hours*60/state.data.speed))+' 分钟' : '已暂停';
   return '花历剩 '+num(hours)+' 小时 · '+estimate;
 }
+function clearVisitLink(){
+  const url=new URL(location.href);
+  if(url.searchParams.has("visit")||url.searchParams.has("tab")){
+    url.searchParams.delete("visit");url.searchParams.delete("tab");
+    history.replaceState(null,"",url);
+  }
+}
 const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,
-  go:async tab=>{state.tab=tab;state.visit=null;saveNavigation();await render();window.scrollTo(0,0);},
+  go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();window.scrollTo(0,0);},
   update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
 async function render(){
+  if(rendering)return;
+  rendering=true;
+  root.setAttribute("aria-busy","true");
+  try {await renderPage();}
+  finally {rendering=false;root.removeAttribute("aria-busy");}
+}
+async function renderPage(){
   const d=state.data;if(!d)return;
   saveNavigation();
   callbacks=new Map();
@@ -157,7 +178,11 @@ root.addEventListener('click',async event=>{
   const closeButton=event.target.closest('[data-close]');
   if(closeButton){close();return;}
   const control=event.target.closest('[data-call]');
-  if(!control||control.disabled)return;
+  if(rendering||!control||control.disabled)return;
   try{await callbacks.get(control.dataset.call)?.(control);}catch(error){toast(error.message);}
 });
-refresh().catch(error=>{root.textContent=error.message;});
+refresh().then(async()=>{
+  if(!root.dataset.visit)return;
+  try {await perform("world_visit",{target_id:root.dataset.visit});}
+  catch(error){toast(error.message);}
+}).catch(error=>{root.textContent=error.message;});

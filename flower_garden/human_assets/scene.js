@@ -31,9 +31,10 @@ export function renderScene(g, visitor=null){
   }).join('');
   const zoom=g.button('放大',button=>{const plot=button.closest('.scene').querySelector('.plot');const k=Math.min(3,Number(plot.dataset.zoom||1)+.25);plot.dataset.zoom=k;plot.style.width=(100*k)+'%';})+
     g.button('缩小',button=>{const plot=button.closest('.scene').querySelector('.plot');const k=Math.max(1,Number(plot.dataset.zoom||1)-.25);plot.dataset.zoom=k;plot.style.width=(100*k)+'%';});
+  const empty=visitor&&!scene?g.notice('对方的阳台还没有摆放物品。'):'';
   const build=visitor?'':g.button('摆放物品',()=>placementChooser(g),{style:'primary'});
   return '<section class="scene stack"><div class="row spread"><h2 class="section-title">'+g.esc(visitor?visitor.name+'的阳台':'我的阳台')+'</h2><div class="row">'+zoom+build+'</div></div>'+
-    '<div class="plot-scroll" tabindex="0" aria-label="可滚动的阳台平面图"><div class="plot">'+scene+'</div></div></section>';
+    '<div class="plot-scroll" tabindex="0" aria-label="可滚动的阳台平面图"><div class="plot">'+scene+'</div></div>'+empty+'</section>';
 }
 function placementChooser(g){
   const d=g.state.data;
@@ -94,7 +95,7 @@ function visitorObject(g,d,object){
   const limits=d.interaction||{};
   if(object.type==='pot'){
     const rows=d.plants.filter(plant=>plant.pot_id===object.id);
-    g.show('邻居的花盆',rows.map(plant=>'<article class="card"><h3>'+g.esc(plant.name)+'</h3><p>水分 '+g.num(plant.water)+'% · '+plant.flower_count+' 朵花</p><div class="row">'+
+    g.show('邻居的花盆',!rows.length?g.notice('这个花盆还没有种植。'):rows.map(plant=>'<article class="card"><h3>'+g.esc(plant.name)+'</h3><p>水分 '+g.num(plant.water)+'% · '+plant.flower_count+' 朵花</p><div class="row">'+
       g.button(limits.watered?.includes(plant.id)?'今天已浇过':plant.water>=75?'水分充足':'帮忙浇水',()=>g.simple('帮忙浇水','world_water_friend',{target_id,plant_id:plant.id},{note:'同一株每天最多一次。'}),{disabled:!friends||plant.water>=75||limits.watered?.includes(plant.id)})+
       g.button(limits.already_picked?'今天已摘过':'摘一朵花',()=>g.simple('摘一朵花','world_steal_flower',{target_id,plant_id:plant.id},{confirm:'确认摘花',note:'全服每天最多成功一次。'}),{disabled:!friends||!plant.flower_count||limits.already_picked})+'</div></article>').join('')+
       (!friends?g.notice('成为好友后可以互助。'):''));
@@ -103,6 +104,6 @@ function visitorObject(g,d,object){
     const active=['mycelium','primordia','fruiting'].includes(box?.stage);
     g.show(box?.name||'菌菇培养箱',g.notice(box?.stage_label||'空箱')+g.button(limits.misted?.includes(object.id)?'今天已补过水':'帮忙补水',()=>g.simple('帮忙补水','world_mist_fungus_friend',{target_id,box_id:object.id},{note:'每个培养箱每天最多帮忙一次。'}),{disabled:!friends||!active||limits.misted?.includes(object.id)})+(!friends?g.notice('成为好友后可以互助。'):!active?g.notice('当前阶段无需访客补水。'):''));
   }else{
-    g.show('邻居的蜂箱',g.button('帮忙喂蜂',()=>g.simple('帮忙喂蜂','world_feed_friend',{target_id},{note:'符合条件时，消耗自己背包中的一份养蜂糖。'}),{disabled:!friends||!d.bees_active}));
+    g.show('邻居的蜂箱',g.button(limits.fed?'刚帮过忙':'帮忙喂蜂',()=>g.simple('帮忙喂蜂','world_feed_friend',{target_id},{note:'符合条件时，消耗自己背包中的一份养蜂糖。'}),{disabled:!friends||!d.bees_active||limits.fed}));
   }
 }

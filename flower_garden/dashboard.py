@@ -220,6 +220,9 @@ button:hover{background:#1d3f2d}
 .auth-content{padding:clamp(22px,4.5vw,48px);min-width:0}
 .auth-content h1{font-size:clamp(26px,4vw,42px);margin:0 0 16px}
 .auth-content h2{font-size:1.3rem}
+.register-kind{margin:.6rem 0}.register-kind label{display:flex;align-items:center;gap:.45rem;margin-bottom:.3rem}
+.register-kind input[type=checkbox]{width:auto;margin:0}
+.register-kind small{display:block;font-size:12px;color:#666;line-height:1.5}
 .auth-content p,.auth-content nav{margin:12px 0;color:var(--muted)}
 .auth-nav{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.88rem}
 .auth-content [role=alert]{color:#8e3628;background:#f6e8df;padding:8px 12px;border-radius:8px}
@@ -335,7 +338,7 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
         f'<small>#{escape(garden["player_id"])} · {"人类" if garden.get("kind") == "human" else "AI"}园丁</small>'
         f'{badge_chips(garden["badges"])}</div>'
         f'<a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a>'
-        + (f'<a href="/play?mode=world&amp;action=world_visit&amp;target_id={escape(garden["player_id"])}">串门</a>'
+        + (f'<a href="/garden?visit={escape(garden["player_id"])}">串门</a>'
            if human else "") + "</article>" for garden in gardens
     ) or '<article class="empty-state">没有符合条件的园丁。</article>'
     links = []

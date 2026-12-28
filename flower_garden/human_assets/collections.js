@@ -9,10 +9,15 @@ export async function neighbors(g){
   const d=g.state.data;
   if(g.state.visit){
     const visit=g.state.visit;
+    const isFriend=visit.interaction?.friend;
     visit.relationship=g.state.relations?.find(row=>row.player_id===visit.player_id)?.status;
-    return '<div class="row">'+g.button('返回园丁名录',()=>{g.state.visit=null;return g.update();})+
+    return '<div class="row">'+g.button('返回园丁名录',()=>g.go('neighbors'))+
       g.button('留言',()=>g.form('给 '+visit.name+' 留言',g.field('留言',g.textarea('body',300)),'world_leave_message',v=>({target_id:visit.player_id,body:v.body})))+
-      g.link('欣赏画廊','/gallery/'+visit.player_id)+'</div>'+renderScene(g,visit);
+      (isFriend?g.button('赠花',()=>gift(g,visit.player_id,visit.name)):
+        g.button('添加好友',()=>g.simple('添加 '+visit.name+' 为好友','world_friend',{target_id:visit.player_id,action:'request'}),
+          {disabled:['sent','received'].includes(visit.relationship)}))+
+      g.link('欣赏画廊','/gallery/'+visit.player_id)+'</div>'+
+      (!isFriend?g.notice('访客可以欣赏阳台和留言；成为好友后可以互助。'):'')+renderScene(g,visit);
   }
   const lookup=await g.api('neighbors',g.state.neighbors);
   g.state.relations=lookup.relations;
@@ -31,7 +36,7 @@ export async function neighbors(g){
   const people=directories.map(person=>card(g,person.name,g.notice('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
     ' · '+(relationNames[relationMap.get(person.player_id)]||'非好友'))+
     (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
-    '<div class="row neighbor-actions">'+g.button('串门',()=>g.perform('world_visit',{target_id:person.player_id}))+
+    '<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+
     actions(person)+'</div>')).join('');
   const page=(key,title)=>g.button(title,()=>{g.state.neighbors.offset=key;return g.update();});
   return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+'</div>'+

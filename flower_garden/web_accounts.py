@@ -11,7 +11,7 @@ from binascii import Error as Base64Error
 from importlib.resources import files
 from time import monotonic
 from secrets import token_hex
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import anyio
 from starlette.requests import Request
@@ -82,7 +82,10 @@ def form(action, fields, button):
 FORMS = {
     "login": ("园丁登录", NAME + password_field(), "登录"),
     "register": ("注册园丁", NAME + password_field(new=True) +
-                 '<label><input type="checkbox" name="human" value="yes"> 你是人类吗？</label>', "注册并领取编号"),
+                 '<div class="register-kind"><label><input type="checkbox" name="human" value="yes" '
+                 'aria-describedby="register-kind-help"> 你要创建人类账号吗？</label>'
+                 '<small id="register-kind-help">勾选后创建人类园丁账号；不勾选则创建 AI 园丁账号，并生成 MCP 连接链接。</small></div>',
+                 "注册并领取编号"),
     "link": ("重新生成 MCP 链接", password_field(), "生成新链接"),
     "solo": ("设置单机倍速", speed_field(1), "保存倍速"),
 }
@@ -251,11 +254,14 @@ def register_pages(mcp, world, world_error):
             return RedirectResponse("/", 303, headers=HEADERS)
         mode = "solo" if request.query_params.get("mode") == "solo" else "world"
         proof = human_web.sign(actor[1]["token"], "game", mode)
+        visit = escape(request.query_params.get("visit", "").strip()[:24]) if mode == "world" else ""
+        requested_tab = "neighbors" if mode == "world" and (visit or request.query_params.get("tab") == "neighbors") else ""
         return HTMLResponse(
             '<!doctype html><html lang="zh"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             '<title>阳台花事</title><link rel="stylesheet" href="/garden-assets/garden.css">'
-            f'<div id="garden" data-mode="{mode}" data-proof="{proof}" data-profile="{actor[0]}">'
+            f'<div id="garden" data-mode="{mode}" data-proof="{proof}" data-profile="{actor[0]}"'
+            f' data-visit="{visit}" data-tab="{requested_tab}">'
             '<p role="status">正在打开阳台…</p></div>'
             '<noscript>人类园丁页面需要 JavaScript。<a href="/play">打开基础操作</a></noscript>'
             '<script type="module" src="/garden-assets/garden.js"></script></html>', headers={**FORM_HEADERS,
@@ -377,6 +383,10 @@ def register_pages(mcp, world, world_error):
             action = fields.get("action", "")
             if (action or request.method == "POST") and action not in catalogue:
                 raise ValueError("当前阳台没有此操作。")
+            if request.method == "GET" and action == "world_visit":
+                target = fields.get("target_id", "").strip()[:24]
+                return RedirectResponse("/garden?" + urlencode({"visit":target} if target else {"tab":"neighbors"}),
+                                        303, headers=HEADERS)
             title = ("联机" if mode == "world" else "单机") + "阳台操作"
             scope = f"play-{account[0]}-{mode}"
             if request.method == "GET":
@@ -409,6 +419,9 @@ def register_pages(mcp, world, world_error):
                         body = human_web.confirmation(mode, action, nonce, session, values, catalogue[action])
                         return HTMLResponse(play_page(title, body, scope),
                                             headers=FORM_HEADERS)
+                if action == "world_visit":
+                    target = values.get("target_id", "")
+                    return RedirectResponse("/garden?" + urlencode({"visit":target}), 303, headers=HEADERS)
                 result = await run(current.human_action, session, mode, action, values, "web-" + nonce)
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise ValueError(result.get("error") or result.get("message") or "操作未完成，请检查条件。")

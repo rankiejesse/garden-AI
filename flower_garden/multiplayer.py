@@ -36,6 +36,7 @@ from . import achievements, dashboard, db, discovery, engine, server as solo, st
 from . import announcements
 from . import fungi, gallery
 from . import guide, release
+from .growth import illustration as plant_illustration
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -876,7 +877,7 @@ class World:
                             for plant in plants:
                                 row = home[plant["id"]]
                                 plant["pot_id"] = row["pot_id"]
-                                plant["icon"] = base64.b64encode(solo.growth.illustration(row, plant["color"]).encode()).decode("ascii")
+                                plant["icon"] = base64.b64encode(plant_illustration(row, plant["color"]).encode()).decode("ascii")
                 restrictions = {}
                 if plan is not None:
                     today = now.astimezone(CN).date().isoformat()

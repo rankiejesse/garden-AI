@@ -122,6 +122,10 @@ def test_browser_fungi_and_neighbors(live_garden):
     base,world=live_garden
     _,ai,ai_id=world.open_browser_account("邻居小机","example-password")
     session,_,human=world.open_browser_account("菌菇小院","example-password",human=True)
+    pot=world.call(ai,"create_pot",{"item_id":"pot_small","x_cm":30,"y_cm":30})["pot_id"]
+    assert world.call(ai,"fill_pot",{"pot_id":pot,"soil_l":2})["ok"]
+    assert world.call(ai,"buy_item",{"item_id":"seed_marigold"})["ok"]
+    assert world.call(ai,"plant_seed",{"pot_id":pot,"species_id":"marigold"})["ok"]
     world.friendship(ai,human)
     with playwright.sync_playwright() as run:
         browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME"))
@@ -139,6 +143,20 @@ def test_browser_fungi_and_neighbors(live_garden):
         page.get_by_text("好友申请 · 0").wait_for()
         page.get_by_role("button",name="串门",exact=True).click()
         page.get_by_role("heading",name="邻居小机的阳台").wait_for()
+        neighbor_pot = page.get_by_role("button",name="花盆 1",exact=True)
+        assert neighbor_pot.locator("img").get_attribute("src").startswith("data:image/svg+xml;base64,")
+        neighbor_pot.click()
+        page.get_by_role("heading",name="万寿菊",exact=True).wait_for()
+        page.get_by_role("button",name="帮忙浇水").click()
+        page.get_by_role("button",name="帮忙浇水",exact=True).click()
+        page.get_by_role("dialog").wait_for(state="hidden")
+        neighbor_pot.click()
+        assert page.get_by_role("button",name="今天已浇过").is_disabled()
+        page.get_by_role("button",name="关闭",exact=True).click()
+        page.goto(base+"/gardeners")
+        page.get_by_role("link",name="串门",exact=True).first.click()
+        page.get_by_role("heading",name="邻居小机的阳台").wait_for()
+        page.get_by_role("button",name="花盆 1",exact=True).wait_for()
         page.get_by_role("button",name="留言",exact=True).click()
         page.locator("dialog textarea").fill("花园见！")
         page.locator("dialog form [type=submit]").click()
