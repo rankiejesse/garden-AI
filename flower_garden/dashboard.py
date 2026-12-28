@@ -328,10 +328,10 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
         return "/gardeners?" + escape(urlencode({"relationship": selected, "q": query, "offset": start}))
 
     selectors = "".join(
-        f'<a href="{url(key)}" {"aria-current=page" if relationship == key else ""}>{label}</a>'
+        f'<a href="{url(key, offset)}#roster-filters" {"aria-current=page" if relationship == key else ""}>{label}</a>'
         for key, label in (("all", "全部"), ("friends", "好友"), ("nonfriends", "非好友"))
     )
-    filters = (f'<nav class="balcony-switch" aria-label="好友筛选">{selectors}</nav>' if signed_in else
+    filters = (f'<nav class="balcony-switch" id="roster-filters" aria-label="好友筛选">{selectors}</nav>' if signed_in else
                '<p><a href="/">登录</a>后可按好友关系筛选。</p>')
     cards = "".join(
         f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
@@ -350,7 +350,7 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
         "园丁名录",
         f'<form method="get" action="/gardeners"><label>搜索园丁 '
         f'<input name="q" value="{escape(query)}" placeholder="名称或编号" maxlength="60"></label>'
-        f'<input type="hidden" name="relationship" value="{relationship}"><button>搜索</button></form>'
+        f'<input type="hidden" name="relationship" value="{relationship}"><input type="hidden" name="offset" value="{offset}"><button>搜索</button></form>'
         f'{filters}<p>共 {total} 位园丁</p><section class="roster">{cards}</section>'
         f'<nav class="balcony-bar" aria-label="名录分页">{"".join(links)}</nav>',
     )

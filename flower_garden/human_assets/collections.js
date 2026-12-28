@@ -19,7 +19,11 @@ export async function neighbors(g){
       g.link('欣赏画廊','/gallery/'+visit.player_id)+'</div>'+
       (!isFriend?g.notice('访客可以欣赏阳台和留言；成为好友后可以互助。'):'')+renderScene(g,visit);
   }
-  const lookup=await g.api('neighbors',g.state.neighbors);
+  let lookup=await g.api('neighbors',g.state.neighbors);
+  if(g.state.neighbors.offset && g.state.neighbors.offset>=lookup.total){
+    g.state.neighbors.offset=Math.max(0,Math.floor((lookup.total-1)/20)*20);
+    lookup=await g.api('neighbors',g.state.neighbors);
+  }
   g.state.relations=lookup.relations;
   const directories=lookup.gardens.filter(person=>person.player_id!==d.profile.id);
   const relationMap=new Map(lookup.relations.map(person=>[person.player_id,person.status]));
@@ -43,8 +47,8 @@ export async function neighbors(g){
     '<details '+(incoming.length?'open':'')+'><summary>好友申请 · '+incoming.length+'</summary><div class="cards">'+
     (incoming.map(person=>card(g,person.name,'<div class="row neighbor-actions">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
     '<form class="row" data-live-search><input aria-label="搜索昵称或编号" placeholder="搜索昵称或编号" value="'+g.esc(g.state.neighbors.q)+'"><button>搜索</button></form>'+
-    '<div class="filters neighbor-actions">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
-      g.button(title,()=>{g.state.neighbors.relationship=key;g.state.neighbors.offset=0;return g.update();},{current:g.state.neighbors.relationship===key})).join('')+'</div>'+
+    '<div class="filters neighbor-actions" data-scroll-key="friend-filters">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
+      g.button(title,()=>{g.state.neighbors.relationship=key;return g.update();},{current:g.state.neighbors.relationship===key})).join('')+'</div>'+
     '<div class="cards">'+people+'</div><div class="row">'+
     (g.state.neighbors.offset?page(Math.max(0,g.state.neighbors.offset-20),'上一页'):'')+
     (g.state.neighbors.offset+20<lookup.total?page(g.state.neighbors.offset+20,'下一页'):'')+'</div>';

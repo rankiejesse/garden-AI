@@ -14,6 +14,10 @@ const pots=g=>g.state.data.pots.map(pot=>[pot.id,'花盆 '+pot.id+' · '+pot.soi
 const metrics=(g, list)=>list.map(([label,value])=>'<div class="meter"><span>'+g.esc(label)+'</span><progress max="100" value="'+g.esc(value)+'"></progress><small>'+g.num(value)+'%</small></div>').join('');
 const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
 
+function growthPicture(g, item, label, panel=false){
+  return item.icon?'<img class="growth-picture'+(panel?' large':'')+'" src="data:image/svg+xml;base64,'+
+    g.esc(item.icon)+'" alt="'+g.esc(label)+'">':'';
+}
 function productCard(g,p,shopMode){
   const amount=shopMode?g.num(p.price)+' 花币 / '+p.unit:'持有 '+g.num(p.owned)+' '+p.unit;
   return card(g,iconFor(p.kind)+' '+p.name,'<span class="amount">'+g.esc(amount)+'</span>'+
@@ -30,7 +34,7 @@ export function shop(g){
   const visible=data.products.filter(p=>(!current||(current[0]==='other'?!known.has(p.group_kind):current[2].includes(p.group_kind)))&&
     (!query||(p.name+' '+p.purpose).toLowerCase().includes(query)));
   return '<div class="row spread"><h2 class="section-title">园艺商店</h2><form class="row" data-live-search><input aria-label="搜索商品" placeholder="搜索种子、花盆…" value="'+g.esc(shopQuery)+'"><button>搜索</button></form></div>'+
-    '<div class="filters">'+[['','全部'],...groupsWithOther].map(([key,title])=>g.button(title,()=>{g.state.shopGroup=key;g.update();},{current:shopGroup===key})).join('')+'</div>'+
+    '<div class="filters" data-scroll-key="shop-filters">'+[['','全部'],...groupsWithOther].map(([key,title])=>g.button(title,()=>{g.state.shopGroup=key;g.update();},{current:shopGroup===key})).join('')+'</div>'+
     '<div class="cards">'+visible.map(p=>productCard(g,p,true)).join('')+'</div>'+(visible.length?'':g.notice('没有找到商品。'));
 }
 function buy(g,p){
@@ -89,7 +93,7 @@ export function bag(g){
   if(g.state.bagGroup==='fungi')body=d.fungus_harvests.map(h=>card(g,h.species_name,g.notice(h.quantity+' 朵 · 品质 '+g.num(h.quality)+' · '+g.countdown(h.expires))+
     '<div class="row">'+g.button('出售',()=>g.form('出售菌菇',g.field('数量',g.number('quantity',h.quantity,1,h.quantity)),'sell_fungi',v=>({harvest_id:h.id,quantity:Number(v.quantity)}),{confirm:'确认出售'}),{disabled:Date.parse(h.expires)<=Date.parse(d.time)})+
     g.button('制成标本',()=>g.form('制成标本',g.field('寄语',g.textarea('dedication')),'preserve_fungus',v=>({harvest_id:h.id,dedication:v.dedication}),{confirm:'确认制作'}))+'</div>')).join('');
-  return '<h2 class="section-title">背包</h2><div class="filters">'+tabs.map(([k,t])=>g.button(t,()=>{g.state.bagGroup=k;g.update();},{current:g.state.bagGroup===k})).join('')+'</div>'+
+  return '<h2 class="section-title">背包</h2><div class="filters" data-scroll-key="bag-filters">'+tabs.map(([k,t])=>g.button(t,()=>{g.state.bagGroup=k;g.update();},{current:g.state.bagGroup===k})).join('')+'</div>'+
     (g.state.bagGroup==='flowers'?g.notice('占用 '+d.warehouse.used+' / '+d.warehouse.capacity+' 格 · 散花和花束各占一格'):'')+
     (body?'<div class="cards">'+body+'</div>':g.notice('这个收纳区还是空的。'));
 }
@@ -125,7 +129,7 @@ export function care(g,potId){
     g.button('移栽幼苗',()=>g.form('移栽幼苗',g.field('选择幼苗',g.select('seedling',seedlings.map(p=>[p.id,p.label||p.species]))),'transplant_seedling',v=>({seedling_id:Number(v.seedling),destination_pot_id:pot.id})),{disabled:!pot.soil_l||!seedlings.length});
   const soil=!pot.soil_l?'空盆，先填土。':!seeds.length?'背包目前没有种子。':'';
   g.show('花盆 '+pot.id,g.notice('土量 '+pot.soil_l+'/'+pot.capacity_l+' L')+g.notice(soil)+'<div class="row">'+actions+'</div>'+
-    '<div class="cards">'+plants.map(p=>card(g,p.name,g.notice(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
+    '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
 }
 function plantDetail(g,plantId){
   const d=g.state.data,p=d.plants.find(row=>row.id===plantId);
@@ -141,7 +145,7 @@ function plantDetail(g,plantId){
     g.button('采花',()=>g.form('采收 '+p.name,g.field('数量',g.number('count',1,1,p.flower_count)),'harvest_flowers',v=>({plant_id:p.id,flower_count:Number(v.count)})),{disabled:!p.alive||!p.flower_count})+
     g.button('繁殖',()=>g.form('繁殖 '+p.name,g.field('接收花盆',g.select('destination',pots(g))),'propagate_plant',v=>({mother_plant_id:p.id,destination_pot_id:Number(v.destination)})),{disabled:!p.propagation.eligible})+
     g.button('拔除',()=>g.simple('拔除 '+p.name,'uproot_plant',{plant_id:p.id,confirm:true},{confirm:'确认拔除',note:'拔除后不能恢复。'}),{style:'danger'});
-  g.show(p.name,g.notice(p.species+' · '+(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
+  g.show(p.name,growthPicture(g,p,p.name+'长势',true)+g.notice(p.species+' · '+(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
     g.notice(p.appearance.description+' · 可采鲜花 '+p.flower_count+' 朵')+
     metrics(g,[['水分',p.water],['健康',p.health],['根系',p.root_health],['营养',p.nutrients]])+
     g.notice(p.problems.length?p.problems.map(issue=>issue.name).join('、'):p.appearance.symptoms.join('、')||'没有记录的异常。')+
@@ -175,7 +179,7 @@ export function fungus(g,id){
     g.button('安装设备',()=>installFungus(g,id))+g.button('采收',()=>g.simple('采收 '+b.name,'harvest_fungi',{box_id:id},{onSuccess:()=>{g.state.bagGroup='fungi';g.go('bag');}}),{disabled:!['ripe','spores'].includes(b.stage),style:'primary'})+
     g.button('清理菌包',()=>g.simple('清理菌包','discard_fungus_bag',{box_id:id},{confirm:'确认清理'}),{disabled:b.stage==='empty',style:'danger'});
   const devices=Object.keys(b.devices||{}).map(k=>g.button('拆下 '+(products.get(k)||'设备'),()=>g.simple('拆卸设备','remove_fungus_device',{box_id:id,item_id:k},{confirm:'确认拆卸'}))).join('');
-  g.show(b.name||'培养箱 '+id,g.notice(b.stage_label+(b.batch?' · 第 '+b.batch+' 批':''))+
+  g.show(b.name||'培养箱 '+id,growthPicture(g,b,b.stage_label,true)+g.notice(b.stage_label+(b.batch?' · 第 '+b.batch+' 批':''))+
     (b.best_until?g.notice('最佳采收窗口 · '+g.countdown(b.best_until)):'')+g.notice(text)+
     (b.moisture!==undefined?metrics(g,[['基质水分',b.moisture]]):'')+
     (b.stage_progress!==undefined?metrics(g,[['本阶段进度',b.stage_progress]])+g.notice('环境会影响生长速度；后续批次 '+b.batches_left+' 批。'):'')+

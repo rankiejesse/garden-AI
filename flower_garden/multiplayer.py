@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -159,6 +160,9 @@ class World:
             self._link_cipher = Fernet(key_file.read_bytes())
             if "kind" not in {row["name"] for row in c.execute("PRAGMA table_info(players)")}:
                 c.execute("ALTER TABLE players ADD COLUMN kind TEXT NOT NULL DEFAULT 'ai' CHECK(kind IN ('ai','human'))")
+            if "account_state" not in {row["name"] for row in c.execute("PRAGMA table_info(players)")}:
+                c.execute("ALTER TABLE players ADD COLUMN account_state TEXT NOT NULL DEFAULT 'active' "
+                          "CHECK(account_state IN ('active','test','closed'))")
             # Preserve an existing tenfold prototype's date when upgrading.
             cols={row['name'] for row in c.execute('PRAGMA table_info(world_clock)')}
             if 'speed' not in cols:
@@ -235,13 +239,13 @@ class World:
     def _target(self,c,target_id,actor_id):
         # Legacy integer identifiers are still accepted for existing clients.
         if type(target_id) is int:
-            row=c.execute('SELECT id,name,created_at,kind FROM players WHERE id=?',(target_id,)).fetchone()
+            row=c.execute("SELECT id,name,created_at,kind FROM players WHERE account_state='active' AND id=?",(target_id,)).fetchone()
         elif isinstance(target_id,str):
             key=unicodedata.normalize('NFKC',target_id).strip()
             if len(key)==4 and key.isascii() and key.isdecimal():
-                row=c.execute('SELECT id,name,created_at,kind FROM players WHERE id=?',(int(key)+1,)).fetchone()
+                row=c.execute("SELECT id,name,created_at,kind FROM players WHERE account_state='active' AND id=?",(int(key)+1,)).fetchone()
             else:
-                row=c.execute('SELECT id,name,created_at,kind FROM players WHERE normalized=?',(key.casefold(),)).fetchone()
+                row=c.execute("SELECT id,name,created_at,kind FROM players WHERE account_state='active' AND normalized=?",(key.casefold(),)).fetchone()
         else:
             raise WorldError('请提供四位园丁编号或昵称')
         require(row is not None,'园丁不存在')
@@ -253,7 +257,7 @@ class World:
         require(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone(),'仅互为好友才能进行此操作')
 
     def _count(self,c,now,item):
-        return c.execute('SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE item=? AND sold_at>? AND sold_at<=?',(item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
+        return c.execute("SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE seller IN (SELECT id FROM players WHERE account_state='active') AND item=? AND sold_at>? AND sold_at<=?",(item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
 
     @contextmanager
     def _using(self,c,now,path):
@@ -486,7 +490,7 @@ class World:
         with self._transaction() as (c, now):
             return self._create_player(c, now, name)
 
-    def _create_player(self, c, now, name, *, human=False):
+    def _create_player(self, c, now, name, *, human=False, test_account=False):
         require(isinstance(name,str),'名字无效')
         name=unicodedata.normalize('NFKC',name).strip()
         require(1<=len(name)<=24 and not any(unicodedata.category(ch).startswith('C') for ch in name),'名字须为1至24字且不含控制字符')
@@ -494,7 +498,13 @@ class World:
         normalized=name.casefold()
         with tempfile.TemporaryDirectory() as folder:
             require(not c.execute('SELECT 1 FROM players WHERE normalized=?',(normalized,)).fetchone(),'园丁名已存在')
-            require(c.execute('SELECT COALESCE(max(id),0) FROM players').fetchone()[0]<MAX_PLAYERS,'本世界园丁编号已用完')
+            if test_account:
+                require(human and not c.execute("SELECT 1 FROM players WHERE id=?", (MAX_PLAYERS,)).fetchone(),
+                        "9999 验收账号已存在")
+                pid = MAX_PLAYERS
+            else:
+                pid = c.execute("SELECT coalesce(max(id),0)+1 FROM players WHERE id<?", (MAX_PLAYERS,)).fetchone()[0]
+                require(pid < MAX_PLAYERS, "本世界园丁编号已用完")
             token=None if human else secrets.token_urlsafe(32)
             path=Path(folder)/'new.sqlite3'
             with self._using(c,now,path):
@@ -504,28 +514,38 @@ class World:
                     anchor=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
                     local.execute('''CREATE TABLE IF NOT EXISTS garden_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL, speed INTEGER NOT NULL CHECK(speed IN (0,1,5,10)))''')
                     local.execute('INSERT OR REPLACE INTO garden_clock VALUES(1,?,?,?)',(anchor['real_anchor'],anchor['game_anchor'],SPEED))
-            pid = c.execute(
-                'INSERT INTO players(name,normalized,token_hash,created_at,save,kind) VALUES(?,?,?,?,?,?)',
-                (name, normalized, digest(token) if token else secrets.token_hex(32),
-                 now.isoformat(), b'', "human" if human else "ai"),
-            ).lastrowid
+            c.execute(
+                "INSERT INTO players(id,name,normalized,token_hash,created_at,save,kind,account_state) VALUES(?,?,?,?,?,?,?,?)",
+                (pid, name, normalized, digest(token) if token else secrets.token_hex(32),
+                 now.isoformat(), b'', "human" if human else "ai", "test" if test_account else "active"),
+            )
             self._save(c,pid,path)
             self._award_achievements(c, pid, "world", {"founder": achievements.founder_progress(c, pid)})
             return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
-    def open_browser_account(self, name, password, *, human=False):
+    def open_browser_account(self, name, password, *, human=False, test_account=False):
         require(8 <= len(password) <= 128, "密码须为 8 至 128 个字符。")
         salt = secrets.token_bytes(16)
         hashed = password_hash(password, salt)
         link = None if human else "link_" + secrets.token_urlsafe(32)
         with self._transaction() as (c, now):
-            player = self._create_player(c, now, name, human=human)
+            player = self._create_player(c, now, name, human=human, test_account=test_account)
             pid = int(player["player_id"]) + 1
             c.execute("INSERT INTO web_accounts VALUES(?,?,?,?)", (pid, salt, hashed, digest(link) if link else secrets.token_hex(32)))
             if link:
                 self._save_link(c, pid, link)
             session = self._new_browser_session(c, pid)
         return session, link, public_id(pid)
+
+    def retire_release_test_account(self, player_id, expected_name):
+        """Internal one-time retirement of the previously identified rollout test profile."""
+        with self._transaction() as (c, _):
+            account = c.execute("SELECT id,kind,name,account_state FROM players WHERE id=?", (player_id,)).fetchone()
+            require(account and account["kind"] == "human" and account["name"] == expected_name
+                    and re.fullmatch(r"上线验收[0-9a-f]{6}", expected_name), "验收账号身份不匹配")
+            require(account["account_state"] in {"active","closed"}, "验收账号状态无效")
+            c.execute("UPDATE players SET account_state='closed' WHERE id=?", (account["id"],))
+            c.execute("DELETE FROM web_sessions WHERE player_id=?", (account["id"],))
 
     def _new_browser_session(self, c, pid):
         token = secrets.token_urlsafe(32)
@@ -539,7 +559,7 @@ class World:
         normalized = unicodedata.normalize("NFKC", name).strip().casefold()
         with closing(self._connect()) as c, c:
             account = c.execute(
-                "SELECT a.* FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE p.normalized=?",
+                "SELECT a.* FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE p.normalized=? AND p.account_state!='closed'",
                 (normalized,),
             ).fetchone()
             hashed = password_hash(password, account["salt"] if account else bytes(16))
@@ -550,7 +570,7 @@ class World:
     def browser_actor(self, c, token):
         actor = c.execute(
             "SELECT p.id,p.name,p.kind,p.created_at FROM players p JOIN web_sessions s ON s.player_id=p.id "
-            "WHERE s.token_hash=? AND s.expires_at>?",
+            "WHERE s.token_hash=? AND s.expires_at>? AND p.account_state!='closed'",
             (digest(token), int(time.time())),
         ).fetchone()
         require(actor is not None, "请先登录。")
@@ -617,7 +637,7 @@ class World:
         with closing(self._connect()) as c:
             c.execute("BEGIN")
             viewer = self.browser_actor(c, session) if session else None
-            filters, params = [], []
+            filters, params = ["account_state='active'"], []
             if query:
                 filters.append("(instr(lower(name), lower(?)) > 0 OR instr(printf('%04d', id-1), ?) > 0)")
                 params.extend((query, query.removeprefix("#") or query))
@@ -873,11 +893,14 @@ class World:
                         from .human_game import layout
                         plan = layout(local, public=True) if isinstance(token, HumanSession) else None
                         if plan is not None:
+                            from .growth_art import fungus_art
+                            for box in cultures:
+                                box["icon"] = fungus_art(box, now)
                             home = {row["id"]: row for row in local.execute("SELECT * FROM plants")}
                             for plant in plants:
                                 row = home[plant["id"]]
                                 plant["pot_id"] = row["pot_id"]
-                                plant["icon"] = base64.b64encode(plant_illustration(row, plant["color"]).encode()).decode("ascii")
+                                plant["icon"] = base64.b64encode(plant_illustration(row, plant["color"], include_pot=False).encode()).decode("ascii")
                 restrictions = {}
                 if plan is not None:
                     today = now.astimezone(CN).date().isoformat()

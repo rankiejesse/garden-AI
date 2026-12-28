@@ -8,7 +8,7 @@ const profile = root.dataset.profile;
 const proof = root.dataset.proof;
 const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const num = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(value);
-const state = {data:null, tab:'balcony', shopGroup:'', shopQuery:'', bagGroup:'goods', neighbors:{offset:0,q:'',relationship:'all'}, visit:null};
+const state = {data:null, filterScroll:{}, pageScroll:{}, tab:'balcony', shopGroup:'', shopQuery:'', bagGroup:'goods', neighbors:{offset:0,q:'',relationship:'all'}, visit:null};
 const availableTabs = [
   ['balcony','▧','阳台'], ['shop','✿','商店'], ['bag','▤','背包'],
   ...(mode==='world' ? [['neighbors','⌂','邻居']] : []), ['collections','◇','收藏']
@@ -17,13 +17,13 @@ const sessionKey = 'garden-ui/'+profile+'/'+mode;
 try {
   const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'{}');
   if(availableTabs.some(t=>t[0]===saved.tab))state.tab=saved.tab;
-  for(const key of ['shopGroup','shopQuery','bagGroup','neighbors'])if(saved[key]!==undefined)state[key]=saved[key];
+  for(const key of ['shopGroup','shopQuery','bagGroup','neighbors','filterScroll','pageScroll'])if(saved[key]!==undefined)state[key]=saved[key];
 } catch {}
 function saveNavigation(){
-  const {tab,shopGroup,shopQuery,bagGroup,neighbors}=state;
-  try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors})); } catch {}
+  const {tab,shopGroup,shopQuery,bagGroup,neighbors,filterScroll,pageScroll}=state;
+  try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors,filterScroll,pageScroll})); } catch {}
 }
-let callbacks = new Map(), counter = 0, rendering = false;
+let callbacks = new Map(), counter = 0, rendering = false, shownPage = "";
 if(root.dataset.tab==="neighbors")state.tab="neighbors";
 const id = callback => {const key=String(++counter);callbacks.set(key,callback);return key;};
 const button = (label, callback, options={}) =>
@@ -116,6 +116,14 @@ function countdown(target) {
   const estimate=state.data.speed>0 ? '约现实 '+num(Math.ceil(hours*60/state.data.speed))+' 分钟' : '已暂停';
   return '花历剩 '+num(hours)+' 小时 · '+estimate;
 }
+function rememberScroll(){
+  if(shownPage)state.pageScroll[shownPage]=window.scrollY;
+  for(const strip of root.querySelectorAll("[data-scroll-key]")){
+    state.filterScroll[strip.dataset.scrollKey]=strip.scrollLeft;
+  }
+}
+window.addEventListener("pagehide",()=>{rememberScroll();saveNavigation();});
+
 function clearVisitLink(){
   const url=new URL(location.href);
   if(url.searchParams.has("visit")||url.searchParams.has("tab")){
@@ -124,7 +132,7 @@ function clearVisitLink(){
   }
 }
 const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,
-  go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();window.scrollTo(0,0);},
+  go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();},
   update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
 async function render(){
   if(rendering)return;
@@ -135,9 +143,9 @@ async function render(){
 }
 async function renderPage(){
   const d=state.data;if(!d)return;
-  saveNavigation();
+  rememberScroll();
   callbacks=new Map();
-  const scroll=window.scrollY;
+  const nextPage=state.visit?"visit-"+state.visit.player_id:state.tab;
   const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
@@ -152,11 +160,16 @@ async function renderPage(){
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
     button('设置',()=>settings())+'</div></div><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
-  window.scrollTo(0,scroll);
+  shownPage=nextPage;
+  for(const strip of root.querySelectorAll("[data-scroll-key]")){
+    strip.scrollLeft=state.filterScroll[strip.dataset.scrollKey]||0;
+  }
+  window.scrollTo(0,state.pageScroll[shownPage]||0);
+  saveNavigation();
   document.querySelectorAll('[data-live-search]').forEach(node=>node.addEventListener('submit',event=>{
     event.preventDefault();const value=node.querySelector('input').value;
     if(state.tab==='shop')state.shopQuery=value;
-    if(state.tab==='neighbors'){state.neighbors.q=value;state.neighbors.offset=0;}
+    if(state.tab==='neighbors')state.neighbors.q=value;
     render();
   }));
 }

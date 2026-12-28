@@ -23,10 +23,17 @@ export function renderScene(g, visitor=null){
     const palette={'红色':'#b64447','黄色':'#b8770c','蓝色':'#487bb2','紫色':'#875488','粉色':'#c8688c','白色':'#6f8877'};
     let controls=g.button(icon(object,targets),()=>visitor?visitorObject(g,d,object):object.type==='pot'?care(g,object.id):object.type==='fungus'?fungus(g,object.id):equipment(g,'hive'));
     controls=controls.replace('class=""','class="plot-object '+object.type+(object.height?' hanging':'')+'" style="'+position(object,d.layout.side)+(palette[color]?';box-shadow:inset 0 -5px '+palette[color]:'')+'" aria-label="'+g.esc(label)+'"');
-    const representative=targets.find(plant=>plant.pot_id===object.id&&plant.flower_count>0&&plant.icon) ||
-      targets.find(plant=>plant.pot_id===object.id&&plant.alive!==0&&plant.icon);
-    if(object.type==='pot'&&representative?.icon) controls=controls.replace('>'+icon(object,targets)+'</button>',
-      '><img alt="" src="data:image/svg+xml;base64,'+g.esc(representative.icon)+'"></button>');
+    const inhabitants=object.type==='pot'?targets.filter(plant=>plant.pot_id===object.id&&plant.icon):[];
+    const culture=object.type==='fungus'?(d.fungi||[]).find(box=>box.box_id===object.id):null;
+    if(inhabitants.length){
+      const pictures=inhabitants.map(plant=>'<img alt="" src="data:image/svg+xml;base64,'+g.esc(plant.icon)+'">').join('');
+      controls=controls.replace('>'+icon(object,targets)+'</button>',
+        '><span class="pot-canopy" style="--columns:'+Math.ceil(Math.sqrt(inhabitants.length))+'">'+pictures+'</span>'+
+        (inhabitants.length>1?'<small class="pot-count" aria-label="'+inhabitants.length+' 株">'+inhabitants.length+'</small>':'')+'</button>');
+    } else if(culture?.icon){
+      controls=controls.replace('>'+icon(object,targets)+'</button>',
+        '><img alt="" src="data:image/svg+xml;base64,'+g.esc(culture.icon)+'"></button>');
+    }
     return controls;
   }).join('');
   const zoom=g.button('放大',button=>{const plot=button.closest('.scene').querySelector('.plot');const k=Math.min(3,Number(plot.dataset.zoom||1)+.25);plot.dataset.zoom=k;plot.style.width=(100*k)+'%';})+

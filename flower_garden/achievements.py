@@ -169,7 +169,7 @@ def garden_progress(db, now):
 def founder_progress(db, pid):
     # Internal IDs are allocated in registration order and include both account types.
     return db.execute(
-        "SELECT EXISTS(SELECT 1 FROM (SELECT id FROM players ORDER BY id LIMIT ?) WHERE id=?)",
+        "SELECT EXISTS(SELECT 1 FROM (SELECT id FROM players WHERE account_state='active' ORDER BY id LIMIT ?) WHERE id=?)",
         (FOUNDER_LIMIT, pid),
     ).fetchone()[0]
 

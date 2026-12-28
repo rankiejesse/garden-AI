@@ -203,3 +203,41 @@ def test_browser_fungi_and_neighbors(live_garden):
         page.locator("dialog").wait_for(state="hidden")
         assert not world.human_scene(session,"world")["fungus_harvests"]
         browser.close()
+
+def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
+    base,world=live_garden
+    session,_,_=world.open_browser_account("排盆测试","example-password",human=True)
+    def act(action,**args):
+        return world.human_action(session,"world",action,args,uuid4().hex)
+    assert act("buy_item",item_id="pot_medium")["ok"]
+    assert act("buy_item",item_id="soil_basic",quantity=8)["ok"]
+    pot=act("create_pot",item_id="pot_medium",x_cm=40,y_cm=40)["pot_id"]
+    assert act("fill_pot",pot_id=pot,soil_l=8)["ok"]
+    for species in ("marigold","zinnia"):
+        assert act("buy_item",item_id="seed_"+species)["ok"]
+        assert act("plant_seed",pot_id=pot,species_id=species)["ok"]
+    assert act("buy_item",item_id="fungus_box")["ok"]
+    assert act("create_fungus_box",x_cm=100,y_cm=75)["ok"]
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME"))
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="花盆 1",exact=True).wait_for()
+        assert page.locator(".pot-canopy img").count()==2
+        assert page.get_by_role("button",name="菌菇培养箱 1",exact=True).locator("img").count()==1
+        page.get_by_role("button",name="花盆 1",exact=True).click()
+        assert page.locator("dialog .growth-picture").count()==2
+        page.get_by_role("button",name="关闭").click()
+        page.get_by_role("button",name="商店",exact=True).click()
+        strip=page.locator('[data-scroll-key="shop-filters"]')
+        strip.wait_for()
+        strip.evaluate("(node) => node.scrollLeft = node.scrollWidth")
+        page.get_by_role("button",name="装饰与其他",exact=True).click()
+        page.get_by_role("button",name="装饰与其他",exact=True).and_(page.locator("[aria-current=page]")).wait_for()
+        assert strip.evaluate("(node) => node.scrollLeft")>0
+        page.reload()
+        page.get_by_role("button",name="装饰与其他",exact=True).and_(page.locator("[aria-current=page]")).wait_for()
+        assert strip.evaluate("(node) => node.scrollLeft")>0
+        browser.close()

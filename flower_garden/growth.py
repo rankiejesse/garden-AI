@@ -60,7 +60,7 @@ def snapshot(c,p,color,now):
     return dict(current,changes=changes,first_view=previous is None)
 
 
-def illustration(p,color):
+def illustration(p,color, *, include_pot=True):
     """Small SVG, generated from saved state. No scripts or external assets."""
     form=describe(p,color)["form"]
     stage=p["stage"]; alive=p["alive"]
@@ -69,11 +69,27 @@ def illustration(p,color):
     wilt=p["water"]<25
     leaf="#b4a16b" if not alive or stage=="senescence" else "#77934f"
     petal=COLORS.get(color,"#d998af")
-    parts=['<svg viewBox="0 0 140 155" role="img" aria-label="植株生长示意图" xmlns="http://www.w3.org/2000/svg">',
-           '<path d="M45 122 L51 149 Q70 154 89 149 L95 122Z" fill="#bf7959"/>',
-           '<rect x="43" y="120" width="54" height="7" rx="3" fill="#a9644a"/>']
+    parts=['<svg viewBox="0 0 140 155" role="img" aria-label="植株生长示意图" xmlns="http://www.w3.org/2000/svg">']
+    if include_pot:
+        parts.extend(['<path d="M45 122 L51 149 Q70 154 89 149 L95 122Z" fill="#bf7959"/>',
+                      '<rect x="43" y="120" width="54" height="7" rx="3" fill="#a9644a"/>'])
+    if stage == "seed":
+        parts.append('<ellipse cx="70" cy="118" rx="16" ry="5" fill="#8f6e55"/>'
+                     '<ellipse cx="70" cy="115" rx="5" ry="2.5" fill="#d9b678"/>')
+        return "".join(parts) + "</svg>"
+    if alive and stage in {"germination", "germinating", "seedling"}:
+        top = min(113, max(81, top))
+        parts.append(f'<path d="M70 122Q68 110 70 {top:g}" fill="none" stroke="#52734a" stroke-width="3"/>'
+                     f'<ellipse cx="62" cy="{top+3:g}" rx="8" ry="4" fill="#8baa66"/>'
+                     f'<ellipse cx="77" cy="{top:g}" rx="8" ry="4" fill="#779b55"/>')
+        return "".join(parts) + "</svg>"
+    if stage == "dormancy":
+        leaf = "#aa875f"
+    if not alive:
+        top = max(77, top)
     parts.append(f'<path d="M70 123 Q{60 if wilt else 72} {(top+123)/2:g} 70 {top:g}" fill="none" stroke="#52734a" stroke-width="3"/>')
-    for i in range(min(10,max(1,int(p["leaf_count"])))):
+    leaves = min(3, int(p["leaf_count"])) if not alive or stage=="dormancy" else min(10,max(1,int(p["leaf_count"])))
+    for i in range(leaves):
         y=119-(i+1)*max(1,(119-top)/12)
         side=-1 if i%2 else 1
         parts.append(f'<ellipse cx="{70+side*11}" cy="{y:g}" rx="13" ry="5" fill="{leaf}" transform="rotate({side*(-25 if not wilt else 35)} {70+side*11} {y:g})"/>')

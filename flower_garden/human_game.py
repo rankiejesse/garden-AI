@@ -8,6 +8,7 @@ from .catalog import ITEMS, SPECIES
 from .environment import balcony_settings
 from .fair import fresh
 from .fungi_catalog import FUNGI
+from .growth_art import fungus_art
 from .plant_health import ISSUES
 from .seasons import calendar, genes
 from .shop_usage import usage
@@ -92,7 +93,7 @@ def snapshot(conn, now, status, *, mode, speed):
         plants.append({**plant, "species":SPECIES[plant["species_id"]]["name"],
                        "name":variant[0] if variant and color != "未解锁" else SPECIES[plant["species_id"]]["name"],
                        "appearance":view, "propagation":propagation, "color":color, "problems":problems,
-                       "icon":b64encode(growth.illustration(plant, color).encode()).decode("ascii")})
+                       "icon":b64encode(growth.illustration(plant, color, include_pot=False).encode()).decode("ascii")})
     flowers = []
     for row in conn.execute("SELECT * FROM flowers WHERE status='inventory' ORDER BY id"):
         item = fresh(row,now)
@@ -101,6 +102,7 @@ def snapshot(conn, now, status, *, mode, speed):
         flowers.append({**item,"name":SPECIES[item["species_id"]]["name"],"expires":expires.isoformat(), "color":genes(conn,item["plant_id"])[0]})
     cultures = status["fungus_boxes"]
     for box in cultures:
+        box["icon"] = fungus_art(box, now)
         current = fungi.last_bag(conn, box["box_id"])
         if current and current["stage"] in fungi.GROWTH:
             species = FUNGI[current["species"]]

@@ -483,6 +483,10 @@ def register_pages(mcp, world, world_error):
         if not session:
             relationship = "all"
             roster = await run(garden_world.list_gardens, limit, offset, query=query)
+        if offset and offset >= roster["total"]:
+            offset = max(0, (roster["total"]-1)//limit*limit)
+            roster = await run(garden_world.list_gardens, limit, offset, session=session,
+                               relationship=relationship, query=query)
         return HTMLResponse(
             render_gardeners(roster["gardens"], roster["total"], offset, limit,
                              relationship=relationship, query=query, signed_in=bool(session),

@@ -168,3 +168,36 @@ def test_human_actions_deduplicate_concurrent_buys(tmp_path):
         results = list(pool.map(buy,range(4)))
     assert all(result == results[0] and result["ok"] for result in results)
     assert world.human_scene(session,"world")["stock"]["pot_small"] == before + 1
+
+
+def test_reserved_test_account_does_not_consume_a_public_id_or_badge(tmp_path):
+    world = mp.World(tmp_path/"reserved.sqlite3")
+    session, _, test_id = world.open_browser_account("专用验收", "example-password", human=True, test_account=True)
+    assert test_id == "9999"
+    assert world.login_browser("专用验收", "example-password")
+    assert not next(card for card in world.manage_badges(session) if card.get("id")=="world:founder")["earned"]
+    old = world.register("前一位真实园丁")
+    regular = world.register("后一位真实园丁")
+    assert (old["player_id"],regular["player_id"]) == ("0000","0001")
+    assert [p["player_id"] for p in world.list_gardens()["gardens"]] == ["0000","0001"]
+    assert world.list_gardens(query="9999")["total"] == 0
+    retired_session, _, retired_id = world.open_browser_account("上线验收a1b2c3","example-password",human=True)
+    world.retire_release_test_account(int(retired_id)+1, "上线验收a1b2c3")
+    assert world.browser_profiles([retired_session]) == {}
+    with world._transaction() as (conn, _):
+        assert not mp.achievements.founder_progress(conn, int(retired_id)+1)
+    assert world.list_gardens()["total"] == 2
+    assert world.register("新来的真实园丁")["player_id"] == "0003"
+    with world._transaction() as (conn, _):
+        assert not mp.achievements.founder_progress(conn, 10000)
+        assert mp.achievements.founder_progress(conn, 2)
+
+
+def test_fungus_art_changes_through_culture_stages():
+    from flower_garden.growth_art import fungus_art
+    now = datetime(2026,4,1,tzinfo=timezone.utc)
+    stages = ("empty", "mycelium", "primordia", "fruiting", "ripe", "spores", "decay", "contaminated", "spent")
+    pictures = [fungus_art({"species":"fly_agaric","stage":stage,
+                           "cap_mm":15 if stage=="fruiting" else 45,"stem_mm":55},now)
+                for stage in stages]
+    assert len(set(pictures)) == len(stages)
