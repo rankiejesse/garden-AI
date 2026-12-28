@@ -133,6 +133,12 @@ def json_safe(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
+class HumanSession:
+    """Internal browser capability. MCP arguments cannot construct one."""
+    def __init__(self, token):
+        self.token = token
+
+
 class World:
     def __init__(self, path=WORLD_DB, real_clock=None, registration_key=None):
         self.path = Path(path)
@@ -148,6 +154,8 @@ class World:
                     temp_key.write(Fernet.generate_key())
                 os.replace(temp_key.name, key_file)
             self._link_cipher = Fernet(key_file.read_bytes())
+            if "kind" not in {row["name"] for row in c.execute("PRAGMA table_info(players)")}:
+                c.execute("ALTER TABLE players ADD COLUMN kind TEXT NOT NULL DEFAULT 'ai' CHECK(kind IN ('ai','human'))")
             # Preserve an existing tenfold prototype's date when upgrading.
             cols={row['name'] for row in c.execute('PRAGMA table_info(world_clock)')}
             if 'speed' not in cols:
@@ -206,27 +214,31 @@ class World:
                 self._save(c,pid,path)
 
     def _actor(self,c,token):
+        if isinstance(token, HumanSession):
+            player = self.browser_actor(c, token.token)
+            require(player["kind"] == "human", "此操作仅供人类园丁使用。")
+            return player
         require(isinstance(token,str) and 20<=len(token)<=128,'无效玩家钥匙')
         if token.startswith("link_"):
             row = c.execute(
-                "SELECT p.id,p.name,p.created_at FROM players p JOIN web_accounts a ON a.player_id=p.id WHERE a.link_hash=?",
+                "SELECT p.id,p.name,p.created_at FROM players p JOIN web_accounts a ON a.player_id=p.id WHERE a.link_hash=? AND p.kind='ai'",
                 (digest(token),),
             ).fetchone()
         else:
-            row=c.execute('SELECT id,name,created_at FROM players WHERE token_hash=?',(digest(token),)).fetchone()
+            row=c.execute("SELECT id,name,created_at FROM players WHERE token_hash=? AND kind='ai'",(digest(token),)).fetchone()
         require(row is not None,'无效玩家钥匙')
         return row
 
     def _target(self,c,target_id,actor_id):
         # Legacy integer identifiers are still accepted for existing clients.
         if type(target_id) is int:
-            row=c.execute('SELECT id,name,created_at FROM players WHERE id=?',(target_id,)).fetchone()
+            row=c.execute('SELECT id,name,created_at,kind FROM players WHERE id=?',(target_id,)).fetchone()
         elif isinstance(target_id,str):
             key=unicodedata.normalize('NFKC',target_id).strip()
             if len(key)==4 and key.isascii() and key.isdecimal():
-                row=c.execute('SELECT id,name,created_at FROM players WHERE id=?',(int(key)+1,)).fetchone()
+                row=c.execute('SELECT id,name,created_at,kind FROM players WHERE id=?',(int(key)+1,)).fetchone()
             else:
-                row=c.execute('SELECT id,name,created_at FROM players WHERE normalized=?',(key.casefold(),)).fetchone()
+                row=c.execute('SELECT id,name,created_at,kind FROM players WHERE normalized=?',(key.casefold(),)).fetchone()
         else:
             raise WorldError('请提供四位园丁编号或昵称')
         require(row is not None,'园丁不存在')
@@ -282,7 +294,7 @@ class World:
                         self._save(c, actor["id"], path, private=True)
                     clock = solo.get_game_speed()
                     return dashboard.render(
-                        local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
+                        local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                         private_speed=clock["speed"],
                         garden_time=datetime.fromisoformat(clock["game_time"]).astimezone(CN),
                     )
@@ -290,7 +302,7 @@ class World:
             path = self._load(c, now, actor["id"], folder)
             with self._using(c, now, path), closing(sqlite3.connect(path)) as local:
                 return dashboard.render(
-                    local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser,
+                    local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                     garden_time=now.astimezone(CN), time_label=flower_date(now),
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                     badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
@@ -469,7 +481,7 @@ class World:
         with self._transaction() as (c, now):
             return self._create_player(c, now, name)
 
-    def _create_player(self, c, now, name):
+    def _create_player(self, c, now, name, *, human=False):
         require(isinstance(name,str),'名字无效')
         name=unicodedata.normalize('NFKC',name).strip()
         require(1<=len(name)<=24 and not any(unicodedata.category(ch).startswith('C') for ch in name),'名字须为1至24字且不含控制字符')
@@ -478,7 +490,7 @@ class World:
         with tempfile.TemporaryDirectory() as folder:
             require(not c.execute('SELECT 1 FROM players WHERE normalized=?',(normalized,)).fetchone(),'园丁名已存在')
             require(c.execute('SELECT COALESCE(max(id),0) FROM players').fetchone()[0]<MAX_PLAYERS,'本世界园丁编号已用完')
-            token=secrets.token_urlsafe(32)
+            token=None if human else secrets.token_urlsafe(32)
             path=Path(folder)/'new.sqlite3'
             with self._using(c,now,path):
                 db.init_db()
@@ -487,21 +499,26 @@ class World:
                     anchor=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
                     local.execute('''CREATE TABLE IF NOT EXISTS garden_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL, speed INTEGER NOT NULL CHECK(speed IN (0,1,5,10)))''')
                     local.execute('INSERT OR REPLACE INTO garden_clock VALUES(1,?,?,?)',(anchor['real_anchor'],anchor['game_anchor'],SPEED))
-            pid=c.execute('INSERT INTO players(name,normalized,token_hash,created_at,save) VALUES(?,?,?,?,?)',(name,normalized,digest(token),now.isoformat(),b'')).lastrowid
+            pid = c.execute(
+                'INSERT INTO players(name,normalized,token_hash,created_at,save,kind) VALUES(?,?,?,?,?,?)',
+                (name, normalized, digest(token) if token else secrets.token_hex(32),
+                 now.isoformat(), b'', "human" if human else "ai"),
+            ).lastrowid
             self._save(c,pid,path)
             self._award_achievements(c, pid, "world", {"founder": int(pid <= 100)})
             return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
-    def open_browser_account(self, name, password):
+    def open_browser_account(self, name, password, *, human=False):
         require(8 <= len(password) <= 128, "密码须为 8 至 128 个字符。")
         salt = secrets.token_bytes(16)
         hashed = password_hash(password, salt)
-        link = "link_" + secrets.token_urlsafe(32)
+        link = None if human else "link_" + secrets.token_urlsafe(32)
         with self._transaction() as (c, now):
-            player = self._create_player(c, now, name)
+            player = self._create_player(c, now, name, human=human)
             pid = int(player["player_id"]) + 1
-            c.execute("INSERT INTO web_accounts VALUES(?,?,?,?)", (pid, salt, hashed, digest(link)))
-            self._save_link(c, pid, link)
+            c.execute("INSERT INTO web_accounts VALUES(?,?,?,?)", (pid, salt, hashed, digest(link) if link else secrets.token_hex(32)))
+            if link:
+                self._save_link(c, pid, link)
             session = self._new_browser_session(c, pid)
         return session, link, public_id(pid)
 
@@ -527,12 +544,23 @@ class World:
 
     def browser_actor(self, c, token):
         actor = c.execute(
-            "SELECT p.id,p.name FROM players p JOIN web_sessions s ON s.player_id=p.id "
+            "SELECT p.id,p.name,p.kind,p.created_at FROM players p JOIN web_sessions s ON s.player_id=p.id "
             "WHERE s.token_hash=? AND s.expires_at>?",
             (digest(token), int(time.time())),
         ).fetchone()
         require(actor is not None, "请先登录。")
         return actor
+
+    def browser_profiles(self, tokens):
+        profiles = {}
+        with closing(self._connect()) as c:
+            for token in tokens:
+                try:
+                    player = self.browser_actor(c, token)
+                except WorldError:
+                    continue
+                profiles[public_id(player["id"])] = dict(name=player["name"], kind=player["kind"], token=token)
+        return profiles
 
     def close_browser_session(self, token):
         with closing(self._connect()) as c, c:
@@ -549,6 +577,7 @@ class World:
         with closing(self._connect()) as c:
             c.execute("BEGIN")
             actor = self.browser_actor(c, session)
+            require(actor["kind"] == "ai", "人类园丁通过网页游玩。")
             row = c.execute("SELECT sealed_token FROM web_link_secrets WHERE player_id=?",
                             (actor["id"],)).fetchone()
             return (self._link_cipher.decrypt(row[0]).decode() if row else None, public_id(actor["id"]))
@@ -558,6 +587,7 @@ class World:
         link = "link_" + secrets.token_urlsafe(32)
         with closing(self._connect()) as c:
             actor = self.browser_actor(c, session)
+            require(actor["kind"] == "ai", "人类园丁通过网页游玩。")
             account = c.execute("SELECT salt,password_hash FROM web_accounts WHERE player_id=?",
                                 (actor["id"],)).fetchone()
             require(secrets.compare_digest(password_hash(password, account["salt"]), account["password_hash"]),
@@ -573,7 +603,7 @@ class World:
         if not token.startswith("link_") or len(token) != 48:
             return False
         with closing(self._connect()) as c:
-            return c.execute("SELECT 1 FROM web_accounts WHERE link_hash=?", (digest(token),)).fetchone() is not None
+            return c.execute("SELECT 1 FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE a.link_hash=? AND p.kind='ai'", (digest(token),)).fetchone() is not None
 
     def calendar(self):
         with self._transaction() as (c,now):return world_result(now)
@@ -593,16 +623,82 @@ class World:
                 viewer_id = viewer["id"]
                 params.extend((viewer_id, viewer_id, viewer_id, int(relationship == "friends")))
             where = " WHERE " + " AND ".join(filters) if filters else ""
-            rows = c.execute("SELECT id,name,created_at FROM players" + where + " ORDER BY id LIMIT ? OFFSET ?",
+            rows = c.execute("SELECT id,name,created_at,kind FROM players" + where + " ORDER BY id LIMIT ? OFFSET ?",
                              (*params, max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
             worn = self._worn_badges(c, tuple(row["id"] for row in rows))
             gardens = [
                 dict(player_id=public_id(row["id"]), name=row["name"], created_at=row["created_at"],
-                     badges=worn.get(row["id"], []))
+                     badges=worn.get(row["id"], []), kind=row["kind"])
                 for row in rows
             ]
             total = c.execute("SELECT count(*) FROM players" + where, params).fetchone()[0]
-            return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c)))
+            return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c)),
+                        **({"human_viewer": viewer["kind"] == "human"} if viewer else {}))
+
+    def human_context(self, session, balcony):
+        from contextlib import nullcontext
+        with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN")
+            pid = self._actor(c, HumanSession(session))["id"]
+            now = self._read_clock(c)
+            path_context = (self._solo_snapshot(c, pid, folder) if balcony == "solo"
+                            else nullcontext(self._load(c, now, pid, folder)))
+            with path_context as path, closing(sqlite3.connect(path)) as local:
+                choices = {
+                    "pot_id": {row[0]: f"花盆 #{row[0]}" for row in local.execute("SELECT id FROM pots WHERE id>0")},
+                    "plant_id": {row[0]: SPECIES[row[1]]["name"] for row in local.execute(
+                        "SELECT id,species_id FROM plants WHERE alive=1 AND uprooted=0 AND pot_id>0")},
+                    "box_id": {row[0]: f"培养箱 #{row[0]}" for row in local.execute("SELECT id FROM fungus_boxes")},
+                    "flower_id": {row[0]: SPECIES[row[1]]["name"] for row in local.execute(
+                        "SELECT f.id,p.species_id FROM flowers f JOIN plants p ON p.id=f.plant_id WHERE f.status='inventory'")},
+                    "target_id": {public_id(row[0]): row[1] for row in c.execute(
+                        """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END
+                           WHERE f.a=? OR f.b=?""", (pid,pid,pid))},
+                }
+        return {"_choices": choices}
+
+    def human_action(self, session, balcony, action, values, request_id):
+        require(balcony in {"world", "solo"}, "阳台无效")
+        require(action in human_action_catalog(balcony), "此阳台没有该操作")
+        token = HumanSession(session)
+        with closing(self._connect()) as conn:
+            self._actor(conn, token)
+        if action in SOCIAL_ACTIONS:
+            methods = {
+                "world_calendar": self.calendar, "world_gardens": self.list_gardens,
+                "world_visit": self.visit, "world_friend": self.friendship,
+                "world_friends": self.friends,
+                "world_gift_flower": lambda actor, **args: self.transfer_flower(actor, kind="gift", **args),
+                "world_steal_flower": lambda actor, **args: self.transfer_flower(actor, kind="steal", **args),
+                "world_water_friend": lambda actor, **args: self.help(actor, kind="water", **args),
+                "world_feed_friend": lambda actor, **args: self.help(actor, kind="feed", **args), "world_notifications": self.notifications,
+                "world_visitors": self.visitors, "world_leave_message": self.leave_message,
+                "world_messages": self.messages, "world_delete_message": self.delete_message,
+                "world_market": self.market, "world_gallery": self.public_gallery,
+                "world_mist_fungus_friend": self.help_fungus,
+            }
+            tool = mcp._tool_manager.get_tool(action)
+            fields = tool.fn_metadata.arg_model.model_fields
+            parsed = dict(values)
+            if "player_key" in fields:
+                parsed["player_key"] = "browser"
+            if "request_id" in fields:
+                parsed["request_id"] = request_id
+            try:
+                parsed = tool.fn_metadata.arg_model.model_validate(parsed, strict=True).model_dump()
+            except ValidationError:
+                raise WorldError("参数类型或必填字段错误。") from None
+            if action in {"world_visit", "world_friend", "world_delete_message"}:
+                parsed["request_id"] = request_id
+            if "player_key" in parsed:
+                parsed.pop("player_key")
+                return methods[action](token, **parsed)
+            return methods[action](**parsed)
+        if action == "list_announcements":
+            return {"announcements": list(ANNOUNCEMENTS)}
+        if balcony == "solo":
+            return self.solo_call(token, action, values, request_id)
+        return self.call(token, action, values, request_id)
 
     def _validate_action(self,path,c,now,action,args):
         require(action not in {'set_game_speed','configure_balcony'},'联机统一花历和基础场地，不允许更改倍速或免费扩大阳台')
@@ -695,20 +791,23 @@ class World:
                 return self._attach_game_version(c, pid, action, result)
             return self._once(c,pid,request_id,json_safe(['call',action,args]),execute)
 
-    def visit(self,token,target_id):
+    def visit(self,token,target_id,request_id=None):
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
-            a=self._actor(c,token);target=self._target(c,target_id,a['id']);target_id=target['id'];p=self._load(c,now,target_id,folder)
-            with self._using(c,now,p):
-                engine.simulate_all()
-                with db.connect() as local:
-                    plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id'])) for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
-                    hive=bees.status(local,now)
-                    works=gallery.frames(local, public=True)
-                    cultures=fungi.boxes(local,now,public=True)
-            self._save(c,target_id,p)
-            self._log(c,now,a['id'],target_id,'visit',None,{})
-            return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
-                        bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+            a=self._actor(c,token);target=self._target(c,target_id,a['id']);target_id=target['id']
+            def execute():
+                p=self._load(c,now,target_id,folder)
+                with self._using(c,now,p):
+                    engine.simulate_all()
+                    with db.connect() as local:
+                        plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id'])) for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
+                        hive=bees.status(local,now)
+                        works=gallery.frames(local, public=True)
+                        cultures=fungi.boxes(local,now,public=True)
+                self._save(c,target_id,p)
+                self._log(c,now,a['id'],target_id,'visit',None,{})
+                return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
+                            bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+            return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
 
     def public_gallery(self, target_id, frame_id=None, *, include_all_svg=False):
         if frame_id is not None:
@@ -726,7 +825,8 @@ class World:
         if frame_id is not None:
             require(bool(works), "该画框没有公开展示的画作")
         return {"ok": True, "player_id": public_id(player["id"]), "name": player["name"], "frames": works,
-                **({"fungus_boxes": public_boxes, "garden_time": now.isoformat()} if include_all_svg else {})}
+                **({"fungus_boxes": public_boxes, "garden_time": now.isoformat(),
+                    "kind": player["kind"]} if include_all_svg else {})}
 
     def help_fungus(self, token, target_id, box_id, request_id=None):
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
@@ -752,26 +852,28 @@ class World:
                 return {"ok":True,**detail}
             return self._once(c,actor,request_id,json_safe(["fungus_help",target,box_id]),work)
 
-    def friendship(self,token,target_id,action='request'):
+    def friendship(self,token,target_id,action='request',request_id=None):
         with self._transaction() as (c,now):
             actor=self._actor(c,token);pid=actor['id'];target_id=self._target(c,target_id,pid)['id'];a,b=sorted((pid,target_id))
-            row=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
-            if action=='request':
-                if row is None:
-                    c.execute('INSERT INTO friendships VALUES(?,?,?,0)',(a,b,pid))
-                    c.execute("DELETE FROM notification_reads WHERE player_id=? AND notice=?",
-                              (target_id, f"friend:{public_id(pid)}"))
-                elif row['requester']!=pid:c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
-            elif action=='accept':
-                require(row is not None and row['requester']!=pid,'没有对方的好友申请')
-                c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
-            elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
-            else:raise WorldError('请选择 request、accept 或 remove')
-            new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
-            if new and new["accepted"]:
-                for player in (a, b):
-                    self._award_achievements(c, player, "world", achievements.social_progress(c, player))
-            return dict(ok=True,status='removed' if new is None else 'friends' if new['accepted'] else 'pending')
+            def execute():
+                row=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
+                if action=='request':
+                    if row is None:
+                        c.execute('INSERT INTO friendships VALUES(?,?,?,0)',(a,b,pid))
+                        c.execute("DELETE FROM notification_reads WHERE player_id=? AND notice=?",
+                                  (target_id, f"friend:{public_id(pid)}"))
+                    elif row['requester']!=pid:c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
+                elif action=='accept':
+                    require(row is not None and row['requester']!=pid,'没有对方的好友申请')
+                    c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
+                elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
+                else:raise WorldError('请选择 request、accept 或 remove')
+                new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
+                if new and new["accepted"]:
+                    for player in (a, b):
+                        self._award_achievements(c, player, "world", achievements.social_progress(c, player))
+                return dict(ok=True,status='removed' if new is None else 'friends' if new['accepted'] else 'pending')
+            return self._once(c, pid, request_id, json_safe(["friendship", target_id, action]), execute)
 
     def friends(self,token):
         with self._transaction() as (c,now):
@@ -964,14 +1066,16 @@ class World:
             result=[dict(dict(r),actor_id=public_id(r['actor_id']),target_id=public_id(r['target_id']),flower_date=flower_date(datetime.fromisoformat(r['event_at']))) for r in rows[:limit]]
             return dict(ok=True,messages=result,next_before_id=result[-1]['id'] if len(rows)>limit else None)
 
-    def delete_message(self,token,message_id):
+    def delete_message(self,token,message_id,request_id=None):
         require(type(message_id) is int and message_id>0,'留言编号无效')
         with self._transaction() as (c,now):
             pid=self._actor(c,token)['id']
-            row=c.execute('SELECT actor,target FROM guestbook WHERE id=?',(message_id,)).fetchone()
-            require(row is not None and pid in (row['actor'],row['target']),'留言不存在或无权删除')
-            c.execute("UPDATE guestbook SET deleted=1,body='' WHERE id=?",(message_id,))
-            return dict(ok=True,message_id=message_id)
+            def execute():
+                row=c.execute('SELECT actor,target FROM guestbook WHERE id=?',(message_id,)).fetchone()
+                require(row is not None and pid in (row['actor'],row['target']),'留言不存在或无权删除')
+                c.execute("UPDATE guestbook SET deleted=1,body='' WHERE id=?",(message_id,))
+                return dict(ok=True,message_id=message_id)
+            return self._once(c, pid, request_id, json_safe(["delete_message", message_id]), execute)
 
     def market(self):
         with self._transaction() as (c,now):
@@ -1189,6 +1293,15 @@ SOCIAL_ACTIONS = (
 def switch_balcony(balcony: Literal["world", "solo"] | None = None, player_key: str | None = None) -> dict:
     """切换 AI 当前操作的阳台。world=联机，solo=单机；省略 balcony 仅查询。切换后仍用 garden_call。"""
     return response(lambda: {"ok": True, "balcony": world().active_balcony(player_key, balcony)})
+
+
+def human_action_catalog(balcony):
+    first = _available_actions(balcony, limit=100)
+    items = first["actions"]
+    while first["next_offset"] is not None:
+        first = _available_actions(balcony, limit=100, offset=first["next_offset"])
+        items.extend(first["actions"])
+    return {item["action"]: item for item in items if item["action"] not in GUIDE_ACTIONS}
 
 
 def _available_actions(balcony, query="", limit=35, offset=0):

@@ -4,6 +4,8 @@ from collections import OrderedDict
 from functools import partial
 from html import escape
 import os
+import json
+import re
 from time import monotonic
 from urllib.parse import parse_qs
 
@@ -11,11 +13,13 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from .dashboard import (SPEEDS, STYLE, render_announcement_history, render_badge_collection,
+from . import human_web
+from .dashboard import (badge_page, SPEEDS, STYLE, render_announcement_history, render_badge_collection,
                         render_gardeners, render_public_gallery, render_shop, speed_field)
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
+SAVED = "garden_saved_"
 HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -73,12 +77,13 @@ def form(action, fields, button):
 
 FORMS = {
     "login": ("园丁登录", NAME + password_field(), "登录"),
-    "register": ("注册园丁", NAME + password_field(new=True), "注册并领取编号"),
+    "register": ("注册园丁", NAME + password_field(new=True) +
+                 '<label><input type="checkbox" name="human" value="yes"> 你是人类吗？</label>', "注册并领取编号"),
     "link": ("重新生成 MCP 链接", password_field(), "生成新链接"),
     "solo": ("设置单机倍速", speed_field(1), "保存倍速"),
 }
 NAV = ('<nav class="auth-nav" aria-label="账号入口"><a href="/">登录</a>'
-       '<a href="/register">注册</a></nav>')
+       '<a href="/register">注册</a><a href="/accounts">已保存账号</a></nav>')
 
 
 def show_form(action, error="", status=200):
@@ -105,7 +110,8 @@ def link_page(request, token, player_id, *, manage=False):
     else:
         content += '<p>旧版生成的链接无法找回。重新生成一次，即可在此随时查看和复制。</p>'
     if manage:
-        content += '<h2>重新生成链接</h2><p>生成后旧链接立即失效。</p>' + form("link", password_field(), "生成新链接")
+        content += '<h2>重新生成链接</h2><p>生成后旧链接立即失效。</p>' + form("link", human_web.hidden(account_proof=human_web.sign(request.cookies.get(COOKIE, ""), "link"))
+                                                        + password_field(), "生成新链接")
     else:
         content += '<p><a href="/link">管理 MCP 链接</a></p>'
     content += '<p><a href="/">打开我的阳台</a></p>'
@@ -120,6 +126,145 @@ def register_pages(mcp, world, world_error):
     async def run(method, *args, **kwargs):
         return await anyio.to_thread.run_sync(partial(method, *args, **kwargs), limiter=workers)
 
+    def cookie(response, request, key, value):
+        response.set_cookie(key, value, max_age=SESSION_LIFETIME, httponly=True,
+                            secure=base_url(request).startswith("https://"), samesite="strict")
+
+    def bind_account_forms(html, session):
+        for action in ("solo", "badges", "logout", "link"):
+            tag = f'<form method="post" action="/{action}">'
+            proof = human_web.hidden(account_proof=human_web.sign(session, action))
+            html = html.replace(tag, tag + proof)
+            if action == "solo":
+                speed_tag = '<form class="speed-panel" method="post" action="/solo">'
+                html = html.replace(speed_tag, speed_tag + proof)
+        return html
+
+    def same_site(request):
+        origin = request.headers.get("origin")
+        return (not origin or origin == base_url(request)) and request.headers.get("sec-fetch-site") != "cross-site"
+
+    async def read_form(request, maximum):
+        if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+            raise ValueError("请使用网页表单。")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > maximum:
+                raise ValueError("提交内容过长。")
+            body.extend(chunk)
+        fields = parse_qs(body.decode(), keep_blank_values=True, max_num_fields=80)
+        if any(len(values) != 1 for values in fields.values()):
+            raise ValueError("表单含有重复字段。")
+        return {key: values[0] for key, values in fields.items()}
+
+    async def profiles(request):
+        tokens = [value for key, value in request.cookies.items() if re.fullmatch(SAVED+r"[0-9]{4}", key)]
+        tokens.append(request.cookies.get(COOKIE, ""))
+        return await run(world().browser_profiles, tokens[-10:])
+
+    @mcp.custom_route("/accounts", methods=["GET", "POST"])
+    async def accounts(request):
+        active = request.cookies.get(COOKIE, "")
+        saved = await profiles(request)
+        if request.method == "POST":
+            if not same_site(request):
+                return page("请从花园网站提交表单", NAV, 403)
+            try:
+                fields = await read_form(request, 4096)
+                pid, command = fields["account"], fields["command"]
+                profile = saved[pid]
+                proof = fields["proof"]
+                if not human_web.match(active, proof, "accounts", pid, profile["token"]):
+                    raise ValueError("账号列表已变动，请重新打开。")
+                if command not in {"switch", "remove"}:
+                    raise ValueError("无效操作。")
+            except (KeyError, ValueError):
+                return page("账号列表已变动", '<a href="/accounts">返回账号列表</a>', 400)
+            response = RedirectResponse("/", 303, headers=HEADERS)
+            if command == "switch":
+                cookie(response, request, COOKIE, profile["token"])
+            else:
+                await run(world().close_browser_session, profile["token"])
+                response.delete_cookie(SAVED + pid)
+                if active == profile["token"]:
+                    response.delete_cookie(COOKIE)
+            return response
+        cards = []
+        for pid, profile in saved.items():
+            selected = profile["token"] == active
+            name = escape(profile["name"])
+            role = "人类" if profile["kind"] == "human" else "AI"
+            proof = human_web.sign(active, "accounts", pid, profile["token"])
+            buttons = "" if selected else '<button name="command" value="switch">切换账号</button>'
+            fields = human_web.hidden(account=pid, proof=proof)
+            cards.append(f'<article><p>{name} · #{pid} · {role}园丁 {"· 当前账号" if selected else ""}</p>'
+                         f'<form method="post" action="/accounts">{fields}{buttons}'
+                         '<button name="command" value="remove">移除账号</button></form></article>')
+        return page("账号管理", NAV + '<p><a href="/accounts/add">添加账号</a></p>' + "".join(cards),
+                    headers=FORM_HEADERS)
+
+    @mcp.custom_route("/accounts/add", methods=["GET"])
+    async def add_account(request):
+        return show_form("login")
+
+    @mcp.custom_route("/sketch-pad.js", methods=["GET"])
+    async def sketch_pad(request):
+        return Response(human_web.SKETCH_JS, media_type="text/javascript", headers=HEADERS)
+
+    @mcp.custom_route("/play", methods=["GET", "POST"])
+    async def play(request):
+        from .multiplayer import human_action_catalog
+        current = world()
+        session = request.cookies.get(COOKIE, "")
+        account = next((profile for profile in (await profiles(request)).values() if profile["token"] == session), None)
+        if not account or account["kind"] != "human":
+            return page("请用人类园丁账号登录", '<a href="/accounts">选择账号</a>', 403)
+        if request.method == "POST" and not same_site(request):
+            return page("请从花园网站提交表单", NAV, 403)
+        try:
+            fields = (await read_form(request, 1_500_000) if request.method == "POST"
+                      else request.query_params)
+            mode = fields.get("mode", "world")
+            if mode not in {"world", "solo"}:
+                raise ValueError("阳台无效。")
+            catalogue = await run(human_action_catalog, mode)
+            action = fields.get("action", "")
+            if (action or request.method == "POST") and action not in catalogue:
+                raise ValueError("当前阳台没有此操作。")
+            title = ("联机" if mode == "world" else "单机") + "阳台操作"
+            if request.method == "GET":
+                context = await run(current.human_context, session, mode) if action else {}
+                for key in catalogue.get(action, {}).get("parameters", {}).get("properties", {}):
+                    if key != "action" and key in fields:
+                        context[key] = fields[key][:100]
+                if action == "world_friend" and fields.get("action_value") == "accept":
+                    context["action"] = "accept"
+                body = human_web.screen(mode, catalogue, session, action=action, context=context,
+                                        group=fields.get("group", ""), query=fields.get("q", "")[:80])
+            else:
+                nonce, proof = fields.get("nonce", ""), fields.get("token", "")
+                if not re.fullmatch(r"[0-9a-f]{32}", nonce):
+                    raise ValueError("表单已失效。")
+                payload = fields.get("payload")
+                if payload is not None:
+                    if not human_web.match(session, proof, "confirm", mode, action, nonce, payload):
+                        raise ValueError("账号或表单已变动，请重新打开操作。")
+                    values = json.loads(payload)
+                else:
+                    if not human_web.match(session, proof, "play", mode, action, nonce):
+                        raise ValueError("账号或表单已变动，请重新打开操作。")
+                    values = human_web.parse_values(catalogue[action]["parameters"], fields)
+                    if human_web.CONFIRM.search(action):
+                        body = human_web.confirmation(mode, action, nonce, session, values, catalogue[action])
+                        return HTMLResponse(badge_page(title, human_web.CSS + f'<div class="play">{body}</div>'),
+                                            headers=FORM_HEADERS)
+                result = await run(current.human_action, session, mode, action, values, "web-" + nonce)
+                body = human_web.result_screen(mode, action, result)
+            headers = {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY} if action == "upload_garden_sketch" else FORM_HEADERS
+            return HTMLResponse(badge_page(title, human_web.CSS + f'<div class="play">{body}</div>'), headers=headers)
+        except (ValueError, world_error) as error:
+            return page("操作未完成", f'<p role="alert">{escape(str(error))}</p><a href="/">返回阳台</a>', 400)
+
     @mcp.custom_route("/copy-link.js", methods=["GET"])
     async def copy_link_script(request: Request):
         return Response(COPY_SCRIPT, media_type="text/javascript", headers=HEADERS)
@@ -130,14 +275,18 @@ def register_pages(mcp, world, world_error):
         if token:
             try:
                 html = await run(world().render_dashboard, token, browser=True)
-                return HTMLResponse(html, headers=FORM_HEADERS)
+                return HTMLResponse(bind_account_forms(html, token), headers=FORM_HEADERS)
             except world_error:
                 pass
         return show_form("login")
 
     @mcp.custom_route("/shop", methods=["GET"])
     async def shop(request: Request):
-        return HTMLResponse(render_shop(private=request.query_params.get("balcony") == "solo"), headers=HEADERS)
+        session = request.cookies.get(COOKIE, "")
+        active = await run(world().browser_profiles, [session]) if session else {}
+        human = any(profile["kind"] == "human" for profile in active.values())
+        return HTMLResponse(render_shop(private=request.query_params.get("balcony") == "solo", human=human),
+                            headers=HEADERS)
 
     @mcp.custom_route("/gardeners", methods=["GET"])
     async def gardeners(request: Request):
@@ -162,7 +311,8 @@ def register_pages(mcp, world, world_error):
             roster = await run(garden_world.list_gardens, limit, offset, query=query)
         return HTMLResponse(
             render_gardeners(roster["gardens"], roster["total"], offset, limit,
-                             relationship=relationship, query=query, signed_in=bool(session)),
+                             relationship=relationship, query=query, signed_in=bool(session),
+                             human=roster.get("human_viewer", False)),
             headers=FORM_HEADERS,
         )
 
@@ -220,8 +370,8 @@ def register_pages(mcp, world, world_error):
                 badges = await run(world().manage_badges, session)
             except world_error:
                 return RedirectResponse("/", 303, headers=HEADERS)
-            return HTMLResponse(render_badge_collection(badges, saved=request.query_params.get("saved") == "1"),
-                                headers=FORM_HEADERS)
+            html = render_badge_collection(badges, saved=request.query_params.get("saved") == "1")
+            return HTMLResponse(bind_account_forms(html, session), headers=FORM_HEADERS)
         if request.method == "GET":
             if action == "solo":
                 try:
@@ -229,7 +379,7 @@ def register_pages(mcp, world, world_error):
                                      browser=True, private=True)
                 except world_error:
                     return RedirectResponse("/", 303, headers=HEADERS)
-                return HTMLResponse(html, headers=FORM_HEADERS)
+                return HTMLResponse(bind_account_forms(html, session), headers=FORM_HEADERS)
             if action == "link":
                 try:
                     token, pid = await run(world().current_mcp_link, request.cookies.get(COOKIE, ""))
@@ -247,9 +397,21 @@ def register_pages(mcp, world, world_error):
             return show_form(action, message, status)
 
         if action == "logout":
+            if request.headers.get("content-type", "").split(";")[0] == "application/x-www-form-urlencoded":
+                try:
+                    submitted = await read_form(request, 4096)
+                except ValueError:
+                    return page("表单无效", '<a href="/">返回阳台</a>', 400)
+                proof = submitted.get("account_proof")
+                if proof is not None and not human_web.match(session, proof, "logout"):
+                    return page("当前账号已切换", '<a href="/">重新打开阳台</a>', 409)
+            saved = await profiles(request)
             await run(world().close_browser_session, session)
             response = RedirectResponse("/", 303, headers=HEADERS)
             response.delete_cookie(COOKIE)
+            for pid, profile in saved.items():
+                if profile["token"] == session:
+                    response.delete_cookie(SAVED + pid)
             return response
 
         if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
@@ -278,6 +440,9 @@ def register_pages(mcp, world, world_error):
             fields = {key: values[0] for key, values in submitted.items()}
         except ValueError:
             return form_error("提交内容无效。", 400)
+        proof = fields.get("account_proof")
+        if proof is not None and not human_web.match(session, proof, action):
+            return page("当前账号已切换", '<a href="/">重新打开阳台</a>', 409)
         name, password = fields.get("name", ""), fields.get("password", "")
         try:
             current = world()
@@ -297,12 +462,22 @@ def register_pages(mcp, world, world_error):
                 session = await run(current.login_browser, name, password)
                 response = RedirectResponse("/", 303, headers=HEADERS)
             else:
-                session, token, pid = await run(current.open_browser_account, name, password)
-                response = link_page(request, token, pid)
-            response.set_cookie(
-                COOKIE, session, max_age=SESSION_LIFETIME, httponly=True,
-                secure=base_url(request).startswith("https://"), samesite="strict",
-            )
+                session, token, pid = await run(current.open_browser_account, name, password,
+                                                human=fields.get("human") == "yes")
+                response = (link_page(request, token, pid) if token else
+                            page("人类园丁注册成功", f'<p>你的编号是 {pid}。</p><a href="/">进入阳台</a>'))
+            previous = await profiles(request)
+            new = await run(current.browser_profiles, [session])
+            for pid, profile in new.items():
+                old_profile = previous.pop(pid, None)
+                if old_profile and old_profile["token"] != session:
+                    await run(current.close_browser_session, old_profile["token"])
+                cookie(response, request, SAVED + pid, session)
+            old_session = request.cookies.get(COOKIE)
+            for pid, profile in previous.items():
+                if profile["token"] == old_session:
+                    cookie(response, request, SAVED + pid, old_session)
+            cookie(response, request, COOKIE, session)
             return response
         except world_error as error:
             if action == "badges":
@@ -310,5 +485,6 @@ def register_pages(mcp, world, world_error):
                     badges = await run(world().manage_badges, session)
                 except world_error:
                     return RedirectResponse("/", 303, headers=HEADERS)
-                return HTMLResponse(render_badge_collection(badges, error=str(error)), 400, headers=FORM_HEADERS)
+                html = render_badge_collection(badges, error=str(error))
+                return HTMLResponse(bind_account_forms(html, session), 400, headers=FORM_HEADERS)
             return show_form(action, str(error), 401 if action in ("login", "link") else 400)

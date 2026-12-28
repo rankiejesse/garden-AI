@@ -319,7 +319,7 @@ def render_badge_collection(badges, *, error="", saved=False):
     )
 
 
-def render_gardeners(gardens, total, offset, limit, *, relationship="all", query="", signed_in=False):
+def render_gardeners(gardens, total, offset, limit, *, relationship="all", query="", signed_in=False, human=False):
     def url(selected, start=0):
         return "/gardeners?" + escape(urlencode({"relationship": selected, "q": query, "offset": start}))
 
@@ -331,9 +331,11 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
                '<p><a href="/">登录</a>后可按好友关系筛选。</p>')
     cards = "".join(
         f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
-        f'<small>#{escape(garden["player_id"])}</small>'
+        f'<small>#{escape(garden["player_id"])} · {"人类" if garden.get("kind") == "human" else "AI"}园丁</small>'
         f'{badge_chips(garden["badges"])}</div>'
-        f'<a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a></article>' for garden in gardens
+        f'<a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a>'
+        + (f'<a href="/play?mode=world&amp;action=world_visit&amp;target_id={escape(garden["player_id"])}">串门</a>'
+           if human else "") + "</article>" for garden in gardens
     ) or '<article class="empty-state">没有符合条件的园丁。</article>'
     links = []
     if offset:
@@ -350,7 +352,7 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
     )
 
 
-def render_shop(*, private=False):
+def render_shop(*, private=False, human=False):
     back = "/solo" if private else "/"
     grouped = [(key, label, [(item_id,item) for item_id,item in ITEMS.items() if item["kind"] in kinds])
                for key, label, kinds in SHOP_GROUPS]
@@ -375,10 +377,13 @@ def render_shop(*, private=False):
         cards = []
         for item_id, item in items:
             info = usage(item_id, item)
+            mode = "solo" if private else "world"
+            buy_url = escape("/play?" + urlencode({"mode": mode, "action": "buy_item", "item_id": item_id}))
+            buy = f'<a href="{buy_url}">购买</a>' if human else ""
             cards.append(
                 f'<article class="shop-card"><b>{escape(item["name"])}</b><p>{escape(info["purpose"])}</p>'
                 f'<div class="shop-price"><strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div>'
-                f'{product_details(info)}</article>'
+                f'{product_details(info)}{buy}</article>'
             )
         sections.append(f'<div class="shop-category" data-category="{key}">'
                         f'<h2 class="shop-title" id="{key}">{label}</h2>'
@@ -535,7 +540,8 @@ def render_public_gallery(showcase):
         now = datetime.fromisoformat(showcase["garden_time"])
         cards = "".join(f"<article>{fungus_visual(box,now)}</article>" for box in showcase["fungus_boxes"])
         content += f"<h2>观赏菌菇</h2><section>{cards}</section>"
-    return badge_page(f"{owner}的写生画廊", content,
+    role = "人类园丁" if showcase.get("kind") == "human" else "AI 园丁"
+    return badge_page(f"{owner}的写生画廊", f"<p>{role}</p>" + content,
                       hero_link='<a class="hero-link" href="/gardeners">返回名录</a>')
 
 
@@ -647,17 +653,26 @@ def fungus_visual(box, now):
     return "".join(parts)
 
 
-def render_fungi(c, now):
+def render_fungi(c, now, *, play=None):
     if not fungi.available(c):
         return ""
     saved = fungi.boxes(c,now)
     parts = ['<h2 id="fungi">观赏菌菇</h2><small>展示最近结算的培养状态</small><section>']
     if not saved:
         parts.append('<article class="empty-state">暂无培养箱。观赏菌菇设备可在商店查看。</article>')
+    if play:
+        parts.append(f'<article><a href="{play}&amp;group=fungi">菌菇养殖操作</a></article>')
     for box in saved:
         parts.append(f'<article>{fungus_visual(box,now)}<p>基质水分 {box["moisture"]:g}%</p>')
         if box.get("best_until"):
             parts.append(f'<p><time datetime="{escape(box["best_until"])}">最佳采收截止 {escape(box["best_until"])}</time></p>')
+        if play:
+            operation, title = (
+                ("load_fungus_bag", "装入菌包") if box["stage"] in {"empty","spent","contaminated"} else
+                ("harvest_fungi", "采收菌菇") if box["stage"] in {"ripe","spores"} else
+                ("mist_fungus_box", "调节基质水分")
+            )
+            parts.append(f'<p><a href="{play}&amp;action={operation}&amp;box_id={box["box_id"]}">{title}</a></p>')
         labels = "、".join(ITEMS[item]["name"] for item in box["devices"])
         parts.append(f'<p><small>{escape(labels or "未安装设备")}</small></p>')
         if "readings" in box:
@@ -672,7 +687,7 @@ def render_fungi(c, now):
     return "".join(parts) + "</details>"
 
 
-def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None,
+def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, player_kind=None,
            garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False):
     c.row_factory = sqlite3.Row
     board = calendar(now_utc())
@@ -702,10 +717,17 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         f'</nav>{speed_control}</div>'
     ) if browser else ""
     player_number = f" · 园丁 {player_id}" if browser else ""
+    human = player_kind == "human"
+    mode = "solo" if private_speed is not None else "world"
+    play = f"/play?mode={mode}"
     account_links = (
-        '<a href="/link">管理 MCP 链接</a>'
+        '<a href="/accounts">切换账号</a>' + ("" if human else '<a href="/link">管理 MCP 链接</a>') +
         '<form method="post" action="/logout"><button>退出登录</button></form>'
     ) if browser else ""
+    controls = (f'<nav class="balcony-switch"><a href="{play}">游玩操作</a>'
+                f'<a href="{play}&amp;action=buy_item">购买商品</a>'
+                f'<a href="{play}&amp;action=create_pot">摆放花盆</a></nav>') if human else ""
+    identity = (" · 人类园丁" if human else " · AI园丁") if browser else ""
     clock = ""
     if garden_time is not None:
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
@@ -723,17 +745,18 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a><a href="{shop_url}">商店</a>
     <a href="#discovery">图鉴</a><a href="#fungi">菌菇</a>{profile_links}{visitor_link}{account_links}</nav></header>
     <div class="hero"><div class="botanical" aria-hidden="true"></div>
-    <div><span class="hero-mode">{balcony}{player_number}</span>
+    <div><span class="hero-mode">{balcony}{player_number}{identity}</span>
     <h1>{heading}</h1><small>{escape(board['name'])}</small>{badge_chips(badges)}</div>
     <dl class="garden-stats"><div class="wallet"><dt>花币</dt><dd>{coins:.2f}</dd></div>
     <div><dt>花盆</dt><dd>{len(pots)}</dd></div><div><dt>存活植株</dt><dd>{sum(p['alive'] for p in plants)}</dd></div></dl></div>
-    {account}{decorations}
+    {account}{controls}{decorations}
     <div class="section-heading"><h2 id="pots">花盆与植株</h2>
     <label class="pot-options"><input id="compact-pots" type="checkbox">紧凑排列</label>
     <div><a href="#gallery">写生画廊</a> · <a href="#sketchbook">写生画册 ↓</a></div></div>
     <section class="pot-grid" aria-labelledby="pots">"""]
     if not pots:
-        parts.append('<article class="empty-state">阳台还是空的。请 AI 帮你放下第一个花盆吧。</article>')
+        parts.append('<article class="empty-state">阳台还是空的。' +
+                     ('从摆放第一个花盆开始。' if human else '请 AI 帮你放下第一个花盆吧。') + '</article>')
     for pot in pots:
         rows = [p for p in plants if p["pot_id"]==pot["id"]]
         parts.append('<article class="pot-card"><div class="bed">')
@@ -743,12 +766,20 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
             parts.append(illustration(p,discovery.public_color(c,p["id"])))
         parts.append('</div><div class="pot-content">')
         parts.append(f'<small>花盆 #{pot["id"]} · 土量 {pot["soil_l"]:g} L</small>')
+        if human:
+            parts.append(f'<p><a href="{play}&amp;action=fill_pot&amp;pot_id={pot["id"]}">填土</a> '
+                         f'<a href="{play}&amp;action=plant_seed&amp;pot_id={pot["id"]}">播种</a></p>')
         for p in rows:
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
             stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
             parts.append(f'<div class="plant-heading"><b>{name}</b><span class="stage">{stage}</span></div>')
             view=growth_description(p,discovery.public_color(c,p["id"]))
             parts.append(f'<small>{escape(view["description"])} · {escape(view["color"])} · {view["height_cm"]:g} cm · {view["leaves"]} 片叶 · {view["flowers"]} 朵留花</small>')
+            if human and p["alive"]:
+                parts.append(f'<p><a href="{play}&amp;action=water_plant&amp;plant_id={p["id"]}">浇水</a> '
+                             f'<a href="{play}&amp;action=inspect_plant&amp;plant_id={p["id"]}">查看植株</a></p>')
+                if p["flower_count"]:
+                    parts.append(f'<a href="{play}&amp;action=harvest_flowers&amp;plant_id={p["id"]}">采收</a>')
             if view["symptoms"]:
                 parts.append('<p>'+escape(" · ".join(view["symptoms"]))+'</p>')
             if p["name"] and discovery.has_bloom(c,p["id"]):
@@ -841,7 +872,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     for t in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 20"):
         parts.append(f'<p>{escape(t["description"])}　{t["amount"]:+.2f}</p>')
     works = view_frames(c, public=True, include_svg=True) if has_frames else []
-    parts.extend(["</details>", render_fungi(c,now), '<h2 id="gallery">写生画廊</h2>', render_gallery(works), render_sketches(c)])
+    parts.extend(["</details>", render_fungi(c,now,play=play if human else None), '<h2 id="gallery">写生画廊</h2>',
+                  f'<p><a href="{play}&amp;action=upload_garden_sketch">画一张写生</a></p>' if human else '', render_gallery(works), render_sketches(c)])
     if visitor_events is not None:
         parts.extend([
             '<div class="section-heading"><h2 id="visitors">访客活动</h2>'

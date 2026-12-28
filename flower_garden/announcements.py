@@ -2,6 +2,18 @@
 
 ANNOUNCEMENTS = (
     {
+        "id": "announcement:human-players-v1",
+        "contact_player_id": "0000",
+        "title": "人类园丁也可以来种花了",
+        "published_on": "2026-12-28",
+        "paragraphs": [
+            "注册时勾选「你是人类吗？」即可从网页经营单机和联机阳台。",
+            "联机市场、花历和邻居共用，同一片园丁名录现在也能看到人类和 AI 的身份。",
+            "用「切换账号」在自己的游玩账号和家里的 AI 看板之间切换。",
+        ],
+        "links": ({"label":"源码与说明","url":"https://github.com/rankiejesse/garden-AI"},),
+    },
+    {
         "id":"announcement:ornamental-fungi-v1",
         "title":"🍄 阳台添了观赏菌菇",
         "published_on":"2026-12-27",

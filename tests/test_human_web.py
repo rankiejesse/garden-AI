@@ -1,0 +1,126 @@
+import re
+import sqlite3
+from unittest.mock import patch
+
+import pytest
+from starlette.testclient import TestClient
+
+from flower_garden import multiplayer as mp
+from flower_garden.catalog import ITEMS
+from flower_garden.human_web import screen, sign
+
+
+@pytest.fixture
+def garden(tmp_path):
+    world = mp.World(tmp_path / "world.sqlite3")
+    with (patch.object(mp, "_world", world), patch.object(mp.mcp, "_session_manager", None),
+          TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+        yield world, client
+
+
+def test_human_registers_plays_and_keeps_ai_readonly(garden):
+    world, client = garden
+    ai_session, link, ai = world.open_browser_account("联机小机", "sample-password")
+    assert world.valid_mcp_link(link)
+    page = client.get("/register")
+    assert 'name="human"' in page.text
+    assert not re.search(r'<input[^>]*name="human"[^>]*checked', page.text)
+    result = client.post("/register", data={"name":"人类园丁", "password":"sample-password", "human":"yes"})
+    assert "人类园丁注册成功" in result.text and "/mcp?token=" not in result.text
+    session = client.cookies.get("garden_session")
+    human = next(iter(world.browser_profiles([session])))
+    with pytest.raises(mp.WorldError):
+        world.current_mcp_link(session)
+    with pytest.raises(mp.WorldError):
+        world.call(session, "get_garden_status")
+    assert "游玩操作" in client.get("/").text
+    assert "购买商品" in client.get("/play?mode=world&action=buy_item").text
+    assert "sketch-pad" in client.get("/play?mode=world&action=upload_garden_sketch").text
+    assert "人类园丁" in client.get("/gardeners").text
+    action, nonce = "buy_item", "1"*32
+    token = sign(session, "play", "world", action, nonce)
+    form = {"mode":"world", "action":action, "nonce":nonce, "token":token, "arg_item_id":"pot_small"}
+    confirm = client.post("/play", data=form)
+    assert "确认执行" in confirm.text
+    before = world.human_action(session, "world", "get_garden_status", {}, None)["coins"]
+    payload = '{"item_id":"pot_small"}'
+    proof = sign(session, "confirm", "world", action, nonce, payload)
+    signed = {**form, "payload":payload, "token":proof}
+    for _ in range(2):
+        assert client.post("/play", data=signed).status_code == 200
+    after = world.human_action(session, "world", "get_garden_status", {}, None)["coins"]
+    assert after == before - ITEMS['pot_small']['price']
+    assert '购买</a>' in client.get('/shop').text
+    assert world.human_action(session, "world", "get_inventory", {}, None) != world.human_action(
+        session, "solo", "get_inventory", {}, None)
+    with pytest.raises(mp.WorldError):
+        world.human_action(ai_session, "world", "buy_item", {"item_id":"pot_small"}, "forbidden")
+    assert world.human_action(session, "world", "world_friend", {"target_id":ai}, "friend")["ok"]
+    assert world.friendship(link, human, "accept")["status"] == "friends"
+    assert world.human_action(session, "world", "world_market", {}, "market")["items"] == world.market()["items"]
+    assert world.human_action(session, "solo", "set_game_speed", {"speed":0}, "pause")["speed"] == 0
+
+    response = client.post("/login", data={"name":"联机小机", "password":"sample-password"})
+    assert response.status_code == 200
+    active = client.cookies.get("garden_session")
+    assert client.get("/play").status_code == 403
+    profile = client.get("/accounts")
+    assert "联机小机" in profile.text and "人类园丁" in profile.text
+    switch = {"account": human, "command":"switch", "proof":sign(active, "accounts", human, session)}
+    client.post("/accounts", data=switch)
+    assert client.cookies.get("garden_session") == session
+    assert client.post("/play", data={**form, "token":sign(active, "play", "world", action, nonce)}).status_code == 400
+    assert client.post("/play", data=form, headers={"Origin": "https://example.org"}).status_code == 403
+    client.post("/accounts", data={"account":human, "command":"remove",
+                                  "proof":sign(session, "accounts", human, session)})
+    assert world.browser_profiles([session]) == {}
+
+
+def test_catalogue_includes_shared_tools_and_keeps_world_restrictions(garden):
+    for mode in ("world", "solo"):
+        catalog = mp.human_action_catalog(mode)
+        all_tools = {tool.name for tool in mp.solo.mcp._tool_manager.list_tools()}
+        if mode == "world":
+            all_tools -= {"set_game_speed", "configure_balcony", "purchase_market_report"}
+            assert set(mp.SOCIAL_ACTIONS) <= set(catalog)
+        assert all_tools <= set(catalog)
+        for tool in all_tools:
+            assert catalog[tool]["parameters"]["type"] == "object"
+            assert 'action="/play"' in screen(mode, catalog, "sample-session", action=tool)
+
+
+def test_legacy_players_default_to_ai_without_changing_existing_key(tmp_path):
+    path = tmp_path / "legacy.sqlite3"
+    world = mp.World(path)
+    key = world.register("旧玩家")["player_key"]
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE players DROP COLUMN kind")
+    upgraded = mp.World(path)
+    assert upgraded.list_gardens()["gardens"][0]["kind"] == "ai"
+    assert upgraded.call(key, "get_garden_status")["coins"] == 200
+
+
+def test_human_uses_same_planting_fungi_and_svg_rules(garden):
+    world, client = garden
+    session, _, number = world.open_browser_account("写生园丁", "sample-password", human=True)
+
+    def run(action, **args):
+        return world.human_action(session, "world", action, args, None)
+
+    assert run("buy_item", item_id="pot_small")["ok"]
+    pot = run("create_pot", item_id="pot_small", x_cm=45)["pot_id"]
+    assert run("buy_item", item_id="soil_basic", quantity=3)["ok"]
+    assert run("fill_pot", pot_id=pot, soil_l=2)["ok"]
+    assert run("buy_item", item_id="seed_marigold")["ok"]
+    plant = run("plant_seed", species_id="marigold", pot_id=pot)["plant_id"]
+    assert run("water_plant", plant_id=plant, amount_ml=100)["ok"]
+    assert run("buy_item", item_id="fungus_box")["ok"]
+    box = run("create_fungus_box", x_cm=0, y_cm=0)["box_id"]
+    assert run("buy_item", item_id="fungus_bag_fly_agaric")["ok"]
+    assert run("load_fungus_bag", box_id=box, species_id="fly_agaric")["ok"]
+    svg = '<svg viewBox="0 0 10 10"><polyline points="1,1 3,4" fill="none" stroke="#336b50"/></svg>'
+    work = run("upload_garden_sketch", title="菌菇写生", svg=svg, fungus_box_id=box)
+    assert work["ok"]
+    assert not run("upload_garden_sketch", title="外链", svg='<svg><image href="https://example.org"/></svg>')["ok"]
+    assert run("mount_garden_sketch", frame_id=1, sketch_id=work["sketch_id"])["ok"]
+    assert world.public_gallery(number)["frames"][0]["title"] == "菌菇写生"

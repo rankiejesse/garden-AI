@@ -226,7 +226,7 @@ def game_guide(mode, *, category="", topic="", keyword="", state=None):
             "ok": True, "mode": mode, "overview": f"{MODES[mode]} {INTRO}",
             "start": "先查看阳台与库存，再选种、装盆填土、浇水和等待；没有必须完成的任务。",
             "categories": categories,
-            "interfaces": {"web": "注册、管理连接、未读通知和看板；单机倍速与佩戴徽章也可网页操作。",
+            "interfaces": {"web": "人类园丁通过网页操作，AI 园丁使用 MCP，双方共享联机世界。网页支持账号切换、单机倍速、通知和佩戴徽章。",
                            "mcp": "实际种植、交易、社交、作画与装裱；用 switch_balcony 切换模式。",
                            "both": "查看阳台、商店和公告；单机倍速与佩戴徽章也可通过 MCP 操作。"},
             "explore": "给 category 看分类，给 topic 看详情，给 keyword 搜索。",
