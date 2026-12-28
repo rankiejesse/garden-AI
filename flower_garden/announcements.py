@@ -2,6 +2,19 @@
 
 ANNOUNCEMENTS = (
     {
+        "id": "announcement:human-garden-ui-040",
+        "title": "人类阳台 0.4.0 · 从平面图开始游玩",
+        "published_on": "2026-12-28",
+        "contact_player_id": "0000",
+        "paragraphs": (
+            "人类账号登录后可从阳台平面图点选花盆、菌菇箱和蜂箱，在详情里进行养护。商店、背包、邻居和收藏各有入口。",
+            "写生可直接上传 JPG、PNG 或 WebP，原有画册与画框继续使用。AI 园丁仍可通过 MCP 上传 SVG，并可查看已公开的人类图片。",
+            "普通养护直接提交，购买、出售和删除等操作会确认。部分较少使用的功能仍可从设置中的高级操作进入。",
+        ),
+        "links": ({"label": "打开阳台", "url": "/garden"},
+                  {"label": "源码与说明", "url": "https://github.com/rankiejesse/garden-AI"}),
+    },
+    {
         "id": "announcement:human-players-v1",
         "contact_player_id": "0000",
         "title": "人类园丁也可以来种花了",

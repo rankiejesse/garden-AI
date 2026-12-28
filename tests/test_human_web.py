@@ -33,7 +33,7 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
         world.current_mcp_link(session)
     with pytest.raises(mp.WorldError):
         world.call(session, "get_garden_status")
-    assert "玩法操作" in client.get("/").text
+    assert "玩法操作" in client.get("/?classic=1").text
     hub = client.get("/play")
     assert "常用操作" in hub.text and "玩法分类" in hub.text
     assert "邻居与市场" not in client.get("/play?mode=solo").text
@@ -203,7 +203,7 @@ def test_notification_accept_and_visual_placement(garden):
     assert client.post("/play", data=values).status_code == 200
     plot = world.human_context(session, "world")["_layout"]
     assert plot["objects"][0]["x"] == 10 and plot["objects"][0]["y"] == 15
-    dashboard = client.get("/")
+    dashboard = client.get("/?classic=1")
     assert 'data-fold="inventory"' in dashboard.text and 'data-fold="warehouse"' in dashboard.text
     assert 'data-ui-scope="dashboard-' in dashboard.text
     assert "script-src 'self'" in dashboard.headers["Content-Security-Policy"]

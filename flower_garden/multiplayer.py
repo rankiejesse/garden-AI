@@ -6,6 +6,8 @@ market ledger commit together. No standalone saves are imported or overwritten.
 """
 from __future__ import annotations
 
+import base64
+
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -672,6 +674,53 @@ class World:
                 inventory = dict(local.execute("SELECT item_id,quantity FROM inventory WHERE quantity>0"))
         return {"_choices": choices, "_inventory": inventory, "_layout": layout}
 
+    def human_scene(self, session, mode, *, art_id=None):
+        from . import human_game
+        from contextlib import nullcontext
+        require(mode in {"world", "solo"}, "阳台无效")
+        with self._transaction() as (c, now), tempfile.TemporaryDirectory() as folder:
+            player = self._actor(c, HumanSession(session))
+            pid = player["id"]
+            if art_id is None:
+                self._record_activity(c, pid, mode)
+            source = (self._solo_snapshot(c, pid, folder) if mode == "solo"
+                      else nullcontext(self._load(c, now, pid, folder)))
+            with source as path, (self._using(c, now, path) if mode == "world" else nullcontext()):
+                if art_id is not None:
+                    return solo.get_garden_sketch(art_id)
+                status = solo.get_garden_status()
+                clock = solo.get_game_speed()
+                local_now = datetime.fromisoformat(clock["game_time"]) if mode == "solo" else now
+                with db.connect() as local:
+                    result = human_game.snapshot(local, local_now, status, mode=mode,
+                                                 speed=clock["speed"] if mode == "solo" else SPEED)
+                self._save(c, pid, path, private=mode == "solo")
+            notices = self._notification_data(c, pid)
+            result.update(profile={"id": public_id(pid), "name":player["name"]},
+                          flower_date=flower_date(local_now),
+                          unread=len(self._unread_notices(c,pid,notices)) + len(announcements.unread(c,pid)))
+            return result
+
+    def human_photo(self, session, mode, image, title, note, request_id, *, plant_id=None, fungus_box_id=None):
+        from .human_game import normalize_photo
+        from contextlib import nullcontext
+        require(mode in {"world", "solo"}, "阳台无效")
+        require(type(plant_id) is int or plant_id is None, "关联植株无效")
+        require(type(fungus_box_id) is int or fungus_box_id is None, "关联菌菇箱无效")
+        clean = normalize_photo(image)
+        with self._transaction() as (c, now), tempfile.TemporaryDirectory() as folder:
+            pid = self._actor(c, HumanSession(session))["id"]
+            def store():
+                source = (self._solo_snapshot(c, pid, folder) if mode == "solo"
+                          else nullcontext(self._load(c, now, pid, folder)))
+                with source as path, (self._using(c, now, path) if mode == "world" else nullcontext()):
+                    result = solo.store_sketch(title, note, plant_id, fungus_box_id, image_data=clean)
+                    if result["ok"]:
+                        self._save(c, pid, path, private=mode == "solo")
+                    return result
+            return self._once(c, pid, request_id, json_safe(
+                ["photo", mode, digest(clean), title, note, plant_id, fungus_box_id]), store)
+
     def human_action(self, session, balcony, action, values, request_id):
         require(balcony in {"world", "solo"}, "阳台无效")
         require(action in human_action_catalog(balcony) or action in {"get_garden_status", "list_announcements"},
@@ -820,10 +869,32 @@ class World:
                         hive=bees.status(local,now)
                         works=gallery.frames(local, public=True)
                         cultures=fungi.boxes(local,now,public=True)
+                        from .human_game import layout
+                        plan = layout(local, public=True) if isinstance(token, HumanSession) else None
+                        if plan is not None:
+                            home = {row["id"]: row for row in local.execute("SELECT * FROM plants")}
+                            for plant in plants:
+                                row = home[plant["id"]]
+                                plant["pot_id"] = row["pot_id"]
+                                plant["icon"] = base64.b64encode(solo.growth.illustration(row, plant["color"]).encode()).decode("ascii")
+                restrictions = {}
+                if plan is not None:
+                    today = now.astimezone(CN).date().isoformat()
+                    friend = c.execute("SELECT accepted FROM friendships WHERE a=? AND b=?",
+                                       tuple(sorted((a["id"],target_id)))).fetchone()
+                    history = c.execute(
+                        "SELECT kind,ref,target FROM social_log WHERE actor=? AND day=? AND kind IN ('water','fungus_help','steal')",
+                        (a["id"],today),
+                    ).fetchall()
+                    restrictions = {"friend":bool(friend and friend["accepted"]),
+                                    "watered":[row["ref"] for row in history if row["kind"]=="water" and row["target"]==target_id],
+                                    "misted":[row["ref"] for row in history if row["kind"]=="fungus_help" and row["target"]==target_id],
+                                    "already_picked":any(row["kind"]=="steal" for row in history)}
                 self._save(c,target_id,p)
                 self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
-                            bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now))
+                            bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now),
+                            **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
             return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
 
     def public_gallery(self, target_id, frame_id=None, *, include_all_svg=False):
@@ -883,8 +954,11 @@ class World:
                 elif action=='accept':
                     require(row is not None and row['requester']!=pid,'没有对方的好友申请')
                     c.execute('UPDATE friendships SET accepted=1 WHERE a=? AND b=?',(a,b))
+                elif action=='reject':
+                    require(row is not None and not row["accepted"] and row["requester"] != pid, "没有可拒绝的好友申请")
+                    c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
                 elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
-                else:raise WorldError('请选择 request、accept 或 remove')
+                else:raise WorldError('请选择 request、accept、reject 或 remove')
                 new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
                 if new and new["accepted"]:
                     for player in (a, b):
@@ -1278,7 +1352,7 @@ def world_visit(player_key:str,target_id:str|int)->dict:
 
 @mcp.tool()
 def world_friend(player_key:str,target_id:str|int,action:str='request')->dict:
-    """好友申请、接受、解除（request/accept/remove）。互相申请自动成为好友。"""
+    """好友申请、接受、拒绝、解除（request/accept/reject/remove）。互相申请自动成为好友。"""
     return response(world().friendship,player_key,target_id,action)
 
 @mcp.tool()

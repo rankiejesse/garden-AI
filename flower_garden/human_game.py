@@ -1,0 +1,136 @@
+"""Projection for the human game screens. Rules and mutations belong to the garden engine."""
+from base64 import b64encode
+from datetime import datetime, timedelta
+from io import BytesIO
+
+from . import bees, discovery, fungi, gallery, growth, server, storage
+from .catalog import ITEMS, SPECIES
+from .environment import balcony_settings
+from .fair import fresh
+from .fungi_catalog import FUNGI
+from .plant_health import ISSUES
+from .seasons import calendar, genes
+from .shop_usage import usage
+
+MAX_UPLOAD = 2_000_000
+MAX_ART = 200_000
+
+
+def normalize_photo(raw):
+    """Decode only the supported still formats and encode fresh pixels without metadata."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    if not raw or len(raw) > MAX_UPLOAD:
+        raise ValueError("请选择小于 2 MB 的图片。")
+    try:
+        with Image.open(BytesIO(raw), formats=("JPEG", "PNG", "WEBP")) as source:
+            if source.width * source.height > 16_000_000 or getattr(source, "n_frames", 1) != 1:
+                raise ValueError("请选择面积较小的静态 JPG、PNG 或 WebP 图片。")
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((1080, 1080))
+            image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            image.info.clear()
+            for quality in (86, 75, 62, 48, 35):
+                out = BytesIO()
+                image.save(out, "WEBP", quality=quality, method=3)
+                if out.tell() <= MAX_ART:
+                    return b64encode(out.getvalue()).decode("ascii")
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise ValueError("图片无法读取，请选择有效的 JPG、PNG 或 WebP。") from None
+    raise ValueError("图片压缩后仍超过 200 KB，请裁剪或换一张。")
+
+
+def layout(conn, *, public=False):
+    side = (balcony_settings(conn)["floor_area_m2"] * 10000) ** .5
+    result = []
+    for row in conn.execute("SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0"):
+        result.append(dict(id=row["id"], type="pot", x=row["x_cm"], y=row["y_cm"],
+                           width=row["footprint_cm2"] ** .5, height=row["hang_height_cm"]))
+    for row in conn.execute("SELECT id,x,y FROM fungus_boxes"):
+        result.append(dict(id=row["id"], type="fungus", x=row["x"], y=row["y"], width=fungi.WIDTH_CM, height=0))
+    hive = bees.hive_position(conn)
+    if hive:
+        result.append(dict(id=1, type="hive", x=hive[0], y=hive[1], width=bees.HIVE_WIDTH_CM, height=0))
+    return {"side":side, "objects":result}
+
+
+def snapshot(conn, now, status, *, mode, speed):
+    stock = {item["item_id"]: item["quantity"] for item in status["inventory"]}
+    frames = gallery.frames(conn)
+    albums = conn.execute("SELECT count(*) FROM sketch_albums").fetchone()[0]
+    limits = {"sketch_frame": (10, gallery.MAX_FRAMES-len(frames)),
+              "sketch_album": (2, 2-albums), "beehive": (1, int(not status["bees"]["hive"] and not stock.get("beehive")))}
+    products = []
+    for key, item in ITEMS.items():
+        cap, remaining = limits.get(key, (None, None))
+        info = usage(key, item)
+        products.append(dict(id=key, name=item["name"], kind=item["kind"],
+                             group_kind={"seedling_tray":"seedling_tray","plant_labels":"seedling_label",
+                                         "soil_seedling":"nursery_soil"}.get(key,item["kind"]), price=item["price"], unit=item["unit"],
+                             purpose=info["purpose"], rules=info["limits"], owned=stock.get(key, 0),
+                             limit=cap, remaining=remaining, width=item.get("footprint_cm2", 0) ** .5,
+                             seed=item.get("species_id"), treats=item.get("treats", [])))
+    plants = []
+    for plant in status["plants"]:
+        if plant["uprooted"]:
+            continue
+        plant_id = plant["id"]
+        variant = conn.execute("SELECT name FROM cultivars WHERE plant_id=?", (plant_id,)).fetchone()
+        color = discovery.public_color(conn, plant_id)
+        view = growth.describe(plant, color)
+        problems = [dict(name=ISSUES[row["issue_id"]]["name"], severity=row["severity"],
+                         id=row["issue_id"]) for row in conn.execute(
+                             "SELECT issue_id,severity FROM plant_issues WHERE plant_id=? AND status='active'", (plant_id,))
+                    if row["issue_id"] in ISSUES]
+        method = SPECIES[plant["species_id"]]["propagation"]
+        mother_score = server.mother_plant_score(plant)
+        remaining = server.cooldown_remaining(plant["last_propagated_at"], now)
+        propagation = {"eligible": bool(plant["alive"] and method != "seed" and
+                                         mother_score >= server.MIN_MOTHER_SCORE and not remaining),
+                       "score": mother_score, "minimum": server.MIN_MOTHER_SCORE,
+                       "remaining": remaining, "method": method}
+        plants.append({**plant, "species":SPECIES[plant["species_id"]]["name"],
+                       "name":variant[0] if variant and color != "未解锁" else SPECIES[plant["species_id"]]["name"],
+                       "appearance":view, "propagation":propagation, "color":color, "problems":problems,
+                       "icon":b64encode(growth.illustration(plant, color).encode()).decode("ascii")})
+    flowers = []
+    for row in conn.execute("SELECT * FROM flowers WHERE status='inventory' ORDER BY id"):
+        item = fresh(row,now)
+        cut = datetime.fromisoformat(row["harvested_at"])
+        expires = cut + timedelta(days=int(-(-row["score"] // 3)))
+        flowers.append({**item,"name":SPECIES[item["species_id"]]["name"],"expires":expires.isoformat(), "color":genes(conn,item["plant_id"])[0]})
+    cultures = status["fungus_boxes"]
+    for box in cultures:
+        current = fungi.last_bag(conn, box["box_id"])
+        if current and current["stage"] in fungi.GROWTH:
+            species = FUNGI[current["species"]]
+            target = species.hours[fungi.GROWTH.index(current["stage"])]
+            box["stage_progress"] = min(100, round(current["progress"]/target*100))
+            box["batches_left"] = max(0, len(species.yields)-current["batch"])
+    dates = calendar(now)
+    board = {key:dates[key] for key in ("orders","rush_orders","shows")}
+    board["fulfilled"] = [row[0] for row in conn.execute("SELECT order_id FROM fulfilled_orders")]
+    board["entered"] = [row[0] for row in conn.execute("SELECT event FROM fair_results")]
+    art = [dict(row) for row in conn.execute(
+        "SELECT id,title,note,album,created_at FROM garden_sketches ORDER BY id DESC")]
+    cultivars = [{"id":key,"name":item["name"]} for key,item in SPECIES.items()]
+    environment = balcony_settings(conn)
+    if status["facility"].get("active"):
+        environment["floor_area_m2"] -= status["facility"].get("extra_area_m2", 0)
+        environment["load_limit_kg"] -= status["facility"].get("extra_load_kg", 0)
+    return {"mode":mode, "speed":speed, "time":now.isoformat(), "season":dates["name"], "layout":layout(conn),
+            "environment":environment, "coins":status["coins"], "pots":status["pots"], "plants":plants, "stock":stock,
+            "products":products, "warehouse":status["warehouse"], "flowers":flowers,
+            "bouquets":[dict(row) for row in conn.execute(
+                "SELECT id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],
+            "recipes":server.get_bouquet_catalog(), "fungi":status["fungus_boxes"],
+            "fungus_species":[{"id": key, "name":item.name, "color":item.color} for key,item in FUNGI.items()],
+            "fungus_harvests":[{**dict(row),"species_name":FUNGI[row["species"]].name,
+                               "expires":(datetime.fromisoformat(row["taken"])+timedelta(hours=fungi.STOCK_HOURS)).isoformat()}
+                              for row in conn.execute("SELECT * FROM fungus_harvests WHERE quantity>0")],
+            "specimens":[dict(row) for row in conn.execute("SELECT * FROM fungus_specimens ORDER BY id DESC")],
+            "trays":status["seedling_trays"], "seedlings":status["seedlings"], "species":cultivars,
+            "bees":status["bees"], "irrigation":status["irrigation"], "facility":status["facility"],
+            "board":board, "facility_plans":server.FLOWERHOUSE_TIERS, "art":art, "frames":frames, "albums":albums+1,
+            "collection":discovery.summary(conn), "storage_plans":storage.RENT,
+            "dried":[dict(row) for row in conn.execute("SELECT id,dedication FROM dried_flowers ORDER BY id DESC")]}

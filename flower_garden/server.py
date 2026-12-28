@@ -1996,8 +1996,12 @@ def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | Non
         clean = _safe_sketch(svg)
     except (ValueError, SyntaxError) as exc:
         return {"ok":False,"error":str(exc)}
-    if len(clean.encode("utf-8"))>16384 or not title.strip() or len(title)>80 or len(note)>500:
-        return {"ok":False,"error":"标题1至80字，寄语最多500字，SVG最多16KB"}
+    return store_sketch(title, note, plant_id, fungus_box_id, clean=clean)
+
+
+def store_sketch(title, note="", plant_id=None, fungus_box_id=None, *, clean="", image_data=None):
+    if len(clean.encode("utf-8")) > 16384 or not isinstance(title, str) or not isinstance(note, str) or not title.strip() or len(title)>80 or len(note)>500:
+        return {"ok":False,"error":"标题1至80字，题记最多500字"}
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         _sketch_table(c)
@@ -2013,8 +2017,8 @@ def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | Non
         album = next((number for number in _album_numbers(c) if counts.get(number, 0)<100), None)
         if album is None:
             return {"ok":False,"error":"画册已满，可购买额外画册或删除旧画"}
-        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at,album,fungus_species) VALUES(?,?,?,?,?,?,?)",
-                      (title.strip(),clean,note,plant_id,now_utc().isoformat(),album,fungus_species))
+        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at,album,fungus_species,image_data) VALUES(?,?,?,?,?,?,?,?)",
+                      (title.strip(),clean,note,plant_id,now_utc().isoformat(),album,fungus_species,image_data))
         return {"ok":True,"sketch_id":cur.lastrowid,"album":album,"position":counts.get(album,0)+1}
 
 @mcp.tool()
@@ -2022,7 +2026,7 @@ def list_garden_sketches() -> dict:
     """查看写生画册目录，不返回SVG正文。"""
     with connect() as c:
         _sketch_table(c)
-        rows = [dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at,album,fungus_species FROM garden_sketches ORDER BY id DESC")]
+        rows = [dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at,album,fungus_species, CASE WHEN image_data IS NULL THEN 'image/svg+xml' ELSE 'image/webp' END AS mime_type FROM garden_sketches ORDER BY id DESC")]
         albums = [{"album": number, "capacity": 100, "used": sum(row["album"]==number for row in rows)}
                   for number in _album_numbers(c)]
         return {"ok":True,"sketches":rows,"albums":albums}
@@ -2033,7 +2037,9 @@ def get_garden_sketch(sketch_id: int) -> dict:
     with connect() as c:
         _sketch_table(c)
         row=c.execute("SELECT * FROM garden_sketches WHERE id=?",(sketch_id,)).fetchone()
-        return {"ok":True,"mime_type":"image/svg+xml",**dict(row)} if row else {"ok":False,"error":"画作不存在"}
+        if not row:
+            return {"ok":False,"error":"画作不存在"}
+        return {"ok":True, **gallery.art_content(dict(row))}
 
 @mcp.tool()
 def delete_garden_sketch(sketch_id: int, confirm: bool=False) -> dict:

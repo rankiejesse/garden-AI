@@ -1,0 +1,163 @@
+import {renderScene, place} from './scene.js';
+import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus} from './panels.js';
+import {collections, neighbors} from './collections.js';
+
+const root = document.querySelector('#garden');
+const mode = root.dataset.mode;
+const profile = root.dataset.profile;
+const proof = root.dataset.proof;
+const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+const num = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(value);
+const state = {data:null, tab:'balcony', shopGroup:'', shopQuery:'', bagGroup:'goods', neighbors:{offset:0,q:'',relationship:'all'}, visit:null};
+const availableTabs = [
+  ['balcony','▧','阳台'], ['shop','✿','商店'], ['bag','▤','背包'],
+  ...(mode==='world' ? [['neighbors','⌂','邻居']] : []), ['collections','◇','收藏']
+];
+const sessionKey = 'garden-ui/'+profile+'/'+mode;
+try {
+  const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'{}');
+  if(availableTabs.some(t=>t[0]===saved.tab))state.tab=saved.tab;
+  for(const key of ['shopGroup','shopQuery','bagGroup','neighbors'])if(saved[key]!==undefined)state[key]=saved[key];
+} catch {}
+function saveNavigation(){
+  const {tab,shopGroup,shopQuery,bagGroup,neighbors}=state;
+  try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors})); } catch {}
+}
+let callbacks = new Map(), counter = 0;
+const id = callback => {const key=String(++counter);callbacks.set(key,callback);return key;};
+const button = (label, callback, options={}) =>
+  '<button type="button" class="'+esc(options.style||'')+'" data-call="'+id(callback)+'"'+
+  (options.disabled ? ' disabled' : '')+(options.current ? ' aria-current="page"' : '')+'>'+esc(label)+'</button>';
+const link = (name, href) => '<a class="button quiet" href="'+esc(href)+'">'+esc(name)+'</a>';
+const notice = message => '<p class="subtle">'+esc(message)+'</p>';
+function select(name, choices, value, placeholder='请选择') {
+  return '<select name="'+esc(name)+'" required><option value="">'+esc(placeholder)+'</option>'+
+    choices.map(([key,n])=>'<option value="'+esc(key)+'"'+(String(value)===String(key)?' selected':'')+'>'+esc(n)+'</option>').join('')+'</select>';
+}
+const number = (name, value, min=0,max=10000,step=1) =>
+  '<input type="number" inputmode="decimal" name="'+esc(name)+'" value="'+esc(value)+'" min="'+min+'" max="'+max+'" step="'+step+'" required>';
+const field = (label, control) => '<label>'+esc(label)+control+'</label>';
+const text = (name,value='',max=80) => '<input name="'+esc(name)+'" value="'+esc(value)+'" maxlength="'+max+'">';
+const textarea = (name,max=500) => '<textarea name="'+esc(name)+'" maxlength="'+max+'"></textarea>';
+function nonce(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');}
+async function api(task, query={}, payload) {
+  const params=new URLSearchParams({mode,...query});
+  const response=await fetch('/garden-api/'+task+'?'+params,{
+    method:payload?'POST':'GET',headers:{'X-Garden-Proof':proof,...(payload?{'Content-Type':'application/json'}:{})},
+    body:payload?JSON.stringify(payload):undefined
+  });
+  const result=await response.json();
+  if(!response.ok||result.ok===false) throw Error(result.error||'操作没有完成，请重试。');
+  return result;
+}
+function toast(message) {
+  const current=document.querySelector('.toast'); if(current) current.remove();
+  const node=document.createElement('div');node.className='toast';node.setAttribute('role','status');node.textContent=message;document.body.append(node);
+  setTimeout(()=>node.remove(),2400);
+}
+function close() {document.querySelector('#sheet')?.close();}
+function show(title, html, setup) {
+  const sheet=document.querySelector('#sheet');
+  sheet.innerHTML='<header class="dialog-title row spread"><h2>'+esc(title)+'</h2><button type="button" data-close aria-label="关闭">关闭</button></header><div class="dialog-body">'+html+'</div>';
+  if(!sheet.open) sheet.showModal();
+  setup?.(sheet);
+}
+async function refresh() {state.data=await api('scene');await render();}
+async function perform(action,args,request=nonce(),onSuccess) {
+  const result=await api('act',{}, {action,args,nonce:request});
+  if (action==='world_visit') {state.visit=result;close();await render();}
+  else {
+    close();
+    await refresh();
+    toast('操作完成');
+    if(onSuccess) onSuccess(result);
+  }
+  return result;
+}
+function form(title, html, action, convert, options={}) {
+  let request=nonce();
+  show(title,'<form class="stack">'+html+'<div class="feedback" role="alert"></div><div class="row"><button class="primary" type="submit">'+
+    esc(options.submit||title)+'</button></div></form>', sheet=>{
+    const form=sheet.querySelector('form');
+    options.setup?.(form);
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      const submit=form.querySelector('[type=submit]');
+      if(submit.disabled)return;
+      const feedback=form.querySelector('.feedback');
+      try {
+        const args=convert(Object.fromEntries(new FormData(form)),form);
+        if(options.confirm && submit.dataset.confirmed!=='yes'){
+          submit.dataset.confirmed='yes'; submit.textContent=options.confirm;
+          feedback.textContent='请核对后再确认。';return;
+        }
+        submit.disabled=true;feedback.textContent='';
+        await perform(action,args,request,options.onSuccess);
+      }catch(error){feedback.textContent=error.message;submit.disabled=false;}
+    });
+    form.addEventListener('input',()=>{request=nonce();const submit=form.querySelector('[type=submit]');delete submit.dataset.confirmed;submit.textContent=options.submit||title;});
+  });
+}
+function simple(title,action,args,options={}){
+  form(title, options.note?notice(options.note):'',action,()=>args,options);
+}
+function countdown(target) {
+  if(!target)return '—';
+  const gamemillis=Date.parse(target)-Date.parse(state.data.time);
+  if(!Number.isFinite(gamemillis)||gamemillis<0)return '已过时限';
+  const hours=gamemillis/3600000;
+  const estimate=state.data.speed>0 ? '约现实 '+num(Math.ceil(hours*60/state.data.speed))+' 分钟' : '已暂停';
+  return '花历剩 '+num(hours)+' 小时 · '+estimate;
+}
+const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,
+  go:async tab=>{state.tab=tab;state.visit=null;saveNavigation();await render();window.scrollTo(0,0);},
+  update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
+async function render(){
+  const d=state.data;if(!d)return;
+  saveNavigation();
+  callbacks=new Map();
+  const scroll=window.scrollY;
+  const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+'</button>').join('');
+  const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
+  let body='';
+  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+'</div>';
+  if(state.tab==='shop')body=shop(game);
+  if(state.tab==='bag')body=bag(game);
+  if(state.tab==='neighbors')body=await neighbors(game);
+  if(state.tab==='collections')body=collections(game);
+  let sheet=document.querySelector('#sheet');
+  if(sheet?.open) sheet.close();
+  root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small></div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
+    '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
+    link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
+    button('设置',()=>settings())+'</div></div><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
+  window.scrollTo(0,scroll);
+  document.querySelectorAll('[data-live-search]').forEach(node=>node.addEventListener('submit',event=>{
+    event.preventDefault();const value=node.querySelector('input').value;
+    if(state.tab==='shop')state.shopQuery=value;
+    if(state.tab==='neighbors'){state.neighbors.q=value;state.neighbors.offset=0;}
+    render();
+  }));
+}
+function settings(){
+  let body='<div class="row">'+link('切换账号','/accounts')+link('高级操作','/play?mode='+mode)+link('旧版看板',mode==='solo'?'/solo?classic=1':'/?classic=1')+'</div>';
+  if(mode==='solo'){
+    const env=state.data.environment;
+    const environment=()=>form('阳台环境',field('朝向',select('orientation',[['south','南'],['north','北'],['east','东'],['west','西']],env.orientation))+
+      [['遮阴比例','shade_factor',0,.9,.05],['通风比例','ventilation',0,1,.05],['雨水暴露','rain_exposure',0,1,.05],
+       ['地面面积（m²）','floor_area_m2',.5,100,.1],['阳台高度（m）','height_m',.5,10,.1],['承重（kg）','load_limit_kg',1,2000,1]]
+        .map(([label,key,min,max,step])=>field(label,number(key,env[key],min,max,step))).join(''), 'configure_balcony',
+      values=>Object.fromEntries(Object.entries(values).map(([key,value])=>[key,key==='orientation'?value:Number(value)])));
+    body+='<p>时间：'+(state.data.speed?state.data.speed+' 倍':'暂停')+'</p><div class="row">'+[0,1,5,10].map(speed=>button(speed?speed+' 倍':'暂停',()=>simple('调整时间','set_game_speed',{speed}),{current:speed===state.data.speed})).join('')+
+      button('阳台环境',environment)+'</div>';
+  }
+  show('设置',body);
+}
+root.addEventListener('click',async event=>{
+  const closeButton=event.target.closest('[data-close]');
+  if(closeButton){close();return;}
+  const control=event.target.closest('[data-call]');
+  if(!control||control.disabled)return;
+  try{await callbacks.get(control.dataset.call)?.(control);}catch(error){toast(error.message);}
+});
+refresh().catch(error=>{root.textContent=error.message;});

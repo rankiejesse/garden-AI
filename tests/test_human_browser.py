@@ -1,0 +1,168 @@
+"""Browser acceptance against a real local server and isolated garden database."""
+import os
+import socket
+import threading
+from datetime import timedelta
+from uuid import uuid4
+from contextlib import closing
+from unittest.mock import patch
+
+import pytest
+
+playwright = pytest.importorskip("playwright.sync_api")
+import uvicorn
+from PIL import Image
+
+from flower_garden import multiplayer as mp
+
+
+@pytest.fixture
+def live_garden(tmp_path):
+    world = mp.World(tmp_path/"browser.sqlite3")
+    with closing(socket.socket()) as listener:
+        listener.bind(("127.0.0.1",0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        with patch.object(mp,"_world",world), patch.object(mp.mcp,"_session_manager",None):
+            app = mp.mcp.streamable_http_app()
+            server = uvicorn.Server(uvicorn.Config(app,log_level="error"))
+            worker = threading.Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
+            worker.start()
+            yield f"http://127.0.0.1:{port}",world
+            server.should_exit = True
+            worker.join(timeout=8)
+
+
+def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
+    base, world = live_garden
+    image = tmp_path/"garden.jpg"
+    Image.new("RGB",(1300,750),"seagreen").save(image)
+    with playwright.sync_playwright() as run:
+        chrome = os.getenv("GARDEN_TEST_CHROME")
+        browser = run.chromium.launch(executable_path=chrome or None)
+        page = browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+        page.set_default_timeout(9000)
+        errors=[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        page.goto(base+"/register")
+        page.locator("#name").fill("手机园丁")
+        page.locator("#password").fill("example-password")
+        page.locator('[name="human"]').check()
+        page.get_by_role("button",name="注册并领取编号").click()
+        page.get_by_role("link",name="进入阳台").click()
+        page.get_by_role("heading",name="我的阳台").wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button",name="商店",exact=True).click()
+        for product in ("小型塑料盆","通用营养土","万寿菊种子"):
+            item=page.locator(".card").filter(has_text=product).first
+            item.get_by_role("button",name="查看并购买").click()
+            if product=="通用营养土":
+                page.locator("dialog [name=quantity]").fill("2")
+            page.get_by_role("button",name="核对购买").click()
+            page.get_by_role("button",name="确认购买").click()
+            page.get_by_role("heading",name="已放进背包").wait_for()
+            page.get_by_role("button",name="继续购物").click()
+        page.get_by_role("button",name="阳台",exact=True).click()
+        page.get_by_role("button",name="摆放物品").click()
+        page.get_by_role("button",name="小型塑料盆（2L）").click()
+        page.locator("dialog .plot").tap(position={"x":80,"y":80})
+        page.get_by_role("button",name="放在这里").click()
+        page.get_by_role("button",name="花盆 1").wait_for()
+        page.get_by_role("button",name="花盆 1").click()
+        page.get_by_role("button",name="填土",exact=True).click()
+        page.get_by_role("button",name="填土",exact=True).click()
+        page.get_by_role("button",name="播种",exact=True).click()
+        page.locator("dialog [name=species]").select_option(label="万寿菊种子")
+        page.get_by_role("button",name="播种",exact=True).click()
+        page.get_by_role("button",name="查看植株").click()
+        page.get_by_role("button",name="浇水",exact=True).click()
+        page.get_by_role("button",name="给 万寿菊 浇水").click()
+        page.get_by_role("heading",name="万寿菊",exact=True).wait_for()
+        page.get_by_role("button",name="关闭",exact=True).click()
+        page.get_by_role("button",name="收藏",exact=True).click()
+        page.get_by_role("button",name="上传照片").click()
+        page.locator("dialog input[type=file]").set_input_files(str(image))
+        page.locator("dialog [name=title]").fill("阳台第一天")
+        page.get_by_role("button",name="保存到画册").click()
+        page.get_by_role("heading",name="阳台第一天").wait_for()
+        page.get_by_role("button",name="查看画作").click()
+        page.get_by_role("button",name="装裱",exact=True).click()
+        page.locator("dialog [name=frame]").select_option("1")
+        page.get_by_role("button",name="选择画框",exact=True).click()
+        page.get_by_role("button",name="确认装裱").click()
+        page.get_by_role("dialog").wait_for(state="hidden")
+        assert world.public_gallery("0000",1)["frames"][0]["mime_type"]=="image/webp"
+        page.get_by_role("link",name="去单机",exact=True).click()
+        page.get_by_role("link",name="去联机",exact=True).wait_for()
+        assert page.get_by_role("button",name="邻居",exact=True).count()==0
+        assert not errors
+        browser.close()
+
+
+def test_browser_fungi_and_neighbors(live_garden):
+    base,world=live_garden
+    _,ai,ai_id=world.open_browser_account("邻居小机","example-password")
+    session,_,human=world.open_browser_account("菌菇小院","example-password",human=True)
+    world.friendship(ai,human)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME"))
+        page=browser.new_page(viewport={"width":412,"height":870},is_mobile=True,has_touch=True)
+        page.set_default_timeout(9000)
+        page.goto(base+"/")
+        page.locator("#name").fill("菌菇小院")
+        page.locator("#password").fill("example-password")
+        page.get_by_role("button",name="登录").click()
+        page.get_by_role("heading",name="我的阳台").wait_for()
+        page.get_by_role("button",name="邻居",exact=True).click()
+        page.get_by_text("好友申请 · 1").wait_for()
+        page.get_by_role("button",name="接受",exact=True).first.click()
+        page.get_by_role("button",name="接受好友申请",exact=True).click()
+        page.get_by_text("好友申请 · 0").wait_for()
+        page.get_by_role("button",name="串门",exact=True).click()
+        page.get_by_role("heading",name="邻居小机的阳台").wait_for()
+        page.get_by_role("button",name="留言",exact=True).click()
+        page.locator("dialog textarea").fill("花园见！")
+        page.locator("dialog form [type=submit]").click()
+        page.locator("dialog").wait_for(state="hidden")
+        assert world.messages(ai)["messages"][0]["body"] == "花园见！"
+        assert world.friends(ai)["friends"][0]["player_id"] == human
+        page.get_by_role("button",name="商店",exact=True).click()
+        for product in ("培养箱","毒蝇伞菌包"):
+            item=page.locator(".card").filter(has_text=product).first
+            item.get_by_role("button",name="查看并购买").click()
+            page.get_by_role("button",name="核对购买").click()
+            page.get_by_role("button",name="确认购买").click()
+            page.get_by_role("button",name="继续购物").click()
+        page.get_by_role("button",name="阳台",exact=True).click()
+        page.get_by_role("button",name="摆放物品").click()
+        page.get_by_role("button",name="观赏菌菇培养箱",exact=True).click()
+        page.locator("dialog .plot").tap(position={"x":110,"y":110})
+        page.get_by_role("button",name="放在这里").click()
+        page.get_by_role("button",name="菌菇培养箱 1",exact=True).click()
+        page.get_by_role("button",name="装入菌包",exact=True).click()
+        page.locator("dialog select").select_option("fungus_bag_fly_agaric")
+        page.get_by_role("button",name="装入菌包",exact=True).click()
+        page.locator("dialog").wait_for(state="hidden")
+
+        # Advance the isolated server clock while the shared cultivation engine runs.
+        now=world.real_clock()
+        def action(name,**args):
+            return world.human_action(session,"world",name,args,uuid4().hex)
+        for item in ("fungus_humidifier","fungus_shade"):
+            assert action("buy_item",item_id=item)["ok"]
+            assert action("install_fungus_device",box_id=1,item_id=item)["ok"]
+        for hour in range(1,61):
+            world.real_clock=lambda hour=hour:now+timedelta(minutes=12*hour)
+            action("configure_fungus_box",box_id=1,temperature=18,humidity=80,light=.25,air=.55)
+            if world.human_scene(session,"world")["fungi"][0]["stage"]=="ripe":
+                break
+        page.reload()
+        page.get_by_role("button",name="菌菇培养箱 1",exact=True).click()
+        page.get_by_role("button",name="采收",exact=True).click()
+        page.get_by_role("button",name="采收 毒蝇伞",exact=True).click()
+        page.get_by_role("button",name="出售",exact=True).click()
+        page.get_by_role("button",name="出售菌菇",exact=True).click()
+        page.get_by_role("button",name="确认出售",exact=True).click()
+        page.locator("dialog").wait_for(state="hidden")
+        assert not world.human_scene(session,"world")["fungus_harvests"]
+        browser.close()

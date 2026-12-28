@@ -7,7 +7,7 @@ name = "flower-garden-mcp"
 dynamic = ["version"]
 description = "A persistent balcony flower-garden simulation exposed through MCP."
 requires-python = ">=3.12"
-dependencies = ["mcp>=1.2.0,<2.0.0", "pydantic>=2.7.0", "cryptography>=43"]
+dependencies = ["mcp>=1.2.0,<2.0.0", "pydantic>=2.7.0", "cryptography>=43", "Pillow>=11.3,<13"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
@@ -24,3 +24,6 @@ version = {attr = "flower_garden.release.GAME_VERSION"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+flower_garden = ["human_assets/*.css", "human_assets/*.js"]

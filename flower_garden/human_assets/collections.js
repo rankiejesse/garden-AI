@@ -1,0 +1,144 @@
+import {renderScene} from './scene.js';
+
+const tiers={bronze:'铜',silver:'银',gold:'金',rainbow:'彩色'};
+const id=()=>crypto.randomUUID().replaceAll('-','');
+const relationNames={friends:'好友',sent:'已申请',received:'待处理'};
+const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
+
+export async function neighbors(g){
+  const d=g.state.data;
+  if(g.state.visit){
+    const visit=g.state.visit;
+    visit.relationship=g.state.relations?.find(row=>row.player_id===visit.player_id)?.status;
+    return '<div class="row">'+g.button('返回园丁名录',()=>{g.state.visit=null;return g.update();})+
+      g.button('留言',()=>g.form('给 '+visit.name+' 留言',g.field('留言',g.textarea('body',300)),'world_leave_message',v=>({target_id:visit.player_id,body:v.body})))+
+      g.link('欣赏画廊','/gallery/'+visit.player_id)+'</div>'+renderScene(g,visit);
+  }
+  const lookup=await g.api('neighbors',g.state.neighbors);
+  g.state.relations=lookup.relations;
+  const directories=lookup.gardens.filter(person=>person.player_id!==d.profile.id);
+  const relationMap=new Map(lookup.relations.map(person=>[person.player_id,person.status]));
+  const incoming=lookup.relations.filter(person=>person.status==='received');
+  const actions=person=>{
+    const status=person.status||relationMap.get(person.player_id);
+    const target_id=person.player_id;
+    if(status==='received')return g.button('接受',()=>g.simple('接受好友申请','world_friend',{target_id,action:'accept'}),{style:'primary'})+
+      g.button('拒绝',()=>g.simple('拒绝好友申请','world_friend',{target_id,action:'reject'},{confirm:'确认拒绝'}));
+    if(status==='friends')return g.button('解除好友',()=>g.simple('解除好友','world_friend',{target_id,action:'remove'},{confirm:'确认解除'}))+
+      g.button('赠花',()=>gift(g,target_id,person.name));
+    return g.button(status==='sent'?'已发送申请':'添加好友',()=>g.simple('添加 '+person.name+' 为好友','world_friend',{target_id,action:'request'}),{disabled:status==='sent'});
+  };
+  const people=directories.map(person=>card(g,person.name,g.notice('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
+    ' · '+(relationNames[relationMap.get(person.player_id)]||'非好友'))+
+    (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
+    '<div class="row">'+g.button('串门',()=>g.perform('world_visit',{target_id:person.player_id}))+
+    actions(person)+'</div>')).join('');
+  const page=(key,title)=>g.button(title,()=>{g.state.neighbors.offset=key;return g.update();});
+  return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+'</div>'+
+    '<details '+(incoming.length?'open':'')+'><summary>好友申请 · '+incoming.length+'</summary><div class="cards">'+
+    (incoming.map(person=>card(g,person.name,'<div class="row">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
+    '<form class="row" data-live-search><input aria-label="搜索昵称或编号" placeholder="搜索昵称或编号" value="'+g.esc(g.state.neighbors.q)+'"><button>搜索</button></form>'+
+    '<div class="filters">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
+      g.button(title,()=>{g.state.neighbors.relationship=key;g.state.neighbors.offset=0;return g.update();},{current:g.state.neighbors.relationship===key})).join('')+'</div>'+
+    '<div class="cards">'+people+'</div><div class="row">'+
+    (g.state.neighbors.offset?page(Math.max(0,g.state.neighbors.offset-20),'上一页'):'')+
+    (g.state.neighbors.offset+20<lookup.total?page(g.state.neighbors.offset+20,'下一页'):'')+'</div>';
+}
+function gift(g,target_id,name){
+  const flowers=g.state.data.flowers.filter(f=>f.score>0);
+  if(!flowers.length){g.show('赠花',g.notice('鲜花仓库没有可赠送的花。'));return;}
+  g.form('送给 '+name,g.field('挑选鲜花',g.select('flower',flowers.map(f=>[f.id,f.name+' · '+g.num(f.score)+' 分']))),
+    'world_gift_flower',v=>({target_id,flower_id:Number(v.flower)}),{confirm:'确认赠送'});
+}
+async function market(g){
+  const info=await g.api('act',{}, {action:'world_market',args:{},nonce:id()});
+  g.show('世界市场','<div class="cards">'+info.items.map(p=>card(g,p.name,g.notice(g.num(p.market_price)+' 花币 · 近七日售出 '+p.sold_last_7_days))).join('')+'</div>');
+}
+function artUrl(art){
+  if(art.mime_type==='image/webp'&&art.image_base64)return 'data:image/webp;base64,'+art.image_base64;
+  return URL.createObjectURL(new Blob([art.svg||''],{type:'image/svg+xml'}));
+}
+async function artwork(g,work){
+  const art=await g.api('art',{id:work.id});
+  const source=artUrl(art);
+  const frames=g.state.data.frames;
+  const placed=frames.find(frame=>frame.sketch_id===work.id);
+  g.show(work.title,'<div class="art"><img src="'+g.esc(source)+'" alt="'+g.esc(work.title)+'"></div>'+g.notice(work.note)+
+    '<div class="row">'+g.button(placed?'换个画框':'装裱',()=>g.form('选择画框',g.field('画框',g.select('frame',frames.map(f=>[f.frame_id,'画框 '+f.frame_id+' · '+(f.title||'空框')]),placed?.frame_id)),'mount_garden_sketch',
+      v=>({frame_id:Number(v.frame),sketch_id:work.id}),{confirm:'确认装裱'}))+
+    (placed?g.button('卸下',()=>g.simple('卸下画作','unmount_garden_sketch',{frame_id:placed.frame_id},{confirm:'确认卸下'})):'')+
+    g.button('删除',()=>g.simple('删除画作','delete_garden_sketch',{sketch_id:work.id,confirm:true},{confirm:'确认删除',note:'删除后不能恢复。'}),{style:'danger'})+'</div>',
+    sheet=>sheet.querySelector('img').addEventListener('load',()=>{if(source.startsWith('blob:'))URL.revokeObjectURL(source);},{once:true}));
+}
+async function photoData(file){
+  if(!['image/jpeg','image/png','image/webp'].includes(file.type))throw Error('请选择 JPG、PNG 或 WebP 图片。');
+  if(file.size>20_000_000)throw Error('原图不能超过 20 MB。');
+  const image=await createImageBitmap(file);
+  const factor=Math.min(1,1080/Math.max(image.width,image.height));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(image.width*factor));canvas.height=Math.max(1,Math.round(image.height*factor));
+  canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();
+  for(const quality of [.85,.72,.60,.46,.32]){
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',quality));
+    if(!blob)break;
+    if(blob.size<=200000)return await new Promise((resolve,reject)=>{
+      const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('图片读取失败。'));reader.readAsDataURL(blob);
+    });
+  }
+  throw Error('压缩后仍大于 200 KB，请裁剪图片。');
+}
+function upload(g){
+  g.show('上传写生照片','<form class="stack">'+g.field('照片（JPG、PNG、WebP）','<input type="file" accept="image/jpeg,image/png,image/webp" required>')+
+    '<div class="art"><img alt="照片预览" hidden></div>'+g.field('标题','<input name="title" maxlength="80" required>')+
+    g.field('题记',g.textarea('note'))+'<p class="feedback" role="alert"></p><button class="primary" type="submit" disabled>保存到画册</button></form>',sheet=>{
+      const form=sheet.querySelector('form');
+      const status=form.querySelector('.feedback');
+      const submit=form.querySelector('button');
+      const photo=form.querySelector('input[type=file]');
+      const preview=form.querySelector('img');
+      let data=null, revision=0, request=id();
+      photo.addEventListener('change',async()=>{
+        const current=++revision;
+        request=id();data=null;submit.disabled=true;preview.hidden=true;status.textContent='';
+        try{
+          if(!photo.files.length)return;
+          const encoded=await photoData(photo.files[0]);
+          if(current!==revision)return;
+          data=encoded;preview.src=encoded;preview.hidden=false;submit.disabled=false;
+        }catch(error){if(current===revision)status.textContent=error.message||'无法读取该图片。';}
+      });
+      form.addEventListener('submit',async event=>{
+        event.preventDefault();if(!data||submit.disabled)return;
+        submit.disabled=true;const values=Object.fromEntries(new FormData(form));
+        try{
+          await g.api('photo',{}, {image:data.split(',')[1],title:values.title,note:values.note,nonce:request});
+          g.close();await g.refresh();g.toast('已保存到画册');
+        }catch(error){status.textContent=error.message;submit.disabled=false;}
+      });
+    });
+}
+async function badges(g){
+  const response=await g.api('badges');
+  const earned=response.badges.filter(item=>item.earned);
+  const available=response.badges.filter(item=>!item.hidden&&!item.earned);
+  g.form('成就与徽章','<fieldset><legend>佩戴徽章（最多五枚）</legend>'+earned.map(item=>'<label><input type="checkbox" name="badge" value="'+g.esc(item.id)+'" '+(item.slot?'checked':'')+'>'+g.esc(item.title+' · '+(tiers[item.tier]||'')+' · '+(item.scope==='solo'?'单机':'联机'))+'</label>').join('')+'</fieldset>'+
+    '<details><summary>未获得的成就</summary><div class="cards">'+available.map(item=>card(g,item.title,g.notice(item.condition)+'<progress max="'+item.total+'" value="'+item.unlocked+'"></progress>')).join('')+'</div></details>',
+    'equip_badges',(_,form)=>({badge_ids:[...form.querySelectorAll('input:checked')].map(node=>node.value)}),{submit:'保存佩戴'});
+}
+export function collections(g){
+  const d=g.state.data;
+  const collectionNames={flowers:'花卉',fungi:'菌菇',colors:'花色',rare_colors:'稀有花色',seasonal_cultivars:'限定品种',forms:'花型',scents:'香气',bouquets:'花束',orders:'订单',shows:'花展',medals:'奖章',issues:'病虫害'};
+  const art='<section class="stack"><div class="row spread"><h3>写生画册 · '+d.art.length+' / '+d.albums*100+'</h3>'+g.button('上传照片',()=>upload(g),{style:'primary'})+'</div>'+
+    '<div class="cards">'+d.art.map(work=>card(g,work.title,g.notice('第 '+work.album+' 本 · '+work.created_at.slice(0,10))+
+      g.button('查看画作',()=>artwork(g,work)))).join('')+'</div></section>';
+  const books=Object.entries(collectionNames).map(([key,title])=>{
+    const book=d.collection[key];if(!book)return '';
+    return '<details class="panel"><summary>'+g.esc(title)+' · '+book.unlocked+' / '+book.total+'</summary><div class="cards">'+
+      book.entries.map(item=>card(g,typeof item==='string'?item:item.name||item.color||'已发现',typeof item==='object'&&item.cap_mm?g.notice('菌盖 '+item.cap_mm+' mm · 单批最高 '+item.best_yield):'')).join('')+
+      (book.locked?g.notice('未知 · '+book.locked+' 项'):'')+'</div></details>';
+  }).join('');
+  const kept='<details class="panel"><summary>标本与干花 · '+(d.specimens.length+d.dried.length)+'</summary><div class="cards">'+
+    d.specimens.map(s=>card(g,d.fungus_species.find(p=>p.id===s.species)?.name||'菌菇标本',g.notice(s.dedication)+g.button(s.displayed?'撤下陈列':'陈列标本',()=>g.simple('标本陈列','display_fungus_specimen',{specimen_id:s.id,displayed:!s.displayed})))).join('')+
+    d.dried.map(s=>card(g,'干花',g.notice(s.dedication))).join('')+'</div></details>';
+  return '<div class="row spread"><h2 class="section-title">收藏</h2>'+g.button('成就与徽章',()=>badges(g))+'</div>'+art+kept+books;
+}

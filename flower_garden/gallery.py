@@ -1,4 +1,6 @@
 """Reusable sketch frames and the public view of mounted artwork."""
+from base64 import b64encode
+
 from .catalog import SPECIES
 from .fungi_catalog import FUNGI
 
@@ -19,6 +21,22 @@ INSERT OR IGNORE INTO sketch_frames(id) VALUES (1),(2);
 """
 
 
+def art_content(row):
+    raster = row.pop("image_data", None)
+    if raster:
+        row.pop("svg", None)
+        row.update(mime_type="image/webp", image_base64=raster)
+    elif row.get("svg"):
+        row["mime_type"] = "image/svg+xml"
+    return row
+
+
+def data_url(work):
+    if work.get("image_base64"):
+        return "data:image/webp;base64," + work["image_base64"]
+    return "data:image/svg+xml;base64," + b64encode(work["svg"].encode()).decode("ascii")
+
+
 def frames(conn, *, public=False, frame_id=None, include_svg=False):
     conditions = []
     args = []
@@ -28,8 +46,9 @@ def frames(conn, *, public=False, frame_id=None, include_svg=False):
         conditions.append("f.id=?")
         args.append(frame_id)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
-    raw = ",s.svg" if include_svg else ""
-    has_fungus = any(row[1]=="fungus_species" for row in conn.execute("PRAGMA table_info(garden_sketches)"))
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(garden_sketches)")}
+    raw = (",s.svg,s.image_data" if "image_data" in columns else ",s.svg") if include_svg else ""
+    has_fungus = "fungus_species" in columns
     fungus_column = "s.fungus_species" if has_fungus else "NULL AS fungus_species"
     rows = conn.execute(
         "SELECT f.id AS frame_id,s.id AS sketch_id,s.title,s.note,s.created_at,s.plant_id,"
@@ -51,7 +70,5 @@ def frames(conn, *, public=False, frame_id=None, include_svg=False):
             row["plant"] = {"plant_id": row["plant_id"], "species": SPECIES[species_id]["name"]}
             if name:
                 row["plant"]["name"] = name
-        if include_svg and row.get("svg"):
-            row["mime_type"] = "image/svg+xml"
-        result.append(row)
+        result.append(art_content(row))
     return result

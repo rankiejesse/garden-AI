@@ -1,5 +1,4 @@
 """Local snapshot viewer. Run python -m flower_garden.dashboard."""
-from base64 import b64encode
 from contextlib import closing
 from datetime import datetime
 from html import escape
@@ -16,7 +15,7 @@ from .seasons import calendar, genes
 from . import achievements, discovery, irrigation, bees
 from .fair import fresh
 from .growth import COLORS, describe as growth_description, illustration
-from .gallery import frames as view_frames
+from .gallery import frames as view_frames, data_url, art_content
 from . import fungi
 from .fungi_catalog import FUNGI
 from .shop_usage import usage
@@ -486,7 +485,8 @@ def render_sketches(c):
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='garden_sketches'").fetchone():
         columns = {row[1] for row in c.execute("PRAGMA table_info(garden_sketches)")}
         album = "album" if "album" in columns else "1"
-        sketches = c.execute(f"SELECT {album},title,svg,note,plant_id FROM garden_sketches ORDER BY id").fetchall()
+        raster = "image_data" if "image_data" in columns else "NULL"
+        sketches = c.execute(f"SELECT {album},title,svg,note,plant_id,{raster} FROM garden_sketches ORDER BY id").fetchall()
     numbers = [1]
     if c.execute("SELECT 1 FROM sqlite_master WHERE name='sketch_albums'").fetchone():
         numbers.extend(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))
@@ -498,11 +498,11 @@ def render_sketches(c):
             parts.append(f'<div class="album-track" tabindex="0" aria-label="第 {number} 本画册，左右滚动">')
         else:
             parts.append('<p>这本画册还是空的。</p>')
-        for index, (_, title, svg, note, plant_id) in enumerate(cards, 1):
-            image = b64encode(svg.encode("utf-8")).decode("ascii")
+        for index, (_, title, svg, note, plant_id, raster) in enumerate(cards, 1):
+            image = data_url(art_content({"svg": svg, "image_data": raster}))
             plant = f"<small>关联植株 #{plant_id}</small>" if plant_id is not None else ""
             parts.append(
-                f'<article class="sketch-card"><img class="sketch" loading="lazy" src="data:image/svg+xml;base64,{image}" '
+                f'<article class="sketch-card"><img class="sketch" loading="lazy" src="{image}" '
                 f'alt="{escape(title)}"><div class="sketch-caption">'
                 f'<small class="picture-number">第 {index} 张 / 共 {len(cards)} 张</small>'
                 f'<b>{escape(title)}</b>{plant}<p>{escape(note)}</p></div></article>'
@@ -516,7 +516,7 @@ def render_gallery(works):
         return '<article class="empty-state">这里还没有装裱的写生。</article>'
     cards = []
     for work in works:
-        image = b64encode(work["svg"].encode()).decode("ascii")
+        image = data_url(work)
         title = escape(work["title"])
         plant = work.get("plant")
         associated = ""
@@ -527,7 +527,7 @@ def render_gallery(works):
         stamp = escape(work["created_at"][:10])
         cards.append(
             f'<details class="gallery-frame"><summary><img class="gallery-art" loading="lazy" '
-            f'src="data:image/svg+xml;base64,{image}" alt="{title}">'
+            f'src="{image}" alt="{title}">'
             f'<span>{title} <small>· 点击放大</small></span></summary>'
             f'<div class="gallery-meta"><p>{escape(work["note"])}</p><p><small>创作日期 {stamp}</small></p>'
             f'{associated}</div></details>'
