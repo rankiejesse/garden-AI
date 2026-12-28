@@ -145,8 +145,26 @@ def register_pages(mcp, world, world_error):
         if not raw.isascii() or not raw.isdecimal() or len(raw) > 5:
             return page("园丁名录", '<a href="/gardeners">返回名录</a>', 400)
         offset, limit = int(raw), 24
-        roster = await run(world().list_gardens, limit, offset)
-        return HTMLResponse(render_gardeners(roster["gardens"], roster["total"], offset, limit), headers=HEADERS)
+        relationship = request.query_params.get("relationship", "all")
+        if relationship not in {"all", "friends", "nonfriends"}:
+            relationship = "all"
+        query = request.query_params.get("q", "").strip()[:60]
+        garden_world = world()
+        session = request.cookies.get(COOKIE)
+        if session:
+            try:
+                roster = await run(garden_world.list_gardens, limit, offset, session=session,
+                                   relationship=relationship, query=query)
+            except world_error:
+                session = None
+        if not session:
+            relationship = "all"
+            roster = await run(garden_world.list_gardens, limit, offset, query=query)
+        return HTMLResponse(
+            render_gardeners(roster["gardens"], roster["total"], offset, limit,
+                             relationship=relationship, query=query, signed_in=bool(session)),
+            headers=FORM_HEADERS,
+        )
 
     @mcp.custom_route("/gallery/{player_id}", methods=["GET"])
     async def public_gallery(request: Request):

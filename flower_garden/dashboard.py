@@ -5,6 +5,7 @@ from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
+from urllib.parse import urlencode
 
 from .catalog import ITEMS, SPECIES
 from .announcements import ANNOUNCEMENTS
@@ -318,21 +319,33 @@ def render_badge_collection(badges, *, error="", saved=False):
     )
 
 
-def render_gardeners(gardens, total, offset, limit):
+def render_gardeners(gardens, total, offset, limit, *, relationship="all", query="", signed_in=False):
+    def url(selected, start=0):
+        return "/gardeners?" + escape(urlencode({"relationship": selected, "q": query, "offset": start}))
+
+    selectors = "".join(
+        f'<a href="{url(key)}" {"aria-current=page" if relationship == key else ""}>{label}</a>'
+        for key, label in (("all", "全部"), ("friends", "好友"), ("nonfriends", "非好友"))
+    )
+    filters = (f'<nav class="balcony-switch" aria-label="好友筛选">{selectors}</nav>' if signed_in else
+               '<p><a href="/">登录</a>后可按好友关系筛选。</p>')
     cards = "".join(
         f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
         f'<small>#{escape(garden["player_id"])}</small>'
         f'{badge_chips(garden["badges"])}</div>'
         f'<a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a></article>' for garden in gardens
-    ) or '<article class="empty-state">还没有园丁。</article>'
+    ) or '<article class="empty-state">没有符合条件的园丁。</article>'
     links = []
     if offset:
-        links.append(f'<a href="/gardeners?offset={max(0, offset-limit)}">上一页</a>')
+        links.append(f'<a href="{url(relationship, max(0, offset-limit))}">上一页</a>')
     if offset + limit < total:
-        links.append(f'<a href="/gardeners?offset={offset + limit}">下一页</a>')
+        links.append(f'<a href="{url(relationship, offset + limit)}">下一页</a>')
     return badge_page(
         "园丁名录",
-        f'<p>共 {total} 位园丁</p><section class="roster">{cards}</section>'
+        f'<form method="get" action="/gardeners"><label>搜索园丁 '
+        f'<input name="q" value="{escape(query)}" placeholder="名称或编号" maxlength="60"></label>'
+        f'<input type="hidden" name="relationship" value="{relationship}"><button>搜索</button></form>'
+        f'{filters}<p>共 {total} 位园丁</p><section class="roster">{cards}</section>'
         f'<nav class="balcony-bar" aria-label="名录分页">{"".join(links)}</nav>',
     )
 

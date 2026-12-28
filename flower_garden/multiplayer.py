@@ -578,18 +578,30 @@ class World:
     def calendar(self):
         with self._transaction() as (c,now):return world_result(now)
 
-    def list_gardens(self,limit=30,offset=0):
+    def list_gardens(self, limit=30, offset=0, *, session=None, relationship="all", query=""):
         with closing(self._connect()) as c:
             c.execute("BEGIN")
-            rows = c.execute("SELECT id,name,created_at FROM players ORDER BY id LIMIT ? OFFSET ?",
-                             (max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
+            viewer = self.browser_actor(c, session) if session else None
+            filters, params = [], []
+            if query:
+                filters.append("(instr(lower(name), lower(?)) > 0 OR instr(printf('%04d', id-1), ?) > 0)")
+                params.extend((query, query.removeprefix("#") or query))
+            if viewer and relationship in ("friends", "nonfriends"):
+                filters.append("id != ?")
+                filters.append("""EXISTS (SELECT 1 FROM friendships f WHERE f.accepted=1
+                    AND ((f.a=? AND f.b=players.id) OR (f.b=? AND f.a=players.id))) = ?""")
+                viewer_id = viewer["id"]
+                params.extend((viewer_id, viewer_id, viewer_id, int(relationship == "friends")))
+            where = " WHERE " + " AND ".join(filters) if filters else ""
+            rows = c.execute("SELECT id,name,created_at FROM players" + where + " ORDER BY id LIMIT ? OFFSET ?",
+                             (*params, max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
             worn = self._worn_badges(c, tuple(row["id"] for row in rows))
             gardens = [
                 dict(player_id=public_id(row["id"]), name=row["name"], created_at=row["created_at"],
                      badges=worn.get(row["id"], []))
                 for row in rows
             ]
-            total = c.execute("SELECT count(*) FROM players").fetchone()[0]
+            total = c.execute("SELECT count(*) FROM players" + where, params).fetchone()[0]
             return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c)))
 
     def _validate_action(self,path,c,now,action,args):

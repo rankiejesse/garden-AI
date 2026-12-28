@@ -433,6 +433,29 @@ class Multiplayer(unittest.TestCase):
             client.post("/badges", data={"selection": "1"})
             self.assertNotIn("花园医生", client.get("/gardeners").text)
 
+    def test_gardener_roster_filters_accepted_friends_before_pagination(self):
+        _, key, viewer_id = self.w.open_browser_account("名录园丁", "sample-password")
+        self.w.friendship(key, "0000")
+        self.w.friendship(self.keys[1], viewer_id, "accept")
+        self.w.friendship(key, "0001")
+        with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+            guests = client.get("/gardeners?relationship=friends")
+            self.assertIn("登录</a>后可按好友关系", guests.text)
+            self.assertIn('/gallery/0002', guests.text)
+            client.post("/login", data={"name": "名录园丁", "password": "sample-password"})
+            friends = client.get("/gardeners?relationship=friends")
+            self.assertIn('/gallery/0000', friends.text)
+            self.assertNotIn('/gallery/0001', friends.text)
+            others = client.get("/gardeners?relationship=nonfriends&q=0001")
+            self.assertIn('/gallery/0001', others.text)
+            self.assertNotIn('/gallery/0002', others.text)
+            self.assertNotIn(f'/gallery/{viewer_id}', others.text)
+        session = self.w.login_browser("名录园丁", "sample-password")
+        page = self.w.list_gardens(1, 1, session=session, relationship="nonfriends")
+        self.assertEqual(page["total"], 2)
+        self.assertEqual(page["gardens"][0]["player_id"], "0002")
+
     def test_new_achievements_are_scoped_and_hidden_until_earned(self):
         self.assertEqual(len(achievements.ACHIEVEMENTS), 39)
         session, key, number = self.w.open_browser_account("徽章园丁", "sample-password")
