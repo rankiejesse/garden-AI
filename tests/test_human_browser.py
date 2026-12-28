@@ -278,7 +278,10 @@ def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
         assert page.get_by_role("button",name="菌菇培养箱 1",exact=True).locator("img").count()==1
         page.get_by_role("button",name="花盆 1",exact=True).click()
         assert page.locator("dialog .growth-picture").count()==2
+        for picture in page.locator("dialog .growth-picture").all():
+            assert picture.evaluate("(img) => atob(img.src.split(',')[1]).includes('#775642')")
         page.get_by_role("button",name="查看植株").first.click()
+        assert page.locator("dialog .growth-picture.large").evaluate("(img) => atob(img.src.split(',')[1]).includes('27 65 86 90')")
         assert page.locator("dialog").get_by_text("1/2",exact=True).is_visible()
         swipe=page.locator("dialog .plant-swipe")
         swipe.scroll_into_view_if_needed()

@@ -87,6 +87,7 @@ def snapshot(conn, now, status, *, mode, speed):
                              soil_range=server.soil_requirements(item["species_id"]) if species else None,
                              culture_needs={field:getattr(fungus,field) for field in ("temperature","humidity","light","air")} if fungus else None))
     plants = []
+    pot_items = {pot["id"]:pot["item_id"] for pot in status["pots"]}
     for plant in status["plants"]:
         if plant["uprooted"]:
             continue
@@ -108,6 +109,8 @@ def snapshot(conn, now, status, *, mode, speed):
         plants.append({**plant, "species":SPECIES[plant["species_id"]]["name"],
                        "name":variant[0] if variant and color != "未解锁" else SPECIES[plant["species_id"]]["name"],
                        "appearance":view, "propagation":propagation, "color":color, "problems":problems,
+                       "portrait":b64encode(growth.illustration(
+                           plant,color,pot_item=pot_items.get(plant["pot_id"],"pot_medium")).encode()).decode("ascii"),
                        "icon":b64encode(growth.illustration(plant, color, include_pot=False).encode()).decode("ascii")})
     flowers = []
     for row in conn.execute("SELECT * FROM flowers WHERE status='inventory' ORDER BY id"):

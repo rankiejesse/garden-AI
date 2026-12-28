@@ -17,8 +17,9 @@ const metrics=(g, list)=>list.map(([label,value])=>'<div class="meter"><span>'+g
 const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
 
 function growthPicture(g, item, label, panel=false){
-  return item.icon?'<img draggable="false" class="growth-picture'+(panel?' large':'')+'" src="data:image/svg+xml;base64,'+
-    g.esc(item.icon)+'" alt="'+g.esc(label)+'">':'';
+  const picture=item.portrait||item.icon;
+  return picture?'<img draggable="false" class="growth-picture'+(panel?' large':'')+'" src="data:image/svg+xml;base64,'+
+    g.esc(picture)+'" alt="'+g.esc(label)+'">':'';
 }
 function productCard(g,p,shopMode){
   const amount=shopMode?g.num(p.price)+' 花币 / '+p.unit:'持有 '+g.num(p.owned)+' '+p.unit;
