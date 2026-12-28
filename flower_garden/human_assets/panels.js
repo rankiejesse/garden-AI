@@ -169,7 +169,7 @@ export function care(g,potId){
     g.button('播种',()=>g.form('播种',g.field('选择种子或种苗',g.select('species',seedsFor(seeds))),'plant_seed',v=>({pot_id:pot.id,species_id:v.species}),{onSuccess:()=>care(g,pot.id)}),{disabled:pot.overflow||!pot.soil_l||!seeds.length})+
     g.button('移栽幼苗',()=>g.form('移栽幼苗',g.field('选择幼苗',g.select('seedling',seedlings.map(p=>[p.id,p.label||p.species]))),'transplant_seedling',v=>({seedling_id:Number(v.seedling),destination_pot_id:pot.id})),{disabled:pot.overflow||!pot.soil_l||!seedlings.length});
   const soil=!pot.soil_l?'空盆，先填土。':!seeds.length?'背包目前没有种子。':'';
-  g.show('花盆 '+pot.id,g.notice('土量 '+pot.soil_l+'/'+pot.capacity_l+' L · '+g.num(pot.weight_kg)+' kg')+
+  g.show('花盆 '+pot.id,g.notice('土量 '+g.num(pot.soil_l)+'/'+g.num(pot.capacity_l)+' L · 根系已占 '+g.num(pot.root_space_used_l)+' L · '+g.num(pot.weight_kg)+' kg')+
     (pot.overflow?g.notice('超额占用，可继续养护。移回合法区域或扩容后可重新种植。'):'')+g.notice(soil)+(drip?g.notice('请先拆下滴灌，再收起花盆。'):'')+'<div class="row">'+actions+'</div>'+
     '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
 }
