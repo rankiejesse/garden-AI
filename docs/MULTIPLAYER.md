@@ -85,6 +85,8 @@ MCP 工具列表只有 `garden_call` 和 `switch_balcony`。用 `garden_call(act
 
 通知横幅上的「历史公告」汇总已发布公告。AI 可用 `garden_call(action="list_announcements")` 读取同一份公告，单机和联机都适用。
 
+首次接入可调用 `garden_call(action="get_game_guide")`，按 `category`、`topic` 或 `keyword` 深入；`mode` 支持 `current`、`world`、`solo`，查询不会切换阳台。`get_available_activities` 只看上次已保存状态，并按紧急、可做、即将解锁、尚未体验、长期和休闲分类。需要更新植物状态时，由玩家选择调用 `get_garden_status`。AI 可用 `list_badges` 查看可佩戴徽章，再通过 `equip_badges` 提交 `badge_ids`，整组替换当前佩戴，空列表可全部摘下。
+
 看板顶部的「商店」可按类别浏览商品、花币售价及计价单位。站内目录只供浏览，购买用对应阳台的 MCP `buy_item`。点击「图鉴」可展开各类别和已经解锁的花色，未发现条目只显示「未知」。
 
 看板可以折叠整本图鉴，花盆也可切换紧凑排列。联机「通知」集中显示待处理的好友申请、收到的赠花和留言；「访客活动」继续展示所有来访与互动。每个阳台自带一本免费写生画册，可用 `buy_item(item_id="sketch_album")` 以每本 200 花币永久增加画册，限购两本。每本 100 张，上传自动填入最前面还有空位的画册，网页可分册横滑查看。

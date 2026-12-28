@@ -6,7 +6,7 @@ market ledger commit together. No standalone saves are imported or overwritten.
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -33,6 +33,7 @@ from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from .announcements import ANNOUNCEMENTS
 from . import gallery
+from . import guide
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
 from .fair import fresh, premiums
@@ -361,10 +362,11 @@ class World:
                 worn.setdefault(row["player_id"], []).append(badge)
         return worn
 
-    def manage_badges(self, session, selection=None):
+    def manage_badges(self, session, selection=None, *, mcp_player=False):
         with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
             c.execute("BEGIN IMMEDIATE")
-            pid = self.browser_actor(c, session)["id"]
+            actor = self._actor(c, session) if mcp_player else self.browser_actor(c, session)
+            pid = actor["id"]
             world_now = self._read_clock(c)
             path = self._load(c, world_now, pid, folder)
             with closing(sqlite3.connect(path)) as local:
@@ -395,6 +397,31 @@ class World:
                               [(slot, pid, key) for slot, key in enumerate(selection, 1)])
                 slots = dict.fromkeys(slots) | {key: slot for slot, key in enumerate(selection, 1)}
             return achievements.cards(slots, book, solo_book, world_progress, solo_progress)
+
+    def guide_snapshot(self, token, balcony):
+        with closing(self._connect()) as c, tempfile.TemporaryDirectory() as folder:
+            c.execute("BEGIN")
+            pid = self._actor(c, token)["id"]
+            now = self._read_clock(c)
+            if balcony == "solo":
+                snapshot = self._solo_snapshot(c,pid,folder)
+                neighbors = 0
+            else:
+                snapshot = nullcontext(self._load(c,now,pid,folder))
+                neighbors = c.execute("SELECT count(*) FROM players WHERE id<>?", (pid,)).fetchone()[0]
+            with snapshot as path, closing(sqlite3.connect(path)) as local:
+                local.row_factory = sqlite3.Row
+                local.execute("PRAGMA query_only=ON")
+                speed = SPEED
+                if balcony == "solo":
+                    clock = solo.get_game_speed()
+                    now, speed = engine.parse_dt(clock["game_time"]), clock["speed"]
+                lease = local.execute("SELECT * FROM facility_lease WHERE id=1 AND active=1").fetchone()
+                rent = 0
+                if lease:
+                    days = max(0, (now-engine.parse_dt(lease["last_accrued_at"])).total_seconds()/86400)
+                    rent = lease["rent_due"] + days*solo.FLOWERHOUSE_TIERS[lease["tier"]]["rent_per_day"]
+                return {**guide.facts(local, now, rent_due=rent, neighbors=neighbors), "speed": speed}
 
     def _log(self,c,now,actor,target,kind,ref,detail):
         c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
@@ -1102,6 +1129,10 @@ def _available_actions(balcony, query="", limit=35, offset=0):
     if query.casefold() in ("list_announcements " + announcement_description).casefold():
         items.append(dict(action="list_announcements", description=announcement_description,
                           parameters={"type":"object","properties":{}}))
+    for name, (description, properties, required) in GUIDE_ACTIONS.items():
+        if query.casefold() in (name+" "+description).casefold():
+            items.append(dict(action=name, description=description,
+                              parameters={"type":"object","properties":properties,"required":required}))
     if balcony == "world":
         for name in SOCIAL_ACTIONS:
             tool = mcp._tool_manager.get_tool(name)
@@ -1117,17 +1148,48 @@ def _available_actions(balcony, query="", limit=35, offset=0):
                 next_offset=end if end < len(items) else None)
 
 
+MODE_PARAM = {"type":"string","enum":["current","world","solo"]}
+GUIDE_ACTIONS = {
+    "get_game_guide": ("查看游戏总览，按分类、主题或关键词探索玩法指南",
+                       {**{key:{"type":"string"} for key in ("category","topic","keyword")}, "mode":MODE_PARAM}, []),
+    "get_available_activities": ("只读推荐当前可参与的活动、紧急养护及长期目标", {"mode":MODE_PARAM}, []),
+    "list_badges": ("查看单机和联机已获得徽章、进度和佩戴状态", {}, []),
+    "equip_badges": ("选择已获得徽章，替换当前佩戴列表，最多五枚",
+                     {"badge_ids":{"type":"array","items":{"type":"string"},"maxItems":5}}, ["badge_ids"]),
+}
+
+
 @mcp.tool()
 def garden_call(action: str, args: dict | None = None, request_id: str | None = None,
                 player_key: str | None = None) -> dict:
-    """在当前阳台执行动作。action=list_actions 可搜索指令（args.query/limit/offset）。单机倍速用 set_game_speed，联机社交指令也经这里调用。"""
+    """操作阳台。首次进入用 get_game_guide 了解玩法，get_garden_status 查看阳台，get_available_activities 查看当下可做的事。用 list_actions 搜索操作，按 next_offset 翻页。"""
     def run():
         if action == "list_announcements":
             require(not args, "查看公告不需要参数")
             return {"ok": True, "announcements": list(ANNOUNCEMENTS)}
         current = world()
-        balcony = current.active_balcony(player_key)
         values = {} if args is None else dict(args)
+        if action in GUIDE_ACTIONS:
+            _, allowed, required = GUIDE_ACTIONS[action]
+            require(set(required) <= set(values) <= set(allowed), "缺少必填参数或有未知参数")
+            if action == "list_badges":
+                return {"ok": True, "badges": current.manage_badges(player_key, mcp_player=True)}
+            if action == "equip_badges":
+                selection = values["badge_ids"]
+                require(isinstance(selection,list) and len(selection)<=discovery.MAX_BADGES and
+                        all(isinstance(key,str) for key in selection), "badge_ids 需要最多五枚徽章的编号列表")
+                cards = current.manage_badges(player_key, selection, mcp_player=True)
+                return {"ok": True, "worn": sorted((b for b in cards if b["slot"]), key=lambda b:b["slot"])}
+            mode = values.pop("mode", "current")
+            require(mode in ("current","world","solo"), "mode 须为 current、world 或 solo")
+            selected = current.active_balcony(player_key) if player_key else "world"
+            mode = selected if mode == "current" else mode
+            if action == "get_game_guide":
+                detailed = values.get("category") or values.get("topic")
+                state = current.guide_snapshot(player_key, mode) if player_key and detailed else None
+                return guide.game_guide(mode, state=state, **values)
+            return guide.activities(mode, current.guide_snapshot(player_key, mode))
+        balcony = current.active_balcony(player_key)
         if action == "list_actions":
             return _available_actions(balcony, **values)
         if action in SOCIAL_ACTIONS:
@@ -1145,7 +1207,10 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
                 raise WorldError("参数类型或必填字段错误") from None
             return tool.fn(**validated)
         handler = current.solo_call if balcony == "solo" else current.call
-        return handler(player_key, action, values, request_id)
+        result = handler(player_key, action, values, request_id)
+        if action == "get_garden_status" and isinstance(result, dict) and result.get("pots") == []:
+            result = {**result, "onboarding": f"{guide.MODES[balcony]} {guide.INTRO}"}
+        return result
 
     result = response(run)
     return {"ok": True, "items": result} if isinstance(result, list) else result

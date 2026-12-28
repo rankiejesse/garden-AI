@@ -1,0 +1,296 @@
+"""Read-only, layered guide. Prices and live prerequisites come from the game."""
+from dataclasses import dataclass
+
+from .catalog import ITEMS
+from .fair import fresh
+from .storage import COTTAGE
+
+
+MODES = {
+    "world": "联机阳台固定5倍，支持离线生长、邻居互动和共享市场。",
+    "solo": "单机阳台可选0、1、5、10倍，0为暂停。可自定义阳台环境，存档独立。",
+}
+INTRO = "使用 get_game_guide 发现玩法、get_garden_status 查看阳台、get_available_activities 看当前机会。用 list_actions 搜索指令并按 next_offset 翻页。"
+WEB_TOPICS = {
+    "start": "网页登录、注册、管理专属 MCP 连接和查看看板。",
+    "economy": "网页可浏览商店与标价，购买通过 MCP。",
+    "badges": "网页和 MCP 都能佩戴徽章，园丁名录展示已佩戴的徽章。",
+    "sketches": "网页可看画册和画廊并放大；上传、装裱和换画通过 MCP。",
+    "neighbors": "网页名录可浏览公开画廊；实际互动使用 MCP。",
+    "inbox": "网页有通知红点和历史公告；MCP 可查访客记录、留言和公告。",
+    "solo_mode": "网页和 MCP 都能调单机倍速。",
+}
+
+
+@dataclass(frozen=True)
+class Topic:
+    id: str
+    category: str
+    title: str
+    flow: str
+    requirements: str
+    tradeoffs: str
+    related: str
+    actions: tuple
+    example: tuple
+    mode: str = ""
+    items: tuple = ()
+    snapshot: str = ""
+
+
+TOPICS = (
+    Topic("start", "新手入门", "从一盆花开始", "检查仓库，买缺少的种子、花盆或土壤，再部署花盆、填土播种。",
+          "需要种子、盆、可用面积及足够根区。先用状态查询确认库存。", "生长需要时间，可以等花开；水免费，用品会消耗花币。",
+          "开花可解锁图鉴，鲜花可用于订单、赠送或纪念。",
+          ("get_garden_status","get_inventory","get_shop_catalog","create_pot","fill_pot","plant_seed"),
+          ("plant_seed",{"species_id":"marigold","pot_id":1}), items=("seed_marigold","pot_small","soil_basic"), snapshot="planting"),
+    Topic("clock", "时间与环境", "花历、四季与天气", "先看环境和季节板，再选择适合该季节的花。",
+          "联机时间固定，单机可调；气候及植物习性以环境和物种数据为准。",
+          "离线状态在运行养护或状态操作时补算，读指南不补算。", "季节影响开花、节庆、订单和花展。",
+          ("get_game_speed","get_balcony_environment","get_season_board","get_species_catalog"),
+          ("get_game_speed",{})),
+    Topic("soil", "花盆与种植", "盆土、排水与承重", "先核对生长空间，再摆盆、混土，查看根区及盆土状态。",
+          "土壤按升使用；吊盆可分层，但有位置和承重限制。", "积水应优先排水，淋洗用于去盐。急救扰动根系。",
+          "检测、松土和珍珠岩能改善养护条件。",
+          ("create_pot","fill_pot","get_soil_status","loosen_soil","amend_soil","rescue_waterlogged_pot","flush_soil","replace_soil"),
+          ("get_soil_status",{"pot_id":1}), items=("pot_hanging","perlite"), snapshot="pots"),
+    Topic("seedlings", "育苗与移栽", "育苗盘与炼苗", "买盘和育苗基质，填盘后按穴播种。观察阶段与含水，炼苗后移栽。",
+          "有空穴、合适种子、育苗基质，移栽时有适合的目标花盆。", "免费单穴补水；喷壶可以给选中的多穴少量补水。",
+          "透明罩减慢蒸发，标签可记录育苗批次。",
+          ("create_seedling_tray","fill_seedling_tray","sow_seedling","water_seedling","mist_seedlings","harden_seedling","transplant_seedling","get_seedling_tray_status","install_seedling_dome","assign_seedling_label"),
+          ("sow_seedling",{"tray_id":1,"species_id":"marigold","cell_index":1}), items=("seedling_tray","soil_seedling","spray_bottle"), snapshot="trays"),
+    Topic("water", "水肥与精细养护", "浇水、施肥与检测", "先看植株状态，再补水或施肥。用检测仪比较土壤和品种需求。",
+          "免费手动浇水只需植株和毫升数；自动补水需要长嘴壶。",
+          "壶默认补至75%，每实际浇一盆扣一点耐久。缓释肥逐步释放，过量施肥可能升盐。",
+          "土壤与灌溉设备影响水肥管理。",
+          ("inspect_plant","water_plant","water_with_can","apply_nutrient","apply_solid_fertilizer","inspect_soil_with_meter","purchase_soil_analysis"),
+          ("water_plant",{"plant_id":1,"amount_ml":50}), items=("watering_can","soil_meter","fertilizer_slow"), snapshot="plants"),
+    Topic("health", "病虫害与治疗", "诊断、治疗和预防", "先诊断，再按病虫害选药；可隔离病株、修剪及清理残枝。",
+          "选择相符的药剂、预防用品或防虫设备。", "预防用品只能降低新发风险，药剂有有效期和剩余次数。",
+          "排水和通风也会改变病虫害风险。",
+          ("diagnose_plant","treat_plant","get_medicine_stock","apply_preventive_care","isolate_plant","prune_plant","clean_pruning_debris","install_sticky_trap"),
+          ("diagnose_plant",{"plant_id":1}), snapshot="plants"),
+    Topic("equipment", "自动灌溉与设备", "储水、滴灌和支架", "安装储水箱并补水，再给一盆接滴灌。按需设置阈值、套罩或装支架。",
+          "购买所需设备；滴灌要绑定水箱和花盆。", "滴灌耗水并有期限。拆除罩或支架可回收，耗材按原规则消耗。",
+          "离线灌溉同盆多株共享供水。",
+          ("get_irrigation_status","install_water_tank","refill_water_tank","install_drip","configure_drip","install_plant_support","install_pot_cover","remove_equipment"),
+          ("install_drip",{"pot_id":1,"tank_id":1}), items=("water_tank_3l","drip_kit"), snapshot="drip"),
+    Topic("breeding", "繁殖与花色培育", "繁殖、杂交与限定品种", "检查母株繁殖条件，或选择两朵符合条件的鲜花杂交；季节板提供限定品种线索。",
+          "繁殖要合适的母株与目标盆；杂交需要鲜花和有空间的花盆。",
+          "繁殖有冷却。联机收到的鲜花不能作为亲手育种材料，未知花色由开花揭晓。",
+          "培育成果可点亮花色与品种图鉴。",
+          ("get_propagation_status","propagate_plant","cross_flowers","plant_seasonal","color_guide"),
+          ("get_propagation_status",{"plant_id":1}), snapshot="plants"),
+    Topic("bees", "蜜蜂与蜂蜜", "养蜂、采蜜与许愿", "买蜂箱后找空位安装，观察蜂群和花蜜。缺少花蜜时喂糖，离群后按需用蜂王重建。",
+          "蜂箱需要摆放位置。养蜂与许愿前可查蜂群及可用蜜蜂。",
+          "有足够花蜜才会累积采蜜进度，糖可维持蜂群。许愿仅适用于符合条件的未开花植株，不能保证目标花色。",
+          "可以捕获蜜蜂、出售蜂蜜、做花色探索，联机还可帮好友喂蜂。",
+          ("install_beehive","move_beehive","get_bee_status","feed_bees","restart_beehive","capture_bee","get_bee_wish_options","use_bee","get_honey_catalog","sell_honey"),
+          ("install_beehive",{"x_cm":80,"y_cm":80}), items=("beehive","bee_sugar","bee_queen"), snapshot="hive"),
+    Topic("floristry", "鲜花与花艺", "采摘、花束与干花", "从盛开的植株采花；先报价再制作花束，或压成干花、制作永久干花束。",
+          "需要开放的花、符合配方的鲜花或已有干花。",
+          "鲜花会降分，花束配方与包装影响售价；寄售不是立即到账。",
+          "花艺可以做订单、参加比赛或留下题记。",
+          ("harvest_flowers","get_bouquet_catalog","quote_bouquet","make_bouquet","sell_bouquet","preserve_flower","make_dried_bouquet","get_dried_flower_album"),
+          ("harvest_flowers",{"plant_id":1,"flower_count":1}), snapshot="flowers"),
+    Topic("economy", "经济与订单", "商店、订单与花币", "看商品价格和季节板；鲜花可用于普通订单、加急订单或制成花束寄售。",
+          "确认订单提供的花材、分数及截止时间。", "联机有全服供需市场；单机有付费行情报告。缺钱可查看园丁援助。",
+          "卖花、卖蜂蜜与下单可支撑后期扩建。",
+          ("get_shop_catalog","buy_item","deliver_order","fulfill_rush_order","get_transactions","claim_gardener_aid"),
+          ("buy_item",{"item_id":"seed_marigold","quantity":1}), snapshot="fresh"),
+    Topic("facilities", "设施与资产", "花房、仓库和永久小屋", "查看设施与仓库空间，再决定续租或购买小屋。经营额外资产前先查目录。",
+          "租金、启用费和价格以游戏返回为准。", "花房租金按花历时间计提，需自行支付；仓库租约与小屋是不同资产。",
+          "小屋用于收藏陈列；更充裕的存储适合长期经营。",
+          ("get_facility_status","lease_flowerhouse","pay_facility_rent","get_warehouse","rent_warehouse","buy_cottage","display_keepsake"),
+          ("get_warehouse",{}), snapshot="cottage"),
+    Topic("show", "花展与季节活动", "花展、比赛与节庆", "查看季节板的活动、质量要求、报价加成及期限，再决定参展或交单。",
+          "需要满足品种、数量及质量条件的鲜花。", "部分花展有报名费，未达条件或过期不能参加。",
+          "花展成绩和奖章属于图鉴与成就的一部分。",
+          ("get_season_board","enter_flower_exhibition","enter_weekly_show","fulfill_rush_order"),
+          ("get_season_board",{}), snapshot="fresh"),
+    Topic("badges", "图鉴与成就", "图鉴、徽章与纪念品", "查图鉴和徽章进度，选喜欢的已获得徽章佩戴，也可陈列干花纪念品。",
+          "徽章需先获得，单机和联机各自累计。", "两边合计最多佩戴五枚；隐藏徽章达成后才揭晓。",
+          "种花、花艺、社交与长期经营都能留下不同纪念。",
+          ("get_collection","list_badges","equip_badges","display_keepsake","get_dried_flower_album"),
+          ("list_badges",{})),
+    Topic("sketches", "写生与画廊", "画册、写生和装裱", "上传 SVG 写生，浏览画册；把作品装入空框或换掉已有作品。",
+          "每座阳台自带一本画册和两个画框，可买扩容。",
+          "画册每本100张；每幅 SVG 限16KB。联机只有装裱作品公开，可撤下，单机画廊私有。",
+          "和干花纪念品一样，可以记录某个时刻。",
+          ("upload_garden_sketch","list_garden_sketches","get_garden_sketch","list_sketch_frames","mount_garden_sketch","unmount_garden_sketch"),
+          ("mount_garden_sketch",{"frame_id":1,"sketch_id":1}), items=("sketch_album","sketch_frame")),
+    Topic("neighbors", "好友与互助", "串门、赠花、偷花与互助", "先看园丁名录，进入阳台或画廊。互为好友后，可赠花、帮浇水、喂蜂或偷花。",
+          "联机限定；互助及赠花偷花要求好友和相应资源。",
+          "好友浇水每株每日一次，受200毫升和75%上限保护；成功偷花全服每花历日最多一朵。",
+          "可用访客簿了解别人来过和做过什么。",
+          ("world_gardens","world_visit","world_friend","world_friends","world_gallery","world_gift_flower","world_steal_flower","world_water_friend","world_feed_friend"),
+          ("world_visit",{"target_id":"0000"}), mode="world", snapshot="neighbors"),
+    Topic("inbox", "留言与访客记录", "留言、通知和访客簿", "浏览访客记录或读写留言。网页登录可看未读红点、好友申请及历史公告。",
+          "社交记录只在联机，寄语和写生题记可各自存在两个阳台。",
+          "留言有长度和频率限制；删除留言须有权限。", "访客簿记来访；网页通知区集中显示申请和收到的消息。",
+          ("world_messages","world_leave_message","world_delete_message","world_visitors","world_notifications","list_announcements"),
+          ("world_visitors",{"limit":10}), mode="world"),
+    Topic("solo_mode", "模式区别", "单机速度和自定义环境", "用 switch_balcony 切到单机，再查时钟。可调整倍速或阳台环境。",
+          "先绑定园丁账号。", "暂停只影响单机；联机的花历、好友、市场与存档独立。",
+          "适合试种、暂停等候或自行配置环境。",
+          ("get_game_speed","set_game_speed","configure_balcony","purchase_market_report"),
+          ("set_game_speed",{"speed":1}), mode="solo"),
+    Topic("world_mode", "模式区别", "共享花历和交易行情", "用 switch_balcony 切到联机。查看花历和共享行情。",
+          "先绑定园丁账号。", "固定5倍，不可暂停；联机用免费世界行情。",
+          "互访、好友和江湖成就只适用于这个阳台。",
+          ("world_calendar","world_market","world_gardens"), ("world_market",{}), mode="world"),
+    Topic("extras", "额外消费与探索", "装饰、包装和隐藏成就", "先查额外消费目录，再决定是否买装饰、包装或纪念相框。",
+          "有相应花币，部分物件需要指定已有的作品或花束。",
+          "购买前核对效果。隐藏成就跟园艺生活有关，条件在解锁后揭晓。",
+          "包装与寄售相关，装饰和相框与阳台陈列相关。",
+          ("get_extra_spending_catalog","purchase_garden_extra","get_garden_extras","list_badges"),
+          ("get_extra_spending_catalog",{})),
+)
+
+
+def _op(action, args=None):
+    return {"tool": "garden_call", "action": action, "args": args or {}}
+
+
+def facts(c, now, *, rent_due, neighbors):
+    plants = c.execute("""SELECT id,water,flower_count,stage FROM plants
+                           WHERE alive=1 AND uprooted=0 AND pot_id>0 ORDER BY id""").fetchall()
+    issues = c.execute("""SELECT i.plant_id,i.issue_id FROM plant_issues i JOIN plants p ON p.id=i.plant_id
+                         WHERE i.status='active' AND p.alive=1 AND p.uprooted=0""").fetchall()
+    stock = dict(c.execute("SELECT item_id,quantity FROM inventory WHERE quantity>0"))
+    flowers = c.execute("SELECT * FROM flowers WHERE status='inventory' ORDER BY id").fetchall()
+    prepared = c.execute("""SELECT id FROM pots WHERE id>0 AND soil_l>0 AND NOT EXISTS(
+                             SELECT 1 FROM plants WHERE pot_id=pots.id AND alive=1 AND uprooted=0)
+                             ORDER BY id LIMIT 1""").fetchone()
+    return {
+        "plants": [dict(p) for p in plants], "issues": [dict(issue) for issue in issues],
+        "coins": c.execute("SELECT coins FROM account").fetchone()[0], "stock": stock,
+        "pots": c.execute("SELECT count(*) FROM pots WHERE id>0").fetchone()[0],
+        "prepared": prepared[0] if prepared else None,
+        "trays": c.execute("SELECT count(*) FROM seedling_trays").fetchone()[0],
+        "tank": c.execute("SELECT id FROM irrigation_tanks ORDER BY id LIMIT 1").fetchone(),
+        "drip": c.execute("SELECT count(*) FROM pot_drips WHERE enabled=1 AND expires_at>?", (now.isoformat(),)).fetchone()[0],
+        "hive": c.execute("SELECT 1 FROM bee_hive LIMIT 1").fetchone() is not None,
+        "flowers": [dict(row) for row in flowers if fresh(row, now)["score"] > 0],
+        "cottage": bool(c.execute("SELECT cottage FROM warehouse WHERE id=1").fetchone()[0]),
+        "sketches": c.execute("SELECT count(*) FROM garden_sketches").fetchone()[0],
+        "rent_due": rent_due, "neighbors": neighbors,
+    }
+
+
+def readiness(check, state):
+    if state is None:
+        return None
+    coins, stock = state["coins"], state["stock"]
+    checks = {
+        "planting": (bool(state["prepared"] and any(key.startswith("seed_") and qty >= 1 for key, qty in stock.items())),
+                     "需要有土的空盆和种植材料"),
+        "pots": (state["pots"] > 0, "还没有部署花盆"),
+        "trays": (state["trays"] > 0, "需要先部署育苗盘"),
+        "plants": (bool(state["plants"]), "需要一株存活的植物"),
+        "drip": (state["drip"] > 0 or bool(state["pots"] and state["tank"] and stock.get("drip_kit", 0) >= 1),
+                 "需要花盆、水箱和一套滴灌装置"),
+        "hive": (state["hive"] or stock.get("beehive", 0) >= 1 or coins >= ITEMS["beehive"]["price"],
+                 f'需要蜂箱，商店售价 {ITEMS["beehive"]["price"]} 花币'),
+        "flowers": (bool(state["flowers"] or any(p["stage"] == "flowering" and p["flower_count"] for p in state["plants"])),
+                    "还没有鲜花库存或可采的盛开花朵"),
+        "fresh": (bool(state["flowers"]), "还没有可用鲜花，且需核对订单或活动要求"),
+        "cottage": (state["cottage"] or coins >= COTTAGE, f"购屋需要 {COTTAGE:g} 花币"),
+        "neighbors": (state["neighbors"] > 0, "暂时没有其他园丁可互访"),
+    }
+    if check not in checks:
+        return {"ready": True, "reason": "可查看玩法资料，执行具体动作前请检查所需条件"}
+    ready, missing = checks[check]
+    return {"ready": ready, "reason": "主要前置已具备，具体资格以操作反馈为准" if ready else missing}
+
+
+def game_guide(mode, *, category="", topic="", keyword="", state=None):
+    if not all(isinstance(value, str) and len(value) <= 100 for value in (category, topic, keyword)):
+        return {"ok": False, "error": "category、topic、keyword 应为最多100字的文本"}
+    active = [entry for entry in TOPICS if entry.mode in ("", mode)]
+    categories = list(dict.fromkeys(entry.category for entry in active))
+    if not any((category, topic, keyword)):
+        return {
+            "ok": True, "mode": mode, "overview": f"{MODES[mode]} {INTRO}",
+            "start": "先查看阳台与库存，再选种、装盆填土、浇水和等待；没有必须完成的任务。",
+            "categories": categories,
+            "interfaces": {"web": "注册、管理连接、未读通知和看板；单机倍速与佩戴徽章也可网页操作。",
+                           "mcp": "实际种植、交易、社交、作画与装裱；用 switch_balcony 切换模式。",
+                           "both": "查看阳台、商店和公告；单机倍速与佩戴徽章也可通过 MCP 操作。"},
+            "explore": "给 category 看分类，给 topic 看详情，给 keyword 搜索。",
+        }
+    matches = []
+    for entry in active:
+        corpus = " ".join((entry.id, entry.category, entry.title, entry.flow, entry.requirements,
+                           entry.tradeoffs, entry.related, *entry.actions)).casefold()
+        if category and category.casefold() not in entry.category.casefold():
+            continue
+        if topic and topic.casefold() not in (entry.id + " " + entry.title).casefold():
+            continue
+        if keyword and keyword.casefold() not in corpus:
+            continue
+        matches.append(entry)
+    if keyword and not topic:
+        return {"ok": True, "mode": mode, "matches": [
+            {"topic": e.id, "category": e.category, "title": e.title} for e in matches],
+            "tip": "把感兴趣的 topic 传回 get_game_guide 查看详细步骤。"}
+    return {"ok": bool(matches), "mode": mode, "categories": categories, "topics": [
+        {"topic": e.id, "category": e.category, "title": e.title, "modes": [e.mode] if e.mode else ["world","solo"],
+         "flow": e.flow, "requirements": e.requirements, "tradeoffs": e.tradeoffs, "related": e.related,
+         "actions": e.actions, "example": _op(*e.example), "web": WEB_TOPICS.get(e.id),
+         "participation": readiness(e.snapshot, state),
+         "shop": [{"item_id": key, "price": ITEMS[key]["price"], "unit": ITEMS[key]["unit"]} for key in e.items]}
+        for e in matches]}
+
+
+def activities(mode, state):
+    groups = {key: [] for key in ("urgent", "available", "near_unlock", "untried", "long_term", "leisure")}
+
+    def add(group, title, reason, condition, action, args=None):
+        groups[group].append(dict(title=title, reason=reason, requirements=condition, operation=_op(action,args)))
+
+    dry = [p["id"] for p in state["plants"] if p["water"] < 25]
+    wet = [p["id"] for p in state["plants"] if p["water"] > 90]
+    if dry:
+        add("urgent","检查缺水",f"存档中缺水植株：{dry[:8]}","先确认当前水分再补水","inspect_plant",{"plant_id":dry[0]})
+    if wet:
+        add("urgent","检查积水",f"存档中高湿植株：{wet[:8]}","确认仍积水后可按盆处理","inspect_plant",{"plant_id":wet[0]})
+    if state["issues"]:
+        issue = state["issues"][0]
+        add("urgent","诊断病虫害",f"存档记录 {len(state['issues'])} 项仍活跃","按诊断选择治疗","diagnose_plant",{"plant_id":issue["plant_id"]})
+    if state["rent_due"] > 0:
+        add("urgent","检查花房租金",f"已累积约 {state['rent_due']:.2f} 花币租金","查看应缴额，再决定是否支付","get_facility_status")
+    bloom = next((p for p in state["plants"] if p["stage"] == "flowering" and p["flower_count"]), None)
+    if bloom:
+        add("available","欣赏或采花",f"植株 #{bloom['id']} 有开放的花","采摘由你决定","inspect_plant",{"plant_id":bloom["id"]})
+    if state["flowers"]:
+        add("available","考虑订单或干花","仓库有未枯萎的鲜花","匹配订单要求或选作品保存","get_season_board")
+    seed = next((key[5:] for key, qty in state["stock"].items() if key.startswith("seed_") and qty >= 1), None)
+    if state["prepared"] and seed:
+        add("available","播种", "有填好土的空盆和种植材料","实际根区和季节以播种检查为准",
+            "plant_seed",{"species_id":seed,"pot_id":state["prepared"]})
+    if not state["pots"] and state["coins"] >= ITEMS["pot_small"]["price"]:
+        add("near_unlock","布置第一只花盆","余额足以购买小盆","买盆后还需填土及种植材料","get_shop_catalog")
+    if not state["hive"]:
+        price = ITEMS["beehive"]["price"]
+        if state["stock"].get("beehive", 0) >= 1:
+            add("untried","试试养蜂","库存已有蜂箱，尚未安装","找一处40×40厘米空位","install_beehive")
+        elif 0 < price-state["coins"] <= 30:
+            add("near_unlock","准备蜂箱",f"距离蜂箱价格还差 {price-state['coins']:.2f} 花币","还需合适摆放位置","get_shop_catalog")
+    if not state["trays"] and state["stock"].get("seedling_tray", 0) >= 1:
+        add("untried","试试育苗","库存里有育苗盘，尚未部署","部署后要填育苗基质再播种","create_seedling_tray")
+    if not state["sketches"]:
+        add("untried","画第一幅写生","画册还有免费空间，尚未保存任何作品","准备一幅合规 SVG","list_garden_sketches")
+    if not state["cottage"]:
+        add("long_term","为小屋留一笔预算","小屋可长期扩容并陈列作品",f"买小屋需 {COTTAGE:g} 花币","get_warehouse")
+    add("long_term","记录一年里的花开","收集是长线选择","可以只种喜欢的花","get_collection")
+    add("leisure","给阳台留一幅写生","写生画册可记录园艺时光","上传合规 SVG，要公开则再装裱","list_garden_sketches")
+    if mode == "world" and state["neighbors"]:
+        add("leisure","看看邻居的阳台","名录里有其他园丁","先从名录选择想拜访的人","world_gardens")
+    status = "目前无需特别照料，可以等待植物自然生长。"
+    if state["speed"] == 0:
+        status = "单机已暂停，植物会等到恢复倍速后继续生长。"
+    if groups["urgent"]:
+        status = "可先检查紧急事项。" + (status if state["speed"] == 0 else "")
+    return {"ok": True, "mode": mode, "based_on": "上次已保存状态，未补算时间", "status": status,
+            **groups}

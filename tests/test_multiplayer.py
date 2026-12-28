@@ -12,7 +12,7 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from flower_garden import db, multiplayer as mp
-from flower_garden import achievements, discovery
+from flower_garden import achievements, discovery, guide
 
 class Multiplayer(unittest.TestCase):
     def setUp(self):
@@ -301,6 +301,50 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(restarted.solo_call(self.keys[2], "get_game_speed")["speed"], 1)
         self.assertNotIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1]))
         self.assertIn(f'花盆 #{pot["pot_id"]}', restarted.render_dashboard(self.keys[1], private=True))
+
+    def test_guide_references_registered_actions_and_preserves_save(self):
+        self.assertEqual(len({topic.category for topic in guide.TOPICS}), 19)
+        for mode in ("world", "solo"):
+            available = set()
+            offset = 0
+            while offset is not None:
+                page = mp._available_actions(mode, limit=100, offset=offset)
+                available.update(item["action"] for item in page["actions"])
+                offset = page["next_offset"]
+            for topic in guide.TOPICS:
+                if topic.mode in ("", mode):
+                    self.assertTrue(set(topic.actions) <= available, (mode, topic.id,set(topic.actions)-available))
+                    self.assertIn(topic.example[0], topic.actions)
+        self.assertLess(len(guide.game_guide("world")["overview"]), 1000)
+
+        _, key, _ = self.w.open_browser_account("指南园丁", "sample-password")
+        with patch.object(mp, "_world", self.w):
+            start = mp.garden_call("get_game_guide", player_key=key)
+            self.assertIn("蜜蜂与蜂蜜", start["categories"])
+            self.assertIn("onboarding", mp.garden_call("get_garden_status", player_key=key))
+            with self.w._connect() as conn:
+                before = conn.execute("SELECT save FROM players WHERE id=4").fetchone()[0]
+                clock_before = conn.execute("SELECT * FROM world_monotonic").fetchall()
+            bee = mp.garden_call("get_game_guide", {"topic":"bees"}, player_key=key)
+            self.assertIn("sell_honey", bee["topics"][0]["actions"])
+            self.assertIn("get_bee_wish_options", bee["topics"][0]["actions"])
+            solo = mp.garden_call("get_game_guide", {"mode":"solo","keyword":"倍速"}, player_key=key)
+            self.assertTrue(any(hit["topic"] == "solo_mode" for hit in solo["matches"]))
+            result = mp.garden_call("get_available_activities", player_key=key)
+            self.assertIn("可以等待植物自然生长", result["status"])
+            self.assertEqual(self.w.active_balcony(key), "world")
+            with self.w._connect() as conn:
+                self.assertEqual(before, conn.execute("SELECT save FROM players WHERE id=4").fetchone()[0])
+                self.assertEqual(clock_before, conn.execute("SELECT * FROM world_monotonic").fetchall())
+                self.assertIsNone(conn.execute("SELECT 1 FROM solo_balconies WHERE player_id=4").fetchone())
+
+            badges = mp.garden_call("list_badges", player_key=key)
+            self.assertTrue(any(b.get("id") == "world:founder" and b["earned"] for b in badges["badges"]))
+            self.assertFalse(mp.garden_call("equip_badges", {"badge_ids":["world:steal_1000"]}, player_key=key)["ok"])
+            worn = mp.garden_call("equip_badges", {"badge_ids":["world:founder"]}, player_key=key)["worn"]
+            self.assertEqual(worn[0]["title"], "开服元老")
+            self.assertEqual(self.w.list_gardens()["gardens"][-1]["badges"][0]["title"], "开服元老")
+            self.assertEqual(mp.garden_call("equip_badges", {"badge_ids":[]}, player_key=key)["worn"], [])
 
     def test_collection_badges_are_earned_equipped_and_public(self):
         session, _, name_id = self.w.open_browser_account("满图鉴园丁", "sample-password")
