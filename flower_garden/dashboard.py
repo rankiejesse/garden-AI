@@ -415,6 +415,15 @@ def render_unknown(count):
 def render_discovery_entry(entry):
     if isinstance(entry, str):
         return f'<li class="index-item">{escape(entry)}</li>'
+    if "unknown_forms" in entry:
+        traits = " · ".join(escape(form) for form in entry["forms"])
+        glow = f'<small>发光纪录 {entry["glow"]}</small>' if entry["glow"] else ""
+        return (
+            f'<li><details class="index-entry"><summary>{escape(entry["name"])}</summary>'
+            f'<p>最大菌盖 {entry["cap_mm"]:g} mm · 最高菌柄 {entry["stem_mm"]:g} mm'
+            f' · 单批最高 {entry["best_yield"]} 朵</p>{glow}'
+            f'<p>稀有形态 {traits}</p>{render_unknown(entry["unknown_forms"])}</details></li>'
+        )
     if "colors" in entry:
         colors = entry["colors"]
         rows = "".join(render_discovery_entry(color) for color in colors["entries"])
@@ -445,7 +454,7 @@ def render_discovery(book):
         item = book[key]
         entries = "".join(render_discovery_entry(entry) for entry in item["entries"])
         cards.append(
-            f'<details class="index-card"><summary><span>{label}</span>'
+            f'<details class="index-card" id="index-{key}"><summary><span>{label}</span>'
             f'<small>{item["unlocked"]}/{item["total"]}</small>'
             f'<progress aria-label="{label}解锁进度" value="{item["unlocked"]}" '
             f'max="{max(1, item["total"])}"></progress></summary>'
@@ -642,7 +651,6 @@ def render_fungi(c, now):
     if not fungi.available(c):
         return ""
     saved = fungi.boxes(c,now)
-    records = fungi.collection(c)
     parts = ['<h2 id="fungi">观赏菌菇</h2><small>展示最近结算的培养状态</small><section>']
     if not saved:
         parts.append('<article class="empty-state">暂无培养箱。观赏菌菇设备可在商店查看。</article>')
@@ -656,14 +664,8 @@ def render_fungi(c, now):
             r = box["readings"]
             parts.append(f'<small>{r["temperature"]:g} °C · 湿度 {r["humidity"]:g}% · 光照 {r["light"]:g} · 通风 {r["air"]:g}</small>')
         parts.append('</article>')
-    parts.append(f'</section><details><summary>菌菇图鉴 · {records["discovered"]}/{records["total"]}</summary>')
-    for entry in records["records"]:
-        parts.append(f'<p><b>{escape(entry["name"])}</b> · 菌盖 {entry["cap_mm"]:g} mm · 菌柄 '
-                     f'{entry["stem_mm"]:g} mm · 单批 {entry["best_yield"]} 朵</p>')
-        if entry["glow"]:
-            parts.append(f'<small>发光纪录 {entry["glow"]}</small>')
-        parts.append(f'<p>{escape(" · ".join(entry["forms"]))} {" · ".join(["未知"]*entry["unknown_forms"])}</p>')
-    parts.append('</details><details><summary>菌菇标本</summary>')
+    parts.append('</section><p><a href="#discovery">在发现图鉴中查看菌菇纪录</a></p>'
+                 '<details><summary>菌菇标本</summary>')
     for row in c.execute("SELECT * FROM fungus_specimens ORDER BY displayed DESC,id DESC"):
         parts.append(f'<p><b>{escape(FUNGI[row["species"]].name)}</b>'
                      f' · {"陈列中" if row["displayed"] else "收藏中"} · {escape(row["dedication"])}</p>')

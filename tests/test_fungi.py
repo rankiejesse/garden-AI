@@ -139,3 +139,27 @@ def test_pricing_has_positive_bag_margin_and_bounded_equipment_payback(species):
     assert 10 < ideal_margin < 32
     assert 5 <= (40+35+50+30+10+15)/ideal_margin <= 20
     assert fungi.sale_unit(spec,70,40) < fungi.sale_unit(spec,100)
+
+def test_fungus_book_and_earned_badges_backfill_per_balcony(tmp_path):
+    clock = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    world = multiplayer.World(tmp_path/"world.sqlite3", lambda: clock)
+    session, _, _ = world.open_browser_account("菌菇收藏家", "sample-password")
+    assert not next(card for card in world.manage_badges(session) if card["id"] == "fungi")["earned"]
+    with world._transaction() as (c, now):
+        path = world._load(c, now, 1, tmp_path)
+        with db.using_database(path), db.connect() as local:
+            local.executemany("INSERT INTO fungus_discoveries VALUES(?,?,12,24,3,0)",
+                              [(species, now.isoformat()) for species in FUNGI])
+            local.execute("INSERT INTO fungus_harvests VALUES(1,?,?,0,100,12,24,NULL,0)",
+                          ("fly_agaric", now.isoformat()))
+            local.execute("INSERT INTO fungus_specimens VALUES(1,?,?,'',12,24,NULL,0,0)",
+                          ("fly_agaric", now.isoformat()))
+            html = dashboard.render_discovery(dashboard.discovery.summary(local))
+            assert "index-fungi" in html and "毒蝇伞" in html and "最大菌盖" in html
+            assert all(form not in html for form in fungi.FORMS.values())
+        world._save(c, 1, path)
+    cards = {row.get("id"): row for row in world.manage_badges(session, ["fungi"])}
+    assert cards["fungi"]["earned"] and cards["fungi"]["slot"] == 1
+    assert cards["world:fungus_harvest"]["earned"] and cards["world:fungus_specimen"]["earned"]
+    assert not cards["solo:collection:fungi"]["earned"]
+    assert not cards["solo:fungus_harvest"]["earned"]

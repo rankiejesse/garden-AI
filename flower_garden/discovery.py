@@ -1,6 +1,7 @@
 """Permanent, spoiler-free discovery book. Counts derive from the existing catalogs."""
 from random import Random
 
+from . import fungi
 from .catalog import SPECIES
 from .fair import PALETTES, THEMES, RUSH_TEMPLATES
 from .bouquet_catalog import BOUQUETS
@@ -8,6 +9,7 @@ from .plant_health import ISSUES
 
 BADGES = {
     "flowers": ("花卉", "百花园丁", "✿"),
+    "fungi": ("菌菇", "菌林鉴赏家", "🍄"),
     "colors": ("花色", "绘色大师", "◈"),
     "rare_colors": ("稀有色", "寻珍园丁", "✦"),
     "seasonal_cultivars": ("四季限定", "四时花使", "❋"),
@@ -182,7 +184,9 @@ def summary(conn):
     hybrid_blooms = [{"name":p["cultivar_name"],"species_id":p["species_id"],
                      "color":p["color"],"form":p["form"],"scent":p["scent"],
                      "resistance":p["resistance"]} for p in rows if p["origin"]=="hybrid"]
+    mushrooms = fungi.collection(conn)
     return {"flowers":progress(len(SPECIES),species_entries),
+            "fungi":progress(mushrooms["total"],mushrooms["records"]),
             "colors":progress(len(all_colors),color_entries),
             "ordinary_colors":progress(len(normal),[e for e in color_entries if e["kind"]=="ordinary"]),
             "rare_colors":progress(len(rare),[e for e in color_entries if e.get("rare")]),

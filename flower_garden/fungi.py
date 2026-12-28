@@ -506,6 +506,8 @@ def sale_unit(spec, quality, elapsed=0):
 
 def collection(c):
     records = []
+    if not available(c):
+        return {"discovered": 0, "total": len(FUNGI), "records": records}
     for row in c.execute("SELECT * FROM fungus_discoveries ORDER BY first_seen,species"):
         record = dict(row)
         forms = [r[0] for r in c.execute("SELECT form FROM fungus_forms WHERE species=? ORDER BY form",(row["species"],))]

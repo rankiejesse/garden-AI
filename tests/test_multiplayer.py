@@ -457,7 +457,7 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(page["gardens"][0]["player_id"], "0002")
 
     def test_new_achievements_are_scoped_and_hidden_until_earned(self):
-        self.assertEqual(len(achievements.ACHIEVEMENTS), 39)
+        self.assertEqual(len(achievements.ACHIEVEMENTS), 41)
         session, key, number = self.w.open_browser_account("徽章园丁", "sample-password")
         pid = int(number) + 1
         before = self.w.manage_badges(session)

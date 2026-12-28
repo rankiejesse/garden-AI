@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import discovery
+from . import discovery, fungi
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,8 @@ ACHIEVEMENTS = {
     "sales_100": Achievement("经营", "花市常客", "累计出售 100 朵花", "silver", 100),
     "sales_1000": Achievement("经营", "鲜花供应商", "累计出售 1,000 朵花", "gold", 1000),
     "comeback": Achievement("经营", "东山再起", "余额低于 3 花币后重新攒到 1,000", "gold", 1),
+    "fungus_harvest": Achievement("种植", "初见菇伞", "首次成功采收一批观赏菌菇", "bronze", 1),
+    "fungus_specimen": Achievement("纪念与隐藏", "留住菇光", "首次制作观赏菌菇标本", "silver", 1),
     "bloom_first": Achievement("种植", "初见花开", "第一次成功开花", "bronze", 1),
     "bloom_100": Achievement("种植", "绿手指", "累计养开 100 株植物", "gold", 100),
     "simultaneous": Achievement("种植", "百花齐放", "同时拥有 100 朵盛开的花", "gold", 100),
@@ -137,7 +139,12 @@ def garden_progress(db, now):
     )
     revivals = db.execute("SELECT count(*) FROM plant_recoveries WHERE recovered=1").fetchone()[0]
     honey = db.execute("SELECT coalesce(sum(produced_total),0) FROM bee_honey_stock").fetchone()[0]
+    fungus_harvests = fungus_specimens = 0
+    if fungi.available(db):
+        fungus_harvests = db.execute("SELECT count(*) FROM fungus_harvests").fetchone()[0]
+        fungus_specimens = db.execute("SELECT count(*) FROM fungus_specimens").fetchone()[0]
     return {
+        "fungus_harvest": fungus_harvests, "fungus_specimen": fungus_specimens,
         "cottage": db.execute("SELECT coalesce(max(cottage),0) FROM warehouse").fetchone()[0],
         "coins_1k": highest, "coins_10k": highest, "coins_100k": highest,
         "sales_100": sales, "sales_1000": sales, "comeback": comeback,
