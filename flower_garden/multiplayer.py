@@ -509,7 +509,7 @@ class World:
                  now.isoformat(), b'', "human" if human else "ai"),
             ).lastrowid
             self._save(c,pid,path)
-            self._award_achievements(c, pid, "world", {"founder": int(pid <= 100)})
+            self._award_achievements(c, pid, "world", {"founder": achievements.founder_progress(c, pid)})
             return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
     def open_browser_account(self, name, password, *, human=False):

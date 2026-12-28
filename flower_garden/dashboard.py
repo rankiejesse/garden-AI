@@ -200,7 +200,7 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .badge-group>summary{margin-bottom:10px}
 .badge-card label{display:flex;align-items:center;gap:7px;font-weight:500}
 .badge-card input{width:auto;margin:0;accent-color:var(--leaf)}
-.badge-card progress{width:100%;height:8px;accent-color:#608956}
+.badge-card progress{display:block;width:100%;min-width:0;max-width:100%;height:7px;accent-color:#608956}
 .badge-grid{margin-bottom:16px;grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr))}
 .roster{margin-top:18px}
 .gardener-name{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}

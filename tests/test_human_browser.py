@@ -92,6 +92,25 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="确认装裱").click()
         page.get_by_role("dialog").wait_for(state="hidden")
         assert world.public_gallery("0000",1)["frames"][0]["mime_type"]=="image/webp"
+        page.get_by_role("button",name="画一张写生").click()
+        page.locator("dialog canvas").tap(position={"x":45,"y":55})
+        page.locator("dialog [name=title]").fill("我的第一张画")
+        page.get_by_role("button",name="保存写生").click()
+        drawing = page.locator(".card").filter(has_text="我的第一张画")
+        drawing.get_by_role("button",name="查看画作").click()
+        page.get_by_role("button",name="装裱",exact=True).click()
+        page.locator("dialog [name=frame]").select_option("2")
+        page.get_by_role("button",name="选择画框",exact=True).click()
+        page.get_by_role("button",name="确认装裱").click()
+        page.get_by_role("dialog").wait_for(state="hidden")
+        assert world.public_gallery("0000",2)["frames"][0]["mime_type"]=="image/svg+xml"
+        page.get_by_role("button",name="成就与徽章").click()
+        page.get_by_text("未获得的成就").click()
+        assert page.locator(".badge-progress progress").count()>0
+        assert page.locator(".badge-progress progress").evaluate_all(
+            "(bars) => bars.every(bar => bar.getBoundingClientRect().right <= bar.closest('.card').getBoundingClientRect().right)"
+        )
+        page.get_by_role("button",name="关闭",exact=True).click()
         page.get_by_role("link",name="去单机",exact=True).click()
         page.get_by_role("link",name="去联机",exact=True).wait_for()
         assert page.get_by_role("button",name="邻居",exact=True).count()==0

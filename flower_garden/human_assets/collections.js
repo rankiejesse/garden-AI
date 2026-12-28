@@ -31,14 +31,14 @@ export async function neighbors(g){
   const people=directories.map(person=>card(g,person.name,g.notice('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
     ' · '+(relationNames[relationMap.get(person.player_id)]||'非好友'))+
     (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
-    '<div class="row">'+g.button('串门',()=>g.perform('world_visit',{target_id:person.player_id}))+
+    '<div class="row neighbor-actions">'+g.button('串门',()=>g.perform('world_visit',{target_id:person.player_id}))+
     actions(person)+'</div>')).join('');
   const page=(key,title)=>g.button(title,()=>{g.state.neighbors.offset=key;return g.update();});
   return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+'</div>'+
     '<details '+(incoming.length?'open':'')+'><summary>好友申请 · '+incoming.length+'</summary><div class="cards">'+
-    (incoming.map(person=>card(g,person.name,'<div class="row">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
+    (incoming.map(person=>card(g,person.name,'<div class="row neighbor-actions">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
     '<form class="row" data-live-search><input aria-label="搜索昵称或编号" placeholder="搜索昵称或编号" value="'+g.esc(g.state.neighbors.q)+'"><button>搜索</button></form>'+
-    '<div class="filters">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
+    '<div class="filters neighbor-actions">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
       g.button(title,()=>{g.state.neighbors.relationship=key;g.state.neighbors.offset=0;return g.update();},{current:g.state.neighbors.relationship===key})).join('')+'</div>'+
     '<div class="cards">'+people+'</div><div class="row">'+
     (g.state.neighbors.offset?page(Math.max(0,g.state.neighbors.offset-20),'上一页'):'')+
@@ -117,18 +117,100 @@ function upload(g){
       });
     });
 }
+function draw(g) {
+  const strokes = [];
+  let pointer = null;
+  let totalPoints = 0;
+  const maxPoints = 1350;
+  const colors = ["#315f45", "#895a43", "#be5865", "#427caa", "#292929"];
+  const ink = colors.map((color, index) =>
+    '<option value="'+color+'">'+["松绿","棕色","粉红","浅蓝","墨黑"][index]+'</option>').join("");
+  const controls = '<canvas class="drawing-pad" width="520" height="320" aria-label="写生画板"></canvas>'+
+    '<div class="row drawing-tools">'+g.field("画笔",'<select data-ink>'+ink+'</select>')+
+    '<button type="button" data-undo>撤销一笔</button><button type="button" data-clear>清空</button></div>'+
+    g.field("标题",'<input name="title" maxlength="80" required>')+g.field("题记",g.textarea("note"));
+  g.form("画一张写生",controls,"upload_garden_sketch",values=>{
+    if(!strokes.length) throw Error("先在画板上画一笔。");
+    const paths=strokes.map(({color,points})=>{
+      if(points.length===1){
+        return '<circle cx="'+points[0][0]+'" cy="'+points[0][1]+'" r="1.5" fill="'+color+'"/>';
+      }
+      const parts=[];
+      for(let i=0;i<points.length-1;i+=300){
+        const segment=points.slice(i,i+301).map(point=>point.join(",")).join(" ");
+        parts.push('<polyline fill="none" stroke="'+color+'" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="'+segment+'"/>');
+      }
+      return parts.join("");
+    });
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 320"><rect width="520" height="320" fill="#fffdf4"/>'+paths.join("")+'</svg>';
+    if(new TextEncoder().encode(svg).length>15800) throw Error("这张画笔画过多，请撤销几笔后再保存。");
+    return {title:values.title,note:values.note,svg};
+  },{submit:"保存写生",setup:form=>{
+    const canvas=form.querySelector("canvas");
+    const context=canvas.getContext("2d");
+    function point(event){
+      const rect=canvas.getBoundingClientRect();
+      return [Math.max(0,Math.min(canvas.width,Math.round((event.clientX-rect.left)*canvas.width/rect.width))),
+        Math.max(0,Math.min(canvas.height,Math.round((event.clientY-rect.top)*canvas.height/rect.height)))];
+    }
+    function repaint(){
+      context.clearRect(0,0,canvas.width,canvas.height);
+      for(const {points,color} of strokes){
+        context.strokeStyle=context.fillStyle=color;
+        context.lineWidth=3;context.lineCap=context.lineJoin="round";
+        context.beginPath();
+        if(points.length===1){
+          context.arc(...points[0],1.5,0,Math.PI*2);context.fill();
+        } else {
+          context.moveTo(...points[0]);
+          for(const xy of points.slice(1))context.lineTo(...xy);
+          context.stroke();
+        }
+      }
+    }
+    canvas.addEventListener("pointerdown",event=>{
+      if(pointer!==null||totalPoints>=maxPoints||strokes.length>=150)return;
+      canvas.setPointerCapture(event.pointerId);pointer=event.pointerId;
+      strokes.push({color:form.querySelector("[data-ink]").value,points:[point(event)]});
+      totalPoints++;repaint();
+    });
+    canvas.addEventListener("pointermove",event=>{
+      if(pointer!==event.pointerId||totalPoints>=maxPoints)return;
+      const points=strokes.at(-1).points, next=point(event), last=points.at(-1);
+      if(Math.hypot(next[0]-last[0],next[1]-last[1])<2)return;
+      points.push(next);totalPoints++;repaint();
+    });
+    for(const type of ["pointerup","pointercancel","lostpointercapture"]){
+      canvas.addEventListener(type,event=>{
+        if(pointer===event.pointerId){
+          pointer=null;form.dispatchEvent(new Event("input",{bubbles:true}));
+        }
+      });
+    }
+    form.querySelector("[data-undo]").addEventListener("click",()=>{
+      if(pointer!==null)return;
+      totalPoints-=strokes.pop()?.points.length||0;
+      repaint();form.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    form.querySelector("[data-clear]").addEventListener("click",()=>{
+      if(pointer!==null)return;
+      strokes.length=0;totalPoints=0;repaint();form.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+  }});
+}
+
 async function badges(g){
   const response=await g.api('badges');
   const earned=response.badges.filter(item=>item.earned);
   const available=response.badges.filter(item=>!item.hidden&&!item.earned);
   g.form('成就与徽章','<fieldset><legend>佩戴徽章（最多五枚）</legend>'+earned.map(item=>'<label><input type="checkbox" name="badge" value="'+g.esc(item.id)+'" '+(item.slot?'checked':'')+'>'+g.esc(item.title+' · '+(tiers[item.tier]||'')+' · '+(item.scope==='solo'?'单机':'联机'))+'</label>').join('')+'</fieldset>'+
-    '<details><summary>未获得的成就</summary><div class="cards">'+available.map(item=>card(g,item.title,g.notice(item.condition)+'<progress max="'+item.total+'" value="'+item.unlocked+'"></progress>')).join('')+'</div></details>',
+    '<details><summary>未获得的成就</summary><div class="cards">'+available.map(item=>card(g,item.title,g.notice(item.condition)+'<div class="badge-progress"><progress aria-label="'+g.esc(item.title)+'" max="'+item.total+'" value="'+item.unlocked+'"></progress><small>'+item.unlocked+' / '+item.total+'</small></div>')).join('')+'</div></details>',
     'equip_badges',(_,form)=>({badge_ids:[...form.querySelectorAll('input:checked')].map(node=>node.value)}),{submit:'保存佩戴'});
 }
 export function collections(g){
   const d=g.state.data;
   const collectionNames={flowers:'花卉',fungi:'菌菇',colors:'花色',rare_colors:'稀有花色',seasonal_cultivars:'限定品种',forms:'花型',scents:'香气',bouquets:'花束',orders:'订单',shows:'花展',medals:'奖章',issues:'病虫害'};
-  const art='<section class="stack"><div class="row spread"><h3>写生画册 · '+d.art.length+' / '+d.albums*100+'</h3>'+g.button('上传照片',()=>upload(g),{style:'primary'})+'</div>'+
+  const art='<section class="stack"><div class="row spread"><h3>写生画册 · '+d.art.length+' / '+d.albums*100+'</h3>'+ '<div class="row">'+g.button('画一张写生',()=>draw(g),{style:'primary'})+g.button('上传照片',()=>upload(g))+'</div></div>'+
     '<div class="cards">'+d.art.map(work=>card(g,work.title,g.notice('第 '+work.album+' 本 · '+work.created_at.slice(0,10))+
       g.button('查看画作',()=>artwork(g,work)))).join('')+'</div></section>';
   const books=Object.entries(collectionNames).map(([key,title])=>{

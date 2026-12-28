@@ -458,6 +458,62 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(page["total"], 2)
         self.assertEqual(page["gardens"][0]["player_id"], "0002")
 
+    def test_rebalanced_badges_use_existing_progress_and_keep_legacy_awards(self):
+        for index in range(4,20):
+            self.w.register(f"元老边界{index}")
+        _, _, last = self.w.open_browser_account("第二十名人类", "sample-password", human=True)
+        late = self.w.register("第二十一名小机")
+        self.assertEqual((last, late["player_id"]), ("0019", "0020"))
+        with self.w._transaction() as (c, now):
+            def badge(pid):
+                return c.execute("SELECT slot FROM player_badges WHERE player_id=? AND badge='world:founder'", (pid,)).fetchone()
+            self.assertIsNotNone(badge(20))
+            self.assertIsNone(badge(21))
+            # Simulate an earned and equipped award from the old 100-player threshold.
+            c.execute("INSERT INTO player_badges VALUES(21,'world:founder',1)")
+            for target in range(2,6):
+                c.execute("INSERT INTO friendships VALUES(1,?,?,1)",(target,target))
+            for kind, count in (("feed",29),("steal",499)):
+                c.executemany(
+                    "INSERT INTO social_log(actor,target,kind,ref,day,event_at,detail) VALUES(1,2,?,NULL,?,?,'{}')",
+                    [(kind,(now.date()-timedelta(days=index+1)).isoformat(),now.isoformat()) for index in range(count)],
+                )
+        before = {card.get("id"):card for card in self.w.manage_badges(self.keys[1],mcp_player=True)}
+        for key, goal in (("feed_100",30),("friends_20",5),("steal_1000",500)):
+            card = before["world:"+key]
+            self.assertFalse(card["earned"])
+            self.assertEqual((card["unlocked"],card["total"]),(goal-1,goal))
+            self.assertNotIn("solo:"+key, before)
+        with self.w._transaction() as (c, now):
+            c.execute("INSERT INTO friendships VALUES(1,6,6,1)")
+            c.executemany(
+                "INSERT INTO social_log(actor,target,kind,ref,day,event_at,detail) VALUES(1,2,?,NULL,?,?,'{}')",
+                [(kind,now.date().isoformat(),now.isoformat()) for kind in ("feed","steal")],
+            )
+        def wishes(local, now):
+            pot = local.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2)
+                                   VALUES('pot_small',2,2,100,225)""").lastrowid
+            local.executemany(
+                "INSERT INTO plants(id,species_id,pot_id,planted_at,last_simulated_at) VALUES(?,'marigold',?,?,?)",
+                [(pid,pot,now.isoformat(),now.isoformat()) for pid in range(1,51)],
+            )
+            local.executemany("INSERT INTO bee_wishes VALUES(?,1,'粉红',?,'wild')",
+                              [(pid,now.isoformat()) for pid in range(1,50)])
+        self.raw(1,wishes)
+        self.assertFalse(any(card.get("id")=="world:wishes"
+                             for card in self.w.manage_badges(self.keys[1],mcp_player=True)))
+        self.raw(1,lambda local,now: local.execute(
+            "INSERT INTO bee_wishes VALUES(50,1,'粉红',?,'wild')",(now.isoformat(),)))
+        after = {card.get("id"):card for card in self.w.manage_badges(self.keys[1],mcp_player=True)}
+        for key, goal in (("feed_100",30),("friends_20",5),("steal_1000",500),("wishes",50)):
+            card = after["world:"+key]
+            self.assertTrue(card["earned"])
+            self.assertEqual((card["unlocked"],card["total"]),(goal,goal))
+        self.assertNotIn("solo:wishes",after)  # Hidden and still unearned on the single-player side.
+        old = next(card for card in self.w.manage_badges(late["player_key"],mcp_player=True)
+                   if card.get("id")=="world:founder")
+        self.assertEqual((old["earned"],old["slot"],old["unlocked"]),(True,1,1))
+
     def test_new_achievements_are_scoped_and_hidden_until_earned(self):
         self.assertEqual(len(achievements.ACHIEVEMENTS), 41)
         session, key, number = self.w.open_browser_account("徽章园丁", "sample-password")

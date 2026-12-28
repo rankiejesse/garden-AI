@@ -16,6 +16,9 @@ class Achievement:
     hidden: bool = False
 
 
+FOUNDER_LIMIT = 20
+
+
 ACHIEVEMENTS = {
     "cottage": Achievement("经营", "白手起家", "买下永久花园小屋", "silver", 1),
     "coins_1k": Achievement("经营", "小有积蓄", "持有 1,000 花币", "bronze", 1000),
@@ -38,26 +41,26 @@ ACHIEVEMENTS = {
     "hybrid": Achievement("技术", "生命奇迹", "首次成功杂交育种", "silver", 1),
     "clone": Achievement("技术", "克隆大师", "累计成功繁殖 100 株植物", "gold", 100),
     "water_100": Achievement("社交", "好邻居", "为好友浇水 100 次", "silver", 100, True),
-    "feed_100": Achievement("社交", "蜂群保姆", "帮好友喂蜂 100 次", "gold", 100, True),
+    "feed_100": Achievement("社交", "蜂群保姆", "帮好友喂蜂 30 次", "gold", 30, True),
     "gift_100": Achievement("社交", "手有余香", "累计赠送 100 朵花", "gold", 100, True),
     "visits_100": Achievement("社交", "门庭若市", "累计接待 100 次来访", "silver", 100, True),
-    "friends_20": Achievement("社交", "阳台外交官", "拥有 20 位好友", "gold", 20, True),
+    "friends_20": Achievement("社交", "阳台外交官", "拥有 5 位好友", "gold", 5, True),
     "received_100": Achievement("社交", "人见人爱", "累计收到 100 朵赠花", "gold", 100, True),
     "steal_first": Achievement("江湖", "初犯", "第一次偷花", "bronze", 1, True),
     "steal_10": Achievement("江湖", "惯犯", "累计偷花 10 朵", "silver", 10, True),
     "steal_100": Achievement("江湖", "臭名昭著", "累计偷花 100 朵", "gold", 100, True),
-    "steal_1000": Achievement("江湖", "江洋花盗", "累计偷花 1,000 朵", "rainbow", 1000, True),
+    "steal_1000": Achievement("江湖", "江洋花盗", "累计偷花 500 朵", "rainbow", 500, True),
     "robbed_100": Achievement("江湖", "冤种园丁", "累计被偷 100 朵花", "gold", 100, True),
     "betrayal": Achievement("江湖", "恩将仇报", "给同一位好友浇水后又偷他的花", "silver", 1, True),
     "revenge": Achievement("江湖", "礼尚往来", "偷走当天偷过自己花的玩家的花", "silver", 1, True),
     "kindness": Achievement("江湖", "以德报怨", "给当天偷过自己花的玩家浇水", "gold", 1, True),
-    "founder": Achievement("纪念与隐藏", "开服元老", "前 100 位注册的联机玩家", "rainbow", 1, True),
+    "founder": Achievement("纪念与隐藏", "开服元老", f"前 {FOUNDER_LIMIT} 位注册的联机玩家", "rainbow", 1, True),
     "login_365": Achievement("纪念与隐藏", "花园常青树", "累计进入这个阳台 365 个现实日", "rainbow", 365),
     "four_seasons": Achievement("纪念与隐藏", "四季守望者", "经历完整的花历四季", "gold", 1),
     "dead_100": Achievement("纪念与隐藏", "植物杀手", "累计养死 100 株植物", "gold", 100, hidden=True),
     "bankrupt": Achievement("纪念与隐藏", "一贫如洗", "花币余额归零", "silver", 1, hidden=True),
     "frugal": Achievement("纪念与隐藏", "一毛不拔", "连续 30 个花历日没有消费", "silver", 30, hidden=True),
-    "wishes": Achievement("纪念与隐藏", "蜜蜂许愿家", "累计完成 100 次蜜蜂许愿", "rainbow", 100, hidden=True),
+    "wishes": Achievement("纪念与隐藏", "蜜蜂许愿家", "累计完成 50 次蜜蜂许愿", "rainbow", 50, hidden=True),
 }
 
 TIERS = {"bronze": "铜", "silver": "银", "gold": "金", "rainbow": "彩色"}
@@ -98,8 +101,11 @@ def cards(slots, world_book, solo_book, world_progress, solo_progress):
             if item.hidden and key not in slots:
                 result.append({"scope": scope, "group": item.group, "hidden": True, "slot": None})
                 continue
+            unlocked = min(item.goal, int(progress.get(name, 0)))
+            if name == "founder" and key in slots:
+                unlocked = item.goal
             result.append({**badge_info(key), "earned": key in slots, "slot": slots.get(key),
-                           "unlocked": min(item.goal, int(progress.get(name, 0))), "total": item.goal})
+                           "unlocked": unlocked, "total": item.goal})
     return result
 
 
@@ -160,6 +166,14 @@ def garden_progress(db, now):
     }
 
 
+def founder_progress(db, pid):
+    # Internal IDs are allocated in registration order and include both account types.
+    return db.execute(
+        "SELECT EXISTS(SELECT 1 FROM (SELECT id FROM players ORDER BY id LIMIT ?) WHERE id=?)",
+        (FOUNDER_LIMIT, pid),
+    ).fetchone()[0]
+
+
 def social_progress(db, pid):
     actions = {}
     for direction in ("actor", "target"):
@@ -185,7 +199,7 @@ def social_progress(db, pid):
             "SELECT count(*) FROM friendships WHERE accepted=1 AND (a=? OR b=?)", (pid, pid)
         ).fetchone()[0],
         "steal_first": stolen, "steal_10": stolen, "steal_100": stolen, "steal_1000": stolen,
-        "robbed_100": incoming.get("steal", 0), "founder": int(pid <= 100),
+        "robbed_100": incoming.get("steal", 0), "founder": founder_progress(db, pid),
         "betrayal": chain("water", "steal", reciprocal=False, same_day=False),
         "revenge": chain("steal", "steal", reciprocal=True, same_day=True),
         "kindness": chain("steal", "water", reciprocal=True, same_day=True),

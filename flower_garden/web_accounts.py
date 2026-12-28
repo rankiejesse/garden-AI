@@ -320,7 +320,7 @@ def register_pages(mcp, world, world_error):
                                        "game-"+nonce, plant_id=fields.get("plant_id"), fungus_box_id=fields.get("fungus_box_id")))
             if task == "act":
                 action, args = fields.get("action"), fields.get("args", {})
-                if not isinstance(action,str) or not isinstance(args,dict) or action == "upload_garden_sketch":
+                if not isinstance(action,str) or not isinstance(args,dict):
                     raise ValueError("无效操作。")
                 if action == "equip_badges":
                     selected = args.get("badge_ids")

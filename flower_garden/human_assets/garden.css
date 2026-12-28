@@ -26,3 +26,7 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 
 [data-live-search]{display:flex;flex-wrap:nowrap;gap:.4rem;width:min(100%,22rem)}[data-live-search] input{flex:1;min-width:0}[data-live-search] button{flex-shrink:0}
 @media(max-width:620px){.plot-scroll{height:auto;aspect-ratio:1;max-height:55dvh}.dialog-body .plot-scroll{max-height:48dvh}}
+
+.neighbor-actions{gap:.3rem}.neighbor-actions button{font-size:.81rem;min-height:38px;padding:.36rem .52rem}
+.badge-progress{margin-top:.5rem;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.35rem;max-width:100%;min-width:0}.badge-progress progress{display:block;width:100%;min-width:0;max-width:100%;height:7px;accent-color:var(--leaf)}.badge-progress small{font-size:.7rem;white-space:nowrap}
+.drawing-pad{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:#fffdf4;touch-action:none}.drawing-tools label{margin:0}
