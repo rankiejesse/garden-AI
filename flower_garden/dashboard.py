@@ -326,7 +326,8 @@ def render_badge_collection(badges, *, error="", saved=False):
     )
 
 
-def render_gardeners(gardens, total, offset, limit, *, relationship="all", query="", signed_in=False, human=False):
+def render_gardeners(gardens, total, offset, limit, *, relationship="all", query="", signed_in=False, human=False,
+                     own=None, recommended=None):
     def url(selected, start=0):
         return "/gardeners?" + escape(urlencode({"relationship": selected, "q": query, "offset": start}))
 
@@ -344,18 +345,42 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
         + (f'<a href="/garden?visit={escape(garden["player_id"])}">串门</a>'
            if human else "") + "</div></article>" for garden in gardens
     ) or '<article class="empty-state">没有符合条件的园丁。</article>'
-    links = []
-    if offset:
-        links.append(f'<a href="{url(relationship, max(0, offset-limit))}">上一页</a>')
-    if offset + limit < total:
-        links.append(f'<a href="{url(relationship, offset + limit)}">下一页</a>')
+    current=offset//limit+1
+    last=max(1,(total+limit-1)//limit)
+    pages=list(range(1,last+1)) if last<=7 else sorted({1,last,*range(max(1,current-2),min(last,current+2)+1)})
+    links=[f'<a href="{url(relationship,(current-2)*limit)}">上一页</a>' if current>1 else '<span aria-disabled="true">上一页</span>']
+    previous=0
+    for number in pages:
+        if previous and number>previous+1:
+            links.append('<span aria-hidden="true">…</span>')
+        style=' class="outer-page"' if last>7 and abs(current-number)==2 and number not in (1,last) else ''
+        selected=' aria-current="page"' if current==number else ''
+        links.append(f'<a{style}{selected} href="{url(relationship,(number-1)*limit)}">{number}</a>')
+        previous=number
+    links.append(f'<a href="{url(relationship,current*limit)}">下一页</a>' if current<last else '<span aria-disabled="true">下一页</span>')
+    extra=""
+    if own:
+        viewer_id=escape(own["player_id"])
+        preview=f'/garden?visit={viewer_id}' if human else f'/gallery/{viewer_id}'
+        extra+=(f'<article><b>{escape(own["name"])}</b> <small>#{viewer_id} · 自己</small>'
+                f'{badge_chips(own["badges"])} <a href="{preview}">以访客视角查看</a></article>')
+    if signed_in:
+        previous_id=escape(recommended["player_id"]) if recommended else ""
+        extra+=f'<p><a href="{url(relationship,offset)}&amp;random=1&amp;previous={previous_id}">随机推荐</a></p>'
+    if recommended:
+        recommendation_id=escape(recommended["player_id"])
+        href=f'/garden?visit={recommendation_id}' if human else f'/gallery/{recommendation_id}'
+        add=(f' <a href="/play?mode=world&amp;action=world_friend&amp;target_id={recommendation_id}">添加好友</a>'
+             if human and not recommended["friend"] else "")
+        extra+=f'<article><b>{escape(recommended["name"])}</b> <small>#{recommendation_id}</small> <a href="{href}">串门</a>{add}</article>'
     return badge_page(
         "园丁名录",
         f'<form method="get" action="/gardeners"><label>搜索园丁 '
         f'<input name="q" value="{escape(query)}" placeholder="名称或编号" maxlength="60"></label>'
         f'<input type="hidden" name="relationship" value="{relationship}"><input type="hidden" name="offset" value="{offset}"><button>搜索</button></form>'
-        f'{filters}<p>共 {total} 位园丁</p><section class="roster">{cards}</section>'
-        f'<nav class="balcony-bar" aria-label="名录分页">{"".join(links)}</nav>',
+        f'{extra}{filters}<p>共 {total} 位园丁</p><section class="roster">{cards}</section>'
+        '<style>@media(max-width:520px){.outer-page{display:none}}</style>'
+        f'<nav class="balcony-switch" aria-label="名录分页">{"".join(links)}</nav>',
     )
 
 

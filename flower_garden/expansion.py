@@ -3,8 +3,8 @@ import sqlite3
 
 
 TIERS = (
-    {"tier": 1, "name": "阳台外围第一层", "price": 3000, "area_m2": 2, "load_kg": 40},
-    {"tier": 2, "name": "阳台外围第二层", "price": 7000, "area_m2": 4, "load_kg": 80},
+    {"tier": 1, "name": "阳台外围第一层", "price": 3000, "area_m2": 2, "load_kg": 100},
+    {"tier": 2, "name": "阳台外围第二层", "price": 7000, "area_m2": 4, "load_kg": 200},
 )
 
 SCHEMA = """

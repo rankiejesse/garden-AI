@@ -71,7 +71,7 @@ def test_offline_lease_partial_payment_and_overflow(garden):
         c.execute("UPDATE plants SET last_simulated_at=? WHERE id=?",(garden["game"].isoformat(),plant))
     status=server.get_garden_status()
     assert status["facility"]["rent_due"]==48 and status["facility"]["terminated_at"]
-    assert status["balcony_load"]["limit_kg"]==220
+    assert status["balcony_load"]["limit_kg"]==280
     assert status["pots"][0]["overflow"]
     assert not server.plant_seed("marigold",pot)["ok"]
     assert not server.create_pot("pot_small",0,0)["ok"]

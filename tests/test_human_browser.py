@@ -345,7 +345,7 @@ def test_mobile_permanent_shop_and_balcony_scroll(live_garden,tmp_path):
             page.get_by_role("button",name="确认购买",exact=True).click()
             item.get_by_role("button",name="已拥有",exact=True).wait_for()
         page.get_by_role("button",name="阳台",exact=True).click()
-        page.get_by_text("使用面积 10 ㎡ · 承重 0 / 300 kg · 剩余 300 kg").wait_for()
+        page.get_by_text("使用面积 10 ㎡ · 承重 0 / 480 kg · 剩余 480 kg").wait_for()
         assert page.locator(".plot-edge").count()==3
         page.locator(".plot").hover()
         page.mouse.wheel(0,350)

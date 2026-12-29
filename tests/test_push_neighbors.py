@@ -1,0 +1,54 @@
+from contextlib import closing
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+import sys
+
+from flower_garden import multiplayer as mp, push
+
+
+def test_neighbor_discovery_and_self_preview(tmp_path):
+    world=mp.World(tmp_path/"world.sqlite3")
+    session,_,self_id=world.open_browser_account("我自己","sample-password",human=True)
+    token=mp.HumanSession(session)
+    friend=world.register("朋友")
+    peer=world.register("新邻居")
+    world.friendship(token,friend["player_id"])
+    world.friendship(friend["player_key"],self_id,"accept")
+    assert world.random_neighbor(token)["neighbor"]["player_id"]==peer["player_id"]
+    assert world.random_neighbor(token,peer["player_id"])["neighbor"]["player_id"]==friend["player_id"]
+    preview=world.visit(token,self_id)
+    assert preview["self_preview"] and preview["layout"] and not world.visitors(token)["events"]
+
+
+def test_push_categories_dedupe_and_expired_subscription(tmp_path):
+    world=mp.World(tmp_path/"world.sqlite3")
+    a=world.register("发送园丁")
+    b=world.register("接受园丁")
+    world.friendship(a["player_key"],b["player_id"])
+    world.friendship(b["player_key"],a["player_id"],"accept")
+    sent=[]
+    class PushError(Exception):
+        response=SimpleNamespace(status_code=410)
+
+    def send(**kwargs):
+        endpoint=kwargs["subscription_info"]["endpoint"]
+        if endpoint=="expired":
+            raise PushError
+        sent.append((endpoint,json.loads(kwargs["data"])["title"]))
+
+    with closing(world._connect()) as c,c:
+        categories=json.dumps(["friend_request","gift"])
+        for endpoint in ("first","second","expired"):
+            c.execute("INSERT INTO push_devices VALUES(?,2,?,?,0)",
+                      (endpoint,json.dumps({"endpoint":endpoint}),categories))
+        push.emit(c,2,"steal","不应入队")
+        push.emit(c,2,"steal_fungus","不应入队")
+        push.emit(c,2,"gift","收到礼物")
+        assert not c.execute("SELECT 1 FROM push_events WHERE category LIKE 'steal%'").fetchone()
+    with patch.dict(sys.modules,{"pywebpush":SimpleNamespace(webpush=send,WebPushException=PushError)}):
+        push.run_pass(world,"unused")
+        push.run_pass(world,"unused")
+    assert sorted(sent)==sorted((device,title) for device in ("first","second") for title in ("好友申请","赠花与礼物"))
+    with closing(world._connect()) as c:
+        assert not c.execute("SELECT 1 FROM push_devices WHERE endpoint='expired'").fetchone()

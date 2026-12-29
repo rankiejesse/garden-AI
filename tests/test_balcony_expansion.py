@@ -27,7 +27,7 @@ def test_permanent_tiers_debit_and_extend_existing_placement(tmp_path, monkeypat
     before = server.get_garden_status()["coins"]
     level_one = server.buy_balcony_expansion(1)
     assert level_one["balance"] == before-3000
-    assert (level_one["floor_area_m2"],level_one["load_limit_kg"]) == (6,220)
+    assert (level_one["floor_area_m2"],level_one["load_limit_kg"]) == (6,280)
     assert not server.buy_balcony_expansion(1)["ok"]
     assert server.create_pot("pot_small",x_cm=220,y_cm=60)["ok"]
     assert not server.create_pot("pot_small",x_cm=250,y_cm=60)["ok"]
@@ -35,7 +35,7 @@ def test_permanent_tiers_debit_and_extend_existing_placement(tmp_path, monkeypat
     assert action("create_fungus_box",x_cm=200,y_cm=0)["ok"]
     level_two = server.buy_balcony_expansion(2)
     assert level_two["cost"] == 7000 and level_two["extra_area_m2"] == 6
-    assert (level_two["floor_area_m2"],level_two["load_limit_kg"]) == (10,300)
+    assert (level_two["floor_area_m2"],level_two["load_limit_kg"]) == (10,480)
     assert not server.buy_balcony_expansion(2)["ok"]
     assert server.create_pot("pot_small",x_cm=280,y_cm=60)["ok"]
     assert server.buy_item("beehive")["ok"]
@@ -95,5 +95,5 @@ def test_added_load_is_used_for_placement(tmp_path, monkeypatch):
     assert server.buy_item("soil_basic",15)["ok"]
     pot=server.create_pot("pot_large")["pot_id"]
     assert "承重" in server.fill_pot(pot,15)["error"]
-    assert server.buy_balcony_expansion(1)["load_limit_kg"] == 50
+    assert server.buy_balcony_expansion(1)["load_limit_kg"] == 110
     assert server.fill_pot(pot,15)["ok"]

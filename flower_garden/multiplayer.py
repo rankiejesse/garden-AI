@@ -34,7 +34,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
-from . import announcements
+from . import announcements, push
 from . import fungi, gallery, gifts, market as pricing
 from .fungi_catalog import FUNGI
 from . import guide, release
@@ -159,7 +159,7 @@ class World:
         self.registration_key = registration_key
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as c:
-            c.executescript(SCHEMA)
+            c.executescript(SCHEMA+push.SCHEMA)
             c.execute('BEGIN IMMEDIATE')
             key_file = self.path.with_name(self.path.name + ".link-key")
             if not key_file.exists():
@@ -499,6 +499,9 @@ class World:
                 return {**guide.facts(local, now, rent_due=rent, neighbors=neighbors), "speed": speed}
 
     def _log(self,c,now,actor,target,kind,ref,detail):
+        if kind in ("message","gift","gift_item"):
+            category="message" if kind=="message" else "gift"
+            push.emit(c,target,category,"阳台有新留言" if category=="message" else "你收到了一份礼物")
         c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
                   (actor,target,kind,now.astimezone(CN).date().isoformat(),ref,now.isoformat(),json_safe(detail)))
         if kind != "message":
@@ -697,7 +700,7 @@ class World:
         """, (pid, pid, pid)).fetchone()[0]
         return {"gardeners": gardeners, "friends": friends}
 
-    def list_gardens(self, limit=30, offset=0, *, session=None, relationship="all", query=""):
+    def list_gardens(self, limit=30, offset=0, *, session=None, relationship="all", query="", exclude_self=False):
         with closing(self._connect()) as c:
             c.execute("BEGIN")
             viewer = self.browser_actor(c, session) if session else None
@@ -705,6 +708,9 @@ class World:
             if query:
                 filters.append("(instr(lower(name), lower(?)) > 0 OR instr(printf('%04d', id-1), ?) > 0)")
                 params.extend((query, query.removeprefix("#") or query))
+            if viewer and exclude_self and relationship=="all":
+                filters.append("id != ?")
+                params.append(viewer["id"])
             if viewer and relationship in ("friends", "nonfriends"):
                 filters.append("id != ?")
                 filters.append("""EXISTS (SELECT 1 FROM friendships f WHERE f.accepted=1
@@ -714,7 +720,10 @@ class World:
             where = " WHERE " + " AND ".join(filters) if filters else ""
             rows = c.execute("SELECT id,name,created_at,kind FROM players" + where + " ORDER BY id LIMIT ? OFFSET ?",
                              (*params, max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
-            worn = self._worn_badges(c, tuple(row["id"] for row in rows))
+            ids={row["id"] for row in rows}
+            if viewer:
+                ids.add(viewer["id"])
+            worn = self._worn_badges(c, tuple(ids))
             gardens = [
                 dict(player_id=public_id(row["id"]), name=row["name"], created_at=row["created_at"],
                      badges=worn.get(row["id"], []), kind=row["kind"])
@@ -722,7 +731,22 @@ class World:
             ]
             total = c.execute("SELECT count(*) FROM players" + where, params).fetchone()[0]
             return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c),self._speed(c)),
-                        **({"human_viewer": viewer["kind"] == "human"} if viewer else {}))
+                        **({"human_viewer": viewer["kind"] == "human",
+                            "own":{"player_id":public_id(viewer["id"]),"name":viewer["name"],
+                                   "badges":worn.get(viewer["id"],[])}} if viewer else {}))
+
+    def random_neighbor(self,token,previous_id=None,*,browser=False):
+        with self._transaction() as (c,now):
+            actor=(self.browser_actor if browser else self._actor)(c,token)
+            pid=actor["id"]
+            previous=int(previous_id)+1 if isinstance(previous_id,str) and re.fullmatch(r"[0-9]{4}",previous_id) else None
+            row=c.execute("""SELECT p.id,p.name,p.kind,coalesce(f.accepted,0) AS friend
+                FROM players p LEFT JOIN friendships f ON f.a=min(p.id,?) AND f.b=max(p.id,?)
+                WHERE p.account_state='active' AND p.id<>?
+                ORDER BY CASE WHEN p.id=? THEN 1 ELSE 0 END,friend,random() LIMIT 1""",
+                (pid,pid,pid,previous)).fetchone()
+            return {"ok":True,"neighbor":dict(player_id=public_id(row["id"]),name=row["name"],
+                    kind=row["kind"],friend=bool(row["friend"])) if row else None}
 
     def human_context(self, session, balcony):
         from contextlib import nullcontext
@@ -816,7 +840,7 @@ class World:
             self._actor(conn, token)
         if action in SOCIAL_ACTIONS:
             methods = {
-                "world_calendar": self.calendar, "world_gardens": self.list_gardens,
+                "world_calendar": self.calendar, "world_gardens": self.list_gardens, "world_random_neighbor": self.random_neighbor,
                 "world_visit": self.visit, "world_friend": self.friendship,
                 "world_friends": self.friends,
                 "world_gift_flower": lambda actor, **args: self.transfer_flower(actor, kind="gift", **args),
@@ -948,7 +972,10 @@ class World:
 
     def visit(self,token,target_id,request_id=None):
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
-            a=self._actor(c,token);target=self._target(c,target_id,a['id']);target_id=target['id']
+            a=self._actor(c,token)
+            preview=isinstance(token,HumanSession) and target_id==public_id(a['id'])
+            target=a if preview else self._target(c,target_id,a['id'])
+            target_id=target['id']
             def execute():
                 p=self._load(c,now,target_id,folder)
                 with self._using(c,now,p):
@@ -984,10 +1011,11 @@ class World:
                                     "already_picked":self._theft_on_cooldown(c,now,a,"steal"),
                                     "already_picked_fungus":self._theft_on_cooldown(c,now,a,"steal_fungus")}
                 self._save(c,target_id,p)
-                self._log(c,now,a['id'],target_id,'visit',None,{})
+                if not preview:
+                    self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
                             bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
-                            **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
+                            **({"layout":plan, "interaction":restrictions,"self_preview":preview} if plan is not None else {}))
             return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
 
     def public_gallery(self, target_id, frame_id=None, *, include_all_svg=False):
@@ -1054,6 +1082,10 @@ class World:
                 elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
                 else:raise WorldError('请选择 request、accept、reject 或 remove')
                 new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
+                if row is None and new and not new["accepted"]:
+                    push.emit(c,target_id,"friend_request","有园丁向你发来好友申请")
+                if row and not row["accepted"] and new and new["accepted"]:
+                    push.emit(c,row["requester"],"friend_accept","你的好友申请已通过")
                 if new and new["accepted"]:
                     for player in (a, b):
                         self._award_achievements(c, player, "world", achievements.social_progress(c, player))
@@ -1635,6 +1667,11 @@ def world_calendar()->dict:
     return world().calendar()
 
 @mcp.tool()
+def world_random_neighbor(player_key:str,previous_id:str|None=None)->dict:
+    """从全服随机发现邻居，优先推荐非好友；传上一次编号可避免连续遇到同一人。"""
+    return response(world().random_neighbor,player_key,previous_id)
+
+@mcp.tool()
 def world_gardens(limit:int=30,offset:int=0)->dict:
     """查看公开园丁编号及昵称，不返回账户钥匙或私有存档。"""
     return world().list_gardens(limit,offset)
@@ -1774,7 +1811,7 @@ def world_mist_fungus_friend(player_key: str, target_id: str | int, box_id: int,
 
 
 SOCIAL_ACTIONS = (
-    "world_calendar", "world_gardens", "world_visit", "world_friend", "world_friends",
+    "world_calendar", "world_gardens", "world_random_neighbor", "world_visit", "world_friend", "world_friends",
     "world_gift_flower", "world_gift_item", "world_gift_items", "world_steal_flower", "world_steal_fungus", "world_water_friend", "world_feed_friend",
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
     "world_delete_message", "world_market", "world_golden_bell", "world_ring_bell", "world_bell_message", "world_gallery", "world_mist_fungus_friend",
@@ -1903,10 +1940,12 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
     return {"ok": True, "items": result} if isinstance(result, list) else result
 
 def main():
-    world()
+    current=world()
     transport=os.getenv('FLOWER_GARDEN_WORLD_TRANSPORT','stdio')
     if transport not in ('stdio','streamable-http'):raise ValueError('Unsupported multiplayer transport')
     if transport == "streamable-http":
+        from threading import Thread
+        Thread(target=push.worker,args=(current,),daemon=True,name="garden-web-push").start()
         logging.getLogger("uvicorn.access").disabled = True
     mcp.run(transport=transport)
 

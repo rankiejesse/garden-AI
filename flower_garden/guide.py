@@ -97,7 +97,7 @@ TOPICS = (
           ("harvest_flowers",{"plant_id":1,"flower_count":1}), snapshot="flowers"),
     Topic("economy", "经济与订单", "商店、订单与花币", "看商品价格和季节板；鲜花可用于普通订单、加急订单或制成花束寄售。",
           "确认订单提供的花材、分数及截止时间。", "联机有全服供需市场；单机有付费行情报告。缺钱可查看园丁援助。",
-          "卖花、卖蜂蜜与下单可支撑后期扩建。",
+          "初始阳台4㎡和180kg；外围第一层3000花币增2㎡和100kg，第二层7000花币增4㎡和200kg。两层合计10㎡和480kg。",
           ("get_shop_catalog","buy_item","deliver_order","fulfill_rush_order","get_transactions","claim_gardener_aid"),
           ("buy_item",{"item_id":"seed_marigold","quantity":1}), snapshot="fresh"),
     Topic("facilities", "设施与资产", "花房、仓库与永久扩容", "先查看仓库、花房与阳台扩容状态。永久小屋增加仓库格子，阳台外围扩容增加可摆放面积与承重。",

@@ -1,0 +1,208 @@
+"""Authenticated Web Push subscriptions and background delivery."""
+import base64
+from contextlib import closing, nullcontext
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+CATEGORIES = {"message":"私人留言","announcement":"官方公告","friend_request":"好友申请",
+              "friend_accept":"好友通过","gift":"赠花与礼物","care":"植物养护","bloom":"花卉开花","fungi":"菌菇成熟"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS push_configuration(id INTEGER PRIMARY KEY CHECK(id=1), private_key TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS push_devices(endpoint TEXT PRIMARY KEY, player_id INTEGER NOT NULL,
+ subscription TEXT NOT NULL, categories TEXT NOT NULL, since_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS push_events(id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER,
+ category TEXT NOT NULL, mode TEXT NOT NULL, body TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS push_announcements(id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS push_observations(player_id INTEGER, mode TEXT, category TEXT, subjects TEXT NOT NULL,
+ last_sent TEXT, PRIMARY KEY(player_id,mode,category));
+CREATE TABLE IF NOT EXISTS push_delivered(endpoint TEXT,event_id INTEGER,PRIMARY KEY(endpoint,event_id));
+"""
+PROVIDERS={"fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com"}
+
+
+def utc():
+    return datetime.now(timezone.utc)
+
+
+def validate_subscription(subscription):
+    endpoint=subscription["endpoint"]
+    url=urlsplit(endpoint)
+    host=url.hostname or ""
+    if (url.scheme!="https" or url.username or url.password or url.port not in (443,None) or
+        url.fragment or len(endpoint)>4096 or not url.path.startswith("/") or
+        not (host in PROVIDERS or host.endswith(".notify.windows.com") or host.endswith(".push.apple.com"))):
+        raise ValueError("不支持此浏览器的推送服务")
+    keys=subscription["keys"]
+    for key,size in (("p256dh",65),("auth",16)):
+        raw=keys[key]
+        if not isinstance(raw,str) or len(raw)>120:
+            raise ValueError("推送订阅格式无效")
+        value=base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True)
+        if len(value)!=size:
+            raise ValueError("推送订阅格式无效")
+        if key=="p256dh":
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(),value)
+    return {"endpoint":endpoint,"keys":{"p256dh":keys["p256dh"],"auth":keys["auth"]}}
+
+
+def emit(c,pid,category,body,mode="world"):
+    if category in CATEGORIES:
+        c.execute("INSERT INTO push_events(player_id,category,mode,body,created) VALUES(?,?,?,?,?)",
+                  (pid,category,mode,body,utc().isoformat()))
+
+
+def configure(world,token,data=None):
+    from .multiplayer import require
+    with closing(world._connect()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        pid=world.browser_actor(c,token)["id"]
+        row=c.execute("SELECT private_key FROM push_configuration WHERE id=1").fetchone()
+        private=row[0] if row else None
+        if data is None:
+            public=None
+            if private:
+                key=serialization.load_pem_private_key(private.encode(),password=None)
+                raw=key.public_key().public_bytes(serialization.Encoding.X962,serialization.PublicFormat.UncompressedPoint)
+                public=base64.urlsafe_b64encode(raw).decode().rstrip("=")
+            return {"ok":True,"public_key":public,"categories":CATEGORIES,
+                    "devices":c.execute("SELECT count(*) FROM push_devices WHERE player_id=?",(pid,)).fetchone()[0]}
+        if data.get("command")=="disable_all":
+            c.execute("DELETE FROM push_devices WHERE player_id=?",(pid,))
+            return {"ok":True}
+        if data.get("command")=="disable":
+            c.execute("DELETE FROM push_devices WHERE endpoint=? AND player_id=?",(data.get("endpoint"),pid))
+            return {"ok":True}
+        require(data.get("command")=="enable" and private,"推送服务尚未启用")
+        categories=data.get("categories")
+        if not isinstance(categories,list) or any(not isinstance(k,str) or k not in CATEGORIES for k in categories):
+            raise ValueError("推送分类无效")
+        sub=validate_subscription(data["subscription"])
+        cursor=c.execute("SELECT coalesce(max(id),0) FROM push_events").fetchone()[0]
+        c.execute("""INSERT INTO push_devices VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
+            since_id=CASE WHEN player_id=excluded.player_id THEN since_id ELSE excluded.since_id END,
+            player_id=excluded.player_id,subscription=excluded.subscription,categories=excluded.categories""",
+            (sub["endpoint"],pid,json.dumps(sub),json.dumps(categories),cursor))
+        return {"ok":True}
+
+
+def observe(c,pid,mode,category,subjects):
+    now=utc()
+    old=c.execute("SELECT subjects,last_sent FROM push_observations WHERE player_id=? AND mode=? AND category=?",
+                  (pid,mode,category)).fetchone()
+    previous=set(json.loads(old["subjects"])) if old else set()
+    sent=old["last_sent"] if old else None
+    new=subjects-previous
+    if new and (not sent or category!="care" or now-datetime.fromisoformat(sent)>=timedelta(minutes=30)):
+        emit(c,pid,category,f"有 {len(subjects)} 项{CATEGORIES[category]}提醒",mode)
+        sent=now.isoformat()
+    elif new:
+        subjects=previous.intersection(subjects)
+    c.execute("""INSERT INTO push_observations VALUES(?,?,?,?,?) ON CONFLICT(player_id,mode,category)
+        DO UPDATE SET subjects=excluded.subjects,last_sent=excluded.last_sent""",
+        (pid,mode,category,json.dumps(sorted(subjects)),sent))
+
+
+def scan_garden(world,pid,categories):
+    from . import db, engine, fungi
+    with world._transaction() as (c,now),TemporaryDirectory() as folder:
+        for mode in ("world","solo"):
+            if mode=="solo" and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",(pid,)).fetchone():
+                continue
+            source=world._solo_snapshot(c,pid,folder) if mode=="solo" else nullcontext(world._load(c,now,pid,folder))
+            with source as path, (world._using(c,now,path) if mode=="world" else nullcontext()), db.connect() as local:
+                tick=engine.now_utc()
+                engine.advance_garden(local,tick)
+                plants=local.execute("SELECT id,water,stage,flower_count FROM plants WHERE alive=1 AND uprooted=0").fetchall()
+                events={
+                    "care":{str(p["id"]) for p in plants if p["water"]<25},
+                    "bloom":{str(p["id"]) for p in plants if p["stage"]=="flowering" and p["flower_count"]>0},
+                    "fungi":{f'{box["box_id"]}:{box["batch"]}' for box in fungi.boxes(local,tick,public=True) if box["stage"]=="ripe"},
+                }
+                for category,subjects in events.items():
+                    if category in categories:
+                        observe(c,pid,mode,category,subjects)
+
+
+def run_pass(world,private):
+    from . import announcements
+    from pywebpush import WebPushException, webpush
+    with closing(world._connect()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        for notice in announcements.ANNOUNCEMENTS:
+            if c.execute("INSERT OR IGNORE INTO push_announcements VALUES(?)",(notice["id"],)).rowcount:
+                emit(c,None,"announcement",notice["title"])
+        subscriptions=c.execute("""SELECT d.* FROM push_devices d JOIN players p ON p.id=d.player_id
+                                   WHERE p.account_state IN ('active','test')""").fetchall()
+    cultivation={}
+    for row in subscriptions:
+        categories=set(json.loads(row["categories"])) & {"care","bloom","fungi"}
+        if categories:
+            cultivation.setdefault(row["player_id"],set()).update(categories)
+    for pid,categories in cultivation.items():
+        scan_garden(world,pid,categories)
+    for row in subscriptions:
+        endpoint=row["endpoint"]
+        with closing(world._connect()) as c:
+            events=c.execute("""SELECT * FROM push_events e WHERE id>? AND (player_id=? OR player_id IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM push_delivered WHERE endpoint=? AND event_id=e.id)
+                ORDER BY id LIMIT 100""",(row["since_id"],row["player_id"],endpoint)).fetchall()
+        for event in events:
+            with closing(world._connect()) as c,c:
+                current=c.execute("SELECT player_id,categories FROM push_devices WHERE endpoint=?",(endpoint,)).fetchone()
+                if not current or current["player_id"]!=row["player_id"]:
+                    break
+                if event["category"] not in json.loads(current["categories"]):
+                    c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
+                    continue
+            payload={"title":CATEGORIES[event["category"]],"body":event["body"],"id":event["id"],
+                     "url":"/garden?mode="+event["mode"]}
+            try:
+                webpush(subscription_info=json.loads(row["subscription"]),data=json.dumps(payload),
+                        vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},
+                        ttl=3600,timeout=8)
+            except WebPushException as error:
+                code=error.response.status_code if error.response is not None else None
+                if code in (404,410):
+                    with closing(world._connect()) as c,c:
+                        c.execute("DELETE FROM push_devices WHERE endpoint=?",(endpoint,))
+                    break
+                continue
+            with closing(world._connect()) as c,c:
+                c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
+    with closing(world._connect()) as c,c:
+        c.execute("DELETE FROM push_events WHERE created<?",((utc()-timedelta(days=7)).isoformat(),))
+        c.execute("DELETE FROM push_delivered WHERE event_id NOT IN (SELECT id FROM push_events) OR endpoint NOT IN (SELECT endpoint FROM push_devices)")
+
+
+def worker(world):
+    from . import announcements
+    with closing(world._connect()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT private_key FROM push_configuration WHERE id=1").fetchone()
+        if row:
+            private=row[0]
+        else:
+            private=ec.generate_private_key(ec.SECP256R1()).private_bytes(
+                serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption()).decode()
+            c.execute("INSERT INTO push_configuration VALUES(1,?)",(private,))
+            c.executemany("INSERT OR IGNORE INTO push_announcements VALUES(?)",
+                          [(notice["id"],) for notice in announcements.ANNOUNCEMENTS])
+    with TemporaryDirectory() as folder:
+        key=Path(folder)/"vapid.pem"
+        key.write_text(private,encoding="ascii")
+        key.chmod(0o600)
+        while True:
+            try:
+                run_pass(world,str(key))
+            except Exception:
+                logging.getLogger(__name__).warning("Browser push delivery pass failed")
+            time.sleep(60)

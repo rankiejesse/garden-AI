@@ -56,3 +56,5 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 .plot-object.pot{border-bottom-color:var(--flower-accent,#ac8d6e)}
 .pot-canopy{grid-template-rows:repeat(var(--rows,1),minmax(0,1fr));min-height:0}
 .pot-count{z-index:1;pointer-events:none}.art-mounted{color:#436748}
+
+.push-dot{display:inline-block;width:.5em;height:.5em;background:#bb373c;border-radius:50%;margin-left:.3em;vertical-align:top}

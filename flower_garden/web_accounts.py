@@ -247,6 +247,17 @@ def register_pages(mcp, world, world_error):
         source = files("flower_garden").joinpath("human_assets", asset).read_bytes()
         return Response(source, headers=HEADERS, media_type="text/css" if asset.endswith(".css") else "text/javascript")
 
+    @mcp.custom_route("/garden-worker.js",methods=["GET"])
+    async def garden_worker(request):
+        source=files("flower_garden").joinpath("human_assets","push-worker.js").read_bytes()
+        return Response(source,headers=HEADERS,media_type="text/javascript")
+
+    @mcp.custom_route("/garden.webmanifest",methods=["GET"])
+    async def manifest(request):
+        return JSONResponse({"id":"/garden","name":"阳台花事","short_name":"阳台花事","start_url":"/garden",
+                             "scope":"/","display":"standalone","lang":"zh-CN"},
+                            media_type="application/manifest+json")
+
     @mcp.custom_route("/garden", methods=["GET"])
     async def human_garden(request):
         actor = await active_human(request)
@@ -263,13 +274,13 @@ def register_pages(mcp, world, world_error):
         return HTMLResponse(
             '<!doctype html><html lang="zh"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-            '<title>阳台花事</title><link rel="stylesheet" href="/garden-assets/garden.css">'
+            '<title>阳台花事</title><link rel="manifest" href="/garden.webmanifest"><link rel="stylesheet" href="/garden-assets/garden.css">'
             f'<div id="garden" data-mode="{mode}" data-proof="{proof}" data-profile="{actor[0]}"'
             f' data-visit="{visit}" data-tab="{requested_tab}">'
             '<p role="status">正在打开阳台…</p></div>'
             '<noscript>人类园丁页面需要 JavaScript。<a href="/play">打开基础操作</a></noscript>'
             '<script type="module" src="/garden-assets/garden.js"></script></html>', headers={**FORM_HEADERS,
-                "Content-Security-Policy": COPY_POLICY.replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("img-src data:", "img-src 'self' data: blob:") + "; connect-src 'self'"}
+                "Content-Security-Policy": COPY_POLICY.replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("img-src data:", "img-src 'self' data: blob:") + "; connect-src 'self'; worker-src 'self'; manifest-src 'self'"}
         )
 
     @mcp.custom_route("/garden-api/{task}", methods=["GET", "POST"])
@@ -288,6 +299,9 @@ def register_pages(mcp, world, world_error):
             return reply({"ok":False,"error":"账号已切换或会话已过期，请重新打开阳台。"}, 403)
         try:
             if request.method == "GET":
+                if task == "push":
+                    from .push import configure
+                    return reply(await run(configure,current,session))
                 if task == "scene":
                     return reply(await run(current.human_scene, session, mode))
                 if task == "art":
@@ -308,7 +322,7 @@ def register_pages(mcp, world, world_error):
                         raise ValueError("名录页码无效。")
                     relationship = request.query_params.get("relationship", "all")
                     roster = await run(current.list_gardens, 20, int(raw), session=session, relationship=relationship,
-                                       query=request.query_params.get("q", "").strip()[:60])
+                                       query=request.query_params.get("q", "").strip()[:60],exclude_self=True)
                     relations = await run(current.human_action, session, mode, "world_friends", {}, None)
                     return reply({**roster, "relations":relations["friends"]})
                 if task == "badges":
@@ -325,6 +339,12 @@ def register_pages(mcp, world, world_error):
             fields = json.loads(body)
             if not isinstance(fields, dict):
                 raise ValueError("提交内容无效。")
+            if task == "push":
+                from .push import configure
+                try:
+                    return reply(await run(configure,current,session,fields))
+                except (KeyError,TypeError,AttributeError):
+                    raise ValueError("推送订阅格式无效。") from None
             nonce = fields.get("nonce")
             if not isinstance(nonce,str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
                 raise ValueError("操作已过期，请重新打开。")
@@ -507,10 +527,14 @@ def register_pages(mcp, world, world_error):
         query = request.query_params.get("q", "").strip()[:60]
         garden_world = world()
         session = request.cookies.get(COOKIE)
+        recommended=None
         if session:
             try:
                 roster = await run(garden_world.list_gardens, limit, offset, session=session,
-                                   relationship=relationship, query=query)
+                                   relationship=relationship, query=query,exclude_self=True)
+                if request.query_params.get("random")=="1":
+                    recommended=(await run(garden_world.random_neighbor,session,request.query_params.get("previous"),
+                                           browser=True))["neighbor"]
             except world_error:
                 session = None
         if not session:
@@ -519,11 +543,11 @@ def register_pages(mcp, world, world_error):
         if offset and offset >= roster["total"]:
             offset = max(0, (roster["total"]-1)//limit*limit)
             roster = await run(garden_world.list_gardens, limit, offset, session=session,
-                               relationship=relationship, query=query)
+                               relationship=relationship, query=query,exclude_self=True)
         return HTMLResponse(
             render_gardeners(roster["gardens"], roster["total"], offset, limit,
                              relationship=relationship, query=query, signed_in=bool(session),
-                             human=roster.get("human_viewer", False)),
+                             human=roster.get("human_viewer", False),own=roster.get("own"),recommended=recommended),
             headers=FORM_HEADERS,
         )
 

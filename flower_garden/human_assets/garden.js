@@ -168,7 +168,7 @@ async function renderPage(){
   root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small>'+socialCounts+'</div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
-    button('设置',()=>settings())+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
+    newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
   shownPage=nextPage;
@@ -249,6 +249,67 @@ async function bell(before_id=null,history_before_id=null){
     '<h3>拨钟纪事</h3>'+data.history.map(row=>notice(row.flower_date+' · '+row.name+' · '+row.speed+' 倍')).join('')+
     (data.next_history_before_id?button('更早纪事',()=>bell(before_id,data.next_history_before_id)):''));
 }
+const pushSeenKey='garden-push-seen/'+profile;
+function seenFeature(key){
+  try{return localStorage.getItem(pushSeenKey+'/'+key)==='1';}catch{return false;}
+}
+function markFeature(key){
+  try{localStorage.setItem(pushSeenKey+'/'+key,'1');}catch{}
+}
+function newFeatureButton(label,open,key){
+  const result=button(label,control=>{markFeature(key);control.querySelector('.push-dot')?.remove();return open();});
+  return seenFeature(key)?result:result.replace('</button>','<span class="push-dot" aria-label="新功能"></span></button>');
+}
+async function pushSettings(){
+  markFeature('push');
+  const supported=isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+  if(!supported){
+    show('浏览器推送',notice('当前浏览器不支持后台推送。iPhone 或 iPad 请先将阳台添加到主屏幕，再从主屏幕打开。'));
+    return;
+  }
+  const config=await api('push');
+  if(!config.public_key){show('浏览器推送',notice('推送服务尚未就绪，请稍后再试。'));return;}
+  const worker=await navigator.serviceWorker.register('/garden-worker.js');
+  const registration=worker.active?worker:await navigator.serviceWorker.ready;
+  const subscription=await registration.pushManager.getSubscription();
+  const preferences='garden-push-categories/'+profile;
+  let selected=Object.keys(config.categories);
+  try{selected=JSON.parse(localStorage.getItem(preferences))||selected;}catch{}
+  show('浏览器推送',notice(Notification.permission==='denied'?'浏览器已拒绝通知权限，可在网站权限设置中开启。':
+    subscription?'此浏览器已授权，保存即可启用当前账号的推送。':'当前浏览器尚未订阅。')+
+    notice('此账号已有 '+config.devices+' 个设备订阅。')+
+    '<form class="stack"><fieldset><legend>要接收的通知</legend>'+Object.entries(config.categories).map(([key,label])=>
+      '<label><input type="checkbox" name="category" value="'+esc(key)+'"'+(selected.includes(key)?' checked':'')+'> '+esc(label)+'</label>').join('')+
+    '</fieldset><button type="submit" class="primary"'+(Notification.permission==='denied'?' disabled':'')+'>启用推送并保存分类</button>'+
+    '<p class="feedback" role="status"></p></form>'+
+    '<div class="row">'+button('关闭此设备推送',async()=>{
+      if(subscription){await api('push',{}, {command:'disable',endpoint:subscription.endpoint});await subscription.unsubscribe();}
+      await pushSettings();
+    },{disabled:!subscription})+button('关闭全部设备推送',async()=>{
+      await api('push',{}, {command:'disable_all'});if(subscription)await subscription.unsubscribe();await pushSettings();
+    },{disabled:!config.devices})+'</div>',sheet=>{
+      const form=sheet.querySelector('form');
+      form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        const submit=form.querySelector('button'),feedback=form.querySelector('.feedback');
+        if(submit.disabled)return;
+        submit.disabled=true;
+        try{
+          const permission=await Notification.requestPermission();
+          if(permission!=='granted'){feedback.textContent=permission==='denied'?'浏览器已拒绝通知。':'尚未授权通知。';return;}
+          const encoded=config.public_key.replaceAll('-','+').replaceAll('_','/');
+          const key=Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length/4)*4,'=')),c=>c.charCodeAt(0));
+          const target=subscription||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+          const categories=new FormData(form).getAll('category');
+          await api('push',{}, {command:'enable',subscription:target.toJSON(),categories});
+          try{localStorage.setItem(preferences,JSON.stringify(categories));}catch{}
+          await pushSettings();toast('浏览器推送已保存');
+        }catch(error){feedback.textContent=error.message||'无法启用推送。';}
+        finally{submit.disabled=false;}
+      });
+    });
+}
+
 function settings(){
   let body='<div class="row">'+link('切换账号','/accounts')+link('高级操作','/play?mode='+mode)+'</div>';
   if(mode==='solo'){
@@ -261,7 +322,7 @@ function settings(){
     body+='<p>时间：'+(state.data.speed?state.data.speed+' 倍':'暂停')+'</p><div class="row">'+[0,1,5,10].map(speed=>button(speed?speed+' 倍':'暂停',()=>simple('调整时间','set_game_speed',{speed}),{current:speed===state.data.speed})).join('')+
       button('阳台环境',environment)+'</div>';
   }
-  show('设置',body);
+  show('设置',body+'<div class="row">'+newFeatureButton('浏览器推送',()=>pushSettings(),'push')+'</div>');
 }
 root.addEventListener('click',async event=>{
   const closeButton=event.target.closest('[data-close]');
