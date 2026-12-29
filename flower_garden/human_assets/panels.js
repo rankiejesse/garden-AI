@@ -142,7 +142,7 @@ export function useProduct(g,p){
   if(p.kind==='water_tank')return g.simple('安装水箱','install_water_tank',{item_id:p.id});
   if(p.kind==='drip_kit')return installDrip(g);
   if(p.id==='seedling_tray')return g.simple('摆放育苗盘','create_seedling_tray',{});
-  if(p.kind==='bee_sugar')return g.simple('喂蜜蜂','feed_bees',{});
+  if(p.kind==='bee_sugar')return feedBees(g);
   if(p.kind==='nutrient'||p.kind==='treatment'){
     const targets=d.plants.filter(pl=>pl.alive&&(p.kind!=='treatment'||pl.problems.some(issue=>p.treats?.includes(issue.id))));
     if(!targets.length)return g.show(p.name,g.notice('当前没有适用的植株。'));
@@ -368,6 +368,18 @@ function installDrip(g){
     g.field('连接水箱',g.select('tank',tanks.map(t=>[t.id,t.name+' · '+g.num(t.water_ml/1000)+' L']))),
     'install_drip',v=>({pot_id:Number(v.pot),tank_id:Number(v.tank)}));
 }
+function feedBees(g,onSuccess){
+  const {bees,stock}=g.state.data;
+  const hive=bees.hive;
+  const owned=stock.bee_sugar||0;
+  const capacity=hive?.sugar_feed_capacity||0;
+  const max=Math.min(owned,capacity);
+  if(!max)return g.show('喂蜜蜂',g.notice(!hive?.active?'需要一个活跃的蜂群。':
+    !capacity?'再喂一份会超过 30 花历日的储备上限。':'库存里没有养蜂糖。'));
+  g.form('喂蜜蜂',g.notice('库存 '+g.num(owned)+' 份 · 每份续 5 花历日 · 最多储备 30 花历日')+
+    g.field('份数',g.number('quantity',1,1,max)), 'feed_bees',v=>({quantity:Number(v.quantity)}),{onSuccess});
+}
+
 export function equipment(g,only){
   const d=g.state.data,hive=d.bees.hive;
   const candidates=d.plants.filter(p=>p.alive&&p.stage!=='flowering');
@@ -392,7 +404,7 @@ export function equipment(g,only){
     (d.speed===0?' · 花历已暂停':'')):'';
   const bees=card(g,'蜂箱',g.notice(hive?(hive.stored?'蜂箱已收纳':hive.active?'蜂群在园':'蜂群已离开')+' · 养蜂糖还剩 '+g.num(hive.sugar_remaining_hours)+' 花历小时':'尚未安装蜂箱')+
     honey+
-    '<div class="row">'+g.button('喂蜜蜂',()=>g.simple('喂蜜蜂','feed_bees',{}),{disabled:!hive})+
+    '<div class="row">'+g.button('喂蜜蜂',()=>feedBees(g,()=>equipment(g)),{disabled:!hive?.active})+
     g.button(hive?.stored?'重新摆放蜂箱':'移动蜂箱',()=>g.place('move_beehive'),{disabled:!hive})+
     g.button('捕捉蜜蜂',()=>g.simple('捕捉蜜蜂','capture_bee',{}))+
     g.button('重新引蜂',()=>g.simple('重新引蜂','restart_beehive',{}),{disabled:!hive||hive.active})+

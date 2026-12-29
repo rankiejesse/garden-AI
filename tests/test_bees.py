@@ -99,16 +99,37 @@ def test_sugar_five_days_and_departure(garden):
     assert r["hive"]["departed_at"] is not None
     assert not server.feed_bees()["ok"]
 
-def test_sugar_renewal_and_never_stack(garden):
+def test_sugar_renewal_batch_capacity_and_no_partial_deduction(garden):
     install()
-    assert server.buy_item("bee_sugar",2)["ok"]
+    assert server.buy_item("bee_sugar",8)["ok"]
+    initial=engine.parse_dt(state()["hive"]["sugar_until"])
+    result=server.feed_bees(4)
+    assert result["sugar_used"]==4
+    assert engine.parse_dt(result["sugar_until"])==initial+timedelta(days=20)
+    assert not server.feed_bees(2)["ok"]
+    for invalid in (0,-1,True,1.5):
+        assert not server.feed_bees(invalid)["ok"]
+    assert server.feed_bees()["sugar_feed_capacity"]==0
     assert not server.feed_bees()["ok"]
+    assert next(row["quantity"] for row in server.get_inventory() if row["item_id"]=="bee_sugar")==3
+    assert state()["hive"]["sugar_remaining_hours"]==720
     garden[0]+=timedelta(days=5)
     assert server.feed_bees()["ok"]
-    assert not server.feed_bees()["ok"]
     garden[0]+=timedelta(days=5)
     assert state()["raised_bees"]==2
     assert state()["hive"]["produced_total"]==2
+    assert state()["honey"]==[]
+
+
+def test_sugar_renewal_after_expiry_starts_from_current_time(garden):
+    bloom_fixture()
+    install(sugar=False)
+    assert server.buy_item("bee_sugar",2)["ok"]
+    assert server.feed_bees()["ok"]
+    garden[0]+=timedelta(days=5,hours=1)
+    result=server.feed_bees()
+    assert result["ok"]
+    assert engine.parse_dt(result["hive"]["sugar_until"])==garden[0]+timedelta(days=5)
 
 def test_nectar_only_and_harvested_stems_do_not_feed(garden):
     pid,_=bloom_fixture()

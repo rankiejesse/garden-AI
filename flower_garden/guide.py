@@ -84,7 +84,7 @@ TOPICS = (
           ("get_propagation_status","propagate_plant","cross_flowers","plant_seasonal","color_guide"),
           ("get_propagation_status",{"plant_id":1}), snapshot="plants"),
     Topic("bees", "蜜蜂与蜂蜜", "养蜂、采蜜与许愿", "买蜂箱后找空位安装，观察蜂群和花蜜。缺少花蜜时喂糖，离群后按需用蜂王重建。",
-          "蜂箱需要摆放位置。养蜂与许愿前可查蜂群及可用蜜蜂。",
+          "蜂箱需先摆放。feed_bees 可提前批量续糖，默认1份，每份6花币续5花历日，最多储备30花历日。联机好友每次可帮喂1份，遵守相同上限。",
           "有盛开花朵时，每花历小时按 1 + 0.1 × min(养殖蜜蜂数、开放花朵数减 1、10) 累加进度。满 120 产一罐，余量保留。断蜜会清空未满进度，糖只能维持蜂群。",
           "野外捕捉的蜜蜂不增加产蜜倍率。许愿消耗养殖蜂时倍率立即更新。蜂蜜品种按各花种贡献的进度加权。get_bee_status 可查倍率、进度及下一罐预计时间。",
           ("install_beehive","move_beehive","get_bee_status","feed_bees","restart_beehive","capture_bee","get_bee_wish_options","use_bee","get_honey_catalog","sell_honey"),

@@ -155,6 +155,9 @@ function visitorObject(g,d,object){
       g.button(limits.already_picked_fungus?'摘菌冷却中':'摘一个菌菇',()=>g.simple('摘一个菌菇','world_steal_fungus',{target_id,box_id:object.id},{confirm:'确认摘菌',note:'每两花历日可摘一个菌菇，和摘花分别计次。'}),{disabled:!friends||!box?.harvestable||limits.already_picked_fungus})+
       (!friends?g.notice('成为好友后可以互助。'):''));
   }else{
-    g.show('邻居的蜂箱',g.button(limits.fed?'刚帮过忙':'帮忙喂蜂',()=>g.simple('帮忙喂蜂','world_feed_friend',{target_id},{note:'符合条件时，消耗自己背包中的一份养蜂糖。'}),{disabled:!friends||!d.bees_active||limits.fed}));
+    const canTopUp=d.bee_sugar_feed_capacity>0;
+    g.show('邻居的蜂箱',g.button(d.bees_active&&!canTopUp?'续糖会超过上限':'帮忙喂蜂',
+      ()=>g.simple('帮忙喂蜂','world_feed_friend',{target_id},{note:'消耗自己背包中 1 份养蜂糖，给好友续 5 花历日。最多储备 30 花历日。'}),
+      {disabled:!friends||!d.bees_active||!canTopUp}));
   }
 }

@@ -962,7 +962,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
             if private_speed==0:
                 estimate += " · 花历已暂停"
             parts.append(f'<article><b>{hive_label}</b><p>蜂箱 {location} · 40×40cm</p>'
-                         f'<p>糖剩余 {h["sugar_remaining_hours"]:g} 花历小时</p>'
+                         f'<p>糖剩余 {h["sugar_remaining_hours"]:g} 花历小时 · 可续 {h["sugar_feed_capacity"]} 份</p>'
                          f'<p>产蜜 {h["honey_multiplier"]:g} 倍 · {h["open_flowers"]} 朵盛开 · 进度 {h["honey_hours"]:g}/{h["honey_cycle_hours"]} · 已产 {h["honey_produced_total"]} 罐</p>'
                          f'<p>{estimate}</p></article>')
         for honey in apiary["honey"]:

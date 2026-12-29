@@ -1017,7 +1017,9 @@ class World:
                 self._save(c,target_id,p)
                 self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
-                            bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
+                            bees_active=bool(hive["hive"] and hive["hive"]["active"]),
+                            bee_sugar_feed_capacity=hive["hive"]["sugar_feed_capacity"] if hive["hive"] else 0,
+                            has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
                             **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
             return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
 
@@ -1316,16 +1318,12 @@ class World:
                         result=dict(ok=True,plant_id=plant_id,water_ml=round(amount,2),water=round(float(p['water'])+amount*solo.irrigation.WATER_PER_ML,2))
                 else:
                     own=self._load(c,now,pid,folder)
-                    with self._using(c,now,own),db.connect() as local:
-                        require(local.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='bee_sugar' AND quantity>=1").rowcount==1,'你的糖库存不足')
-                    with self._using(c,now,target):
-                        with db.connect() as local:
-                            local.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES('bee_sugar',0)")
-                            local.execute("UPDATE inventory SET quantity=quantity+1 WHERE item_id='bee_sugar'")
-                        result=solo.feed_bees();require(result.get('ok'),result.get('error','无法喂蜂'))
+                    # Both files are isolated snapshots saved together in the world transaction.
+                    with db.using_database(own),db.connect() as stock:
+                        with self._using(c,now,target),db.connect() as local:
+                            result=bees.renew_sugar(local,now,1,stock_conn=stock)
+                            require(result["ok"],result.get("error","无法喂蜂"))
                     self._save(c,pid,own)
-                    # No private target stocks/balance in a helper response.
-                    result=dict(ok=True,sugar_used=1,sugar_until=result['hive']['sugar_until'])
                 self._save(c,target_id,target);self._log(c,now,pid,target_id,kind,plant_id,result);return result
             return self._once(c,pid,request_id,json_safe([kind,target_id,plant_id]),execute)
 
@@ -1798,7 +1796,7 @@ def world_water_friend(player_key:str,target_id:str|int,plant_id:int,request_id:
 
 @mcp.tool()
 def world_feed_friend(player_key:str,target_id:str|int,request_id:str|None=None)->dict:
-    """用自己一份糖帮好友续蜂5游戏日；对方有有效糖或无蜂群不会扣糖。"""
+    """消耗自己1份糖，帮好友提前续5花历日；超过30花历日储备或无活跃蜂群时不扣糖。"""
     return response(world().help,player_key,target_id,'feed',None,request_id)
 
 @mcp.tool()

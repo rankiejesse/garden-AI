@@ -113,7 +113,7 @@ async function perform(action,args,request=nonce(),onSuccess) {
         visit.interaction.already_picked_fungus=true;
       }
       if(action==='world_mist_fungus_friend')visit.interaction.misted.push(args.box_id);
-      if(action==='world_feed_friend')visit.interaction.fed=true;
+      if(action==='world_feed_friend')visit.bee_sugar_feed_capacity=result.sugar_feed_capacity;
     }
     await refresh();
     toast('操作完成');

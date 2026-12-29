@@ -655,22 +655,13 @@ def sell_honey(honey_type: str,quantity: int=1) -> dict:
 
 
 @mcp.tool()
-def feed_bees() -> dict:
-    """使用一份商店糖，蜂群续食5游戏日；糖仍有效时不扣第二份。"""
-    from .engine import parse_dt
+def feed_bees(quantity: int = 1) -> dict:
+    """提前或批量喂糖。默认1份，每份续5花历日，最多储备30花历日。超过上限或库存不足时整笔拒绝。"""
     now=now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        advance_garden(c,now)
-        h=bees.active_hive(c)
-        if not h:return {"ok":False,"error":"无活跃蜂群；先安装或重新引入"}
-        if h["sugar_until"] and now<parse_dt(h["sugar_until"]):
-            return {"ok":False,"error":"上次喂糖仍有效，无需重复喂养","sugar_until":h["sugar_until"]}
-        if not _consume_bee_item(c,"bee_sugar"):
-            return {"ok":False,"error":"糖库存不足，请先购买 bee_sugar"}
-        until=(now+timedelta(hours=bees.FOOD_HOURS)).isoformat()
-        c.execute("UPDATE bee_hive SET sugar_until=? WHERE id=1",(until,))
-        return {"ok":True,**bees.status(c,now)}
+        result=bees.renew_sugar(c,now,quantity)
+        return {**result,**bees.status(c,now)} if result["ok"] else result
 
 
 @mcp.tool()

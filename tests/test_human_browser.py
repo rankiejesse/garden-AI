@@ -129,6 +129,7 @@ def test_human_apiary_shows_rate_and_recalculates_after_wish(live_garden,tmp_pat
         world._save(connection, int(pid)+1, path)
     action("buy_item", item_id="beehive")
     action("install_beehive", x_cm=70, y_cm=0)
+    action("buy_item", item_id="bee_sugar", quantity=2)
     with playwright.sync_playwright() as run:
         browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
         page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True)
@@ -138,6 +139,10 @@ def test_human_apiary_shows_rate_and_recalculates_after_wish(live_garden,tmp_pat
         page.get_by_role("button",name="设备",exact=True).click()
         page.get_by_text("产蜜 1.8 倍",exact=False).wait_for()
         page.get_by_text("下一罐约",exact=False).wait_for()
+        page.get_by_role("button",name="喂蜜蜂",exact=True).click()
+        page.get_by_label("份数").fill("2")
+        page.get_by_role("button",name="喂蜜蜂",exact=True).click()
+        page.get_by_text("养蜂糖还剩 240 花历小时",exact=False).wait_for()
         page.get_by_role("button",name="许愿",exact=True).click()
         page.get_by_label("未开花植株").select_option(str(flowers[1]))
         page.get_by_role("button",name="查看花色代号").click()

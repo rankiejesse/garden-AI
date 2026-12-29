@@ -22,7 +22,7 @@ GROUPS = {
     "water_tank": ("储存滴灌用水", ("install_water_tank", "refill_water_tank", "get_irrigation_status", "remove_equipment"), "向连接的滴灌装置供水", "容量有限，连接滴灌时须先解除连接才可回收", "每个水箱一件，补水按毫升"),
     "drip_kit": ("自动滴灌", ("install_drip", "configure_drip", "get_irrigation_status", "remove_equipment"), "湿度低于阈值时自动补水", "须有水箱，使用期五个花历月", "每盆一套"),
     "beehive": ("建立蜂群", ("install_beehive", "move_beehive", "get_bee_status"), "让蜜蜂采蜜、积累蜂蜜", "每园一个，须放在不重叠的位置", "每园一箱"),
-    "bee_sugar": ("喂养蜂群", ("feed_bees",), "在缺少花蜜时维持蜂群", "每份供五个游戏日", "每次一份"),
+    "bee_sugar": ("喂养蜂群", ("feed_bees",), "每份续五个花历日，可提前续喂", "须有活跃蜂群，最多储备30花历日；糖不参与产蜜", "按所选整数份数扣除"),
     "bee_queen": ("重建蜂群", ("restart_beehive",), "在已有蜂箱中恢复蜂群", "只用于离群后的蜂箱", "每次一只"),
     "trap": ("捕捉蕈蚊成虫", ("install_sticky_trap", "get_pot_equipment", "remove_equipment"), "降低盆内新发蕈蚊风险", "同盆不叠加，七个花历日后失效", "每包10片，每盆一片"),
     "amendment": ("改良盆土", ("amend_soil",), "提高排水与通气", "最多占盆土体积的20%，不够空间时不能添加", "按升"),

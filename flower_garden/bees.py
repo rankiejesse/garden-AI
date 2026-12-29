@@ -11,6 +11,7 @@ HIVE_ITEM = {"name":"蜂箱（含蜂王与首群蜜蜂）","kind":"beehive","pri
 QUEEN_ITEM = {"name":"蜂王（重建蜂群）","kind":"bee_queen","price":40,"unit":"只"}
 SUGAR_ITEM = {"name":"养蜂糖（5游戏日）","kind":"bee_sugar","price":6,"unit":"份"}
 FOOD_HOURS = 5 * 24
+SUGAR_MAX_HOURS = 30 * 24
 HONEY_HOURS = 120
 CAPTURE_CHANCE = .30
 QUEEN_GIVEN_CAPTURE = .10
@@ -54,6 +55,36 @@ def available(conn):
 def active_hive(conn):
     return available(conn) and conn.execute(
         "SELECT * FROM bee_hive WHERE id=1 AND active=1 AND stored=0 AND x_cm IS NOT NULL AND y_cm IS NOT NULL").fetchone()
+
+
+def sugar_feed_capacity(now, until):
+    remaining = max(timedelta(), until-now) if until else timedelta()
+    return max(0, (timedelta(hours=SUGAR_MAX_HOURS)-remaining)//timedelta(hours=FOOD_HOURS))
+
+
+def renew_sugar(conn, now, quantity, *, stock_conn=None):
+    from .engine import advance_garden, parse_dt
+
+    if type(quantity) is not int or quantity < 1:
+        return {"ok":False,"error":"喂糖份数须为正整数"}
+    advance_garden(conn, now)
+    hive = active_hive(conn)
+    if not hive:
+        return {"ok":False,"error":"无活跃蜂群；先安装或重新引入"}
+    until = parse_dt(hive["sugar_until"]) if hive["sugar_until"] else None
+    capacity = sugar_feed_capacity(now, until)
+    if quantity > capacity:
+        return {"ok":False,"error":f"最多储备30花历日的糖，目前最多可续{capacity}份",
+                "sugar_feed_capacity":capacity}
+    source = conn if stock_conn is None else stock_conn
+    used = source.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='bee_sugar' AND quantity>=?",
+                          (quantity, quantity)).rowcount
+    if not used:
+        return {"ok":False,"error":"糖库存不足，请先购买养蜂糖"}
+    expiry = (max(now, until) if until else now) + timedelta(hours=FOOD_HOURS*quantity)
+    conn.execute("UPDATE bee_hive SET sugar_until=? WHERE id=1",(expiry.isoformat(),))
+    return {"ok":True,"sugar_used":quantity,"sugar_until":expiry.isoformat(),
+            "sugar_feed_capacity":sugar_feed_capacity(now, expiry)}
 
 
 def hive_position(conn):
@@ -272,6 +303,8 @@ def status(conn,now):
         hive={"active":bool(h["active"] and not h["stored"]),"stored":bool(h["stored"]),"installed_at":h["installed_at"],
               "last_checked_at":h["last_checked_at"],"departed_at":h["departed_at"],
               "sugar_until":h["sugar_until"],"sugar_remaining_hours":round(max(0,(until-now).total_seconds()/3600),2) if until else 0,
+              "sugar_feed_capacity":sugar_feed_capacity(now,until) if in_service else 0,
+              "sugar_max_hours":SUGAR_MAX_HOURS,
               "fed_hours":h["fed_hours"],"hours_to_next_bee":FOOD_HOURS-h["fed_hours"] if h["active"] else None,
               "produced_total":h["produced_total"],"queen_present":bool(h["active"]),
               "x_cm":h["x_cm"],"y_cm":h["y_cm"],"footprint_cm2":HIVE_WIDTH_CM**2,

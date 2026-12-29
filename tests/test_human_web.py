@@ -34,6 +34,48 @@ def test_mcp_growth_previews_match_human_shop(garden, mode):
     assert products["fungus_bag_fly_agaric"] == next(p["growth_preview"] for p in fungi if p["species_id"] == "fly_agaric")
 
 
+def test_mcp_feed_bees_routes_quantity_and_default_to_selected_balcony(garden):
+    world, _ = garden
+    _, key, _ = world.open_browser_account("两座蜂园", "sample-password")
+    for mode in ("world","solo"):
+        world.active_balcony(key,mode)
+        for item_id, quantity in (("beehive",1),("bee_sugar",4)):
+            assert mp.garden_call("buy_item", {"item_id":item_id,"quantity":quantity}, player_key=key)["ok"]
+        assert mp.garden_call("install_beehive", player_key=key)["ok"]
+        args={"quantity":2} if mode=="world" else None
+        result=mp.garden_call("feed_bees", args, player_key=key)
+        assert result["sugar_used"]==(2 if mode=="world" else 1)
+        assert result["hive"]["sugar_remaining_hours"]==(360 if mode=="world" else 240)
+    world.active_balcony(key,"world")
+    assert mp.garden_call("get_bee_status", player_key=key)["hive"]["sugar_feed_capacity"]==3
+
+
+def test_friend_can_top_up_existing_sugar_without_changing_recipient_stock(garden):
+    from datetime import timedelta
+
+    world, _ = garden
+    _, owner, recipient = world.open_browser_account("养蜂园丁", "sample-password")
+    _, helper, _ = world.open_browser_account("送糖园丁", "sample-password")
+    world.friendship(helper, recipient)
+    helper_id=world.friends(owner)["friends"][0]["player_id"]
+    world.friendship(owner, helper_id, "accept")
+    assert world.call(owner, "buy_item", {"item_id":"beehive"})["ok"]
+    assert world.call(owner, "buy_item", {"item_id":"bee_sugar","quantity":5})["ok"]
+    assert world.call(owner, "install_beehive")["ok"]
+    original=mp.garden_call("feed_bees", {"quantity":4}, player_key=owner)
+    assert original["hive"]["sugar_feed_capacity"]==1
+    assert world.call(helper, "buy_item", {"item_id":"bee_sugar","quantity":2})["ok"]
+    args={"target_id":recipient}
+    topped=mp.garden_call("world_feed_friend", args, request_id="top-up", player_key=helper)
+    assert topped["sugar_used"]==1 and topped["sugar_feed_capacity"]==0
+    assert mp.engine.parse_dt(topped["sugar_until"])==mp.engine.parse_dt(original["sugar_until"])+timedelta(days=5)
+    assert mp.garden_call("world_feed_friend", args, request_id="top-up", player_key=helper)==topped
+    assert not mp.garden_call("world_feed_friend", args, player_key=helper)["ok"]
+    assert next(i["quantity"] for i in world.call(helper,"get_inventory") if i["item_id"]=="bee_sugar")==1
+    assert not any(i["item_id"]=="bee_sugar" for i in world.call(owner,"get_inventory"))
+    assert world.call(owner,"get_bee_status")["hive"]["sugar_until"]==topped["sugar_until"]
+
+
 def test_human_registers_plays_and_keeps_ai_readonly(garden):
     world, client = garden
     ai_session, link, ai = world.open_browser_account("联机小机", "sample-password")
