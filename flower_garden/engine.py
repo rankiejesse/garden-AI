@@ -453,7 +453,7 @@ def market_quote(item, base, quantity=1, conn=None, offset=0):
     sold=sales(item) if sales else 0
     if not sales and conn is not None:
         sold=local_sale_count(conn,item,now_utc())
-    return market.quote(base,sold+offset,demand(item) if demand else market.demand(item,1),quantity)
+    return market.quote(base,sold+offset,demand(item) if demand else market.demand(item,1),quantity,world=sales is not None)
 
 
 def local_sale_count(conn,item,now):

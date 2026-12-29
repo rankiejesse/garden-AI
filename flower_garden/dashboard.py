@@ -369,13 +369,13 @@ def render_market(market,kind="",query=""):
         f'<article><b>{escape(item["name"])}</b>'
         f'<small class="social-counts" style="color:#835626">{item["market_price"]:g} 花币</small>'
         f'<small class="social-counts">基础 {item["base_price"]:g} · 涨跌 {item["change_pct"]:+g}%</small>'
-        f'<small class="social-counts">近七花历日售出 {item["sold_last_7_days"]} / 需求 {item["demand_capacity"]}</small></article>'
+        f'<small class="social-counts">近{market["window_flower_days"]}花历日售出 {item["sold_last_15_days"]} / 需求 {item["demand_capacity"]}</small></article>'
         for item in market["items"]
         if (not kind or item["item_id"].startswith(kind+":")) and query.casefold() in item["name"].casefold()
     )
     search=(f'<form action="/market"><input type="hidden" name="kind" value="{escape(kind)}">'
             f'<input name="q" aria-label="搜索行情" placeholder="搜索行情" value="{escape(query)}"><button>搜索</button></form>')
-    return badge_page("世界市场",f'<nav class="balcony-switch">{filters}</nav>{search}<section class="shop-grid">{rows or "没有符合条件的商品。"}</section>',
+    return badge_page("世界市场",f'<p>联机价格范围为基价的55%至130%。</p><nav class="balcony-switch">{filters}</nav>{search}<section class="shop-grid">{rows or "没有符合条件的商品。"}</section>',
                       hero_link='<a class="hero-link" href="/">返回阳台</a>')
 
 

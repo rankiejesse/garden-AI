@@ -84,11 +84,12 @@ export async function market(g){
   const types=[['','全部'],['flower','鲜花'],['fungus','菌菇'],['honey','蜂蜜']];
   const panel=(kind,query='')=>g.show(solo?'单机行情':'世界市场','<div class="filters">'+types.map(([key,title])=>
     g.button(title,()=>panel(key,query),{current:kind===key})).join('')+'</div>'+
+    (solo?'':g.notice('联机价格范围为基价的55%至130%。'))+
     '<form class="row market-search"><input aria-label="搜索行情" placeholder="搜索行情" value="'+g.esc(query)+'"><button>搜索</button></form>'+
     '<div class="cards">'+(info.items.filter(p=>(!kind||p.item_id.startsWith(kind+':'))&&p.name.includes(query))
       .map(p=>card(g,p.name,'<small class="compact-price">'+g.num(p.market_price)+' 花币</small>'+
         '<small class="quiet-meta">基础 '+g.num(p.base_price)+' · 涨跌 '+(p.change_pct>0?'+':'')+g.num(p.change_pct)+'%</small>'+
-        '<small class="quiet-meta">近七花历日售出 '+g.num(p.sold_last_7_days)+' · 需求 '+g.num(p.demand_capacity)+'</small>')).join('')||g.notice('没有符合条件的商品。'))+'</div>',sheet=>{
+        '<small class="quiet-meta">近'+(solo?7:info.window_flower_days)+'花历日售出 '+g.num(solo?p.sold_last_7_days:p.sold_last_15_days)+' · 需求 '+g.num(p.demand_capacity)+'</small>')).join('')||g.notice('没有符合条件的商品。'))+'</div>',sheet=>{
     sheet.querySelector('.market-search').addEventListener('submit',event=>{
       event.preventDefault();panel(kind,event.currentTarget.querySelector('input').value.trim());
     });

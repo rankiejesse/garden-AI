@@ -354,7 +354,7 @@ def result_screen(mode, action, result):
                 + (f'<ul class="play-list">{rows}</ul>' if rows else "<p>库存还是空的。</p>") + '</article>')
     if action == "world_market":
         rows = "".join(f'<li><b>{escape(item["name"])}</b> · {item["market_price"]:g} 花币'
-                       f'<small>近七个花历日售出 {item["sold_last_7_days"]:g} 件</small></li>'
+                       f'<small>近{result["window_flower_days"]}个花历日售出 {item["sold_last_15_days"]:g} 件</small></li>'
                        for item in result.get("items", []))
         return (play_header(mode) + '<article class="play-panel"><h1>世界市场</h1>'
                 f'<ul class="play-list">{rows}</ul></article>')

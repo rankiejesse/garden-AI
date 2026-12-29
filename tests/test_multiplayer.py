@@ -222,7 +222,8 @@ class Multiplayer(unittest.TestCase):
             self.assertNotIn("<span>来访</span>", inbox)
             self.assertIn('<details class="announcement">', inbox)
             self.assertIn('<a class="hero-link" href="/announcements">历史公告</a>', inbox)
-            self.assertIn("https://github.com/rankiejesse/garden-AI", inbox)
+            self.assertIn('置顶公告</small> 黄金钟与新版世界市场', inbox)
+            self.assertIn('近十五花历日实际销量', inbox)
             archive = client.get("/announcements")
             self.assertEqual(archive.status_code, 200)
             self.assertIn("近期更新与问题反馈", archive.text)
@@ -634,7 +635,7 @@ class Multiplayer(unittest.TestCase):
         self.real+=timedelta(minutes=289) # seller is offline; world market settles upon any request
         self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],1)
         self.call(2,'get_warehouse');self.call(2,'get_warehouse')
-        after=next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold');self.assertEqual(after['sold_last_7_days'],1);self.assertLess(after['market_price'],before['market_price'])
+        after=next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold');self.assertEqual(after['sold_last_7_days'],1);self.assertLessEqual(after['market_price'],before['market_price'])
         self.real+=timedelta(minutes=288*8);self.assertEqual(next(x for x in self.w.market()['items'] if x['item_id']=='flower:marigold')['sold_last_7_days'],0)
     def test_public_ids_names_and_friend_permissions(self):
         self.assertEqual([x['player_id'] for x in (self.a,self.b,self.c)],['0000','0001','0002'])

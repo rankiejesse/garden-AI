@@ -121,7 +121,7 @@ def test_fungus_market_and_separate_theft_cooldowns(tmp_path):
     assert world.call(ai,"sell_fungi",{"harvest_id":result["harvest_id"]})["ok"]
     prices={row["item_id"]:row for row in world.market()["items"]}
     assert prices["fungus:fly_agaric"]["sold_last_7_days"]==1
-    assert 2.9<=prices["fungus:fly_agaric"]["market_price"]<=3
+    assert prices["fungus:fly_agaric"]["market_price"]==2.6
     assert prices["fungus:glow_mycena"]["sold_last_7_days"]==0
 
 

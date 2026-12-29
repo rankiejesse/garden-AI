@@ -274,8 +274,8 @@ class World:
         a,b=sorted((pid,target_id))
         require(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone(),'仅互为好友才能进行此操作')
 
-    def _count(self,c,now,item):
-        return c.execute("SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE seller IN (SELECT id FROM players WHERE account_state='active') AND item=? AND sold_at>? AND sold_at<=?",(item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
+    def _count(self,c,now,item,days=pricing.WORLD_WINDOW_DAYS):
+        return c.execute("SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE seller IN (SELECT id FROM players WHERE account_state='active') AND item=? AND sold_at>? AND sold_at<=?",(item,(now-timedelta(days=days)).isoformat(),now.isoformat())).fetchone()[0]
 
     def _market_active(self,c):
         real=self.real_clock()
@@ -290,7 +290,7 @@ class World:
         real=engine.WORLD_REAL_NOW.set(self.real_clock())
         inverse=engine.WORLD_REAL_AT.set(lambda tick:self._real_at(c,tick))
         active=self._market_active(c)
-        d=engine.WORLD_DEMAND.set(lambda item:pricing.demand(item,active))
+        d=engine.WORLD_DEMAND.set(lambda item:pricing.demand(item,active,world=True))
         m=engine.WORLD_SALES.set(lambda item:self._count(c,now,item))
         try:
             with db.using_database(path):
@@ -1542,8 +1542,8 @@ class World:
     def market(self):
         with self._transaction() as (c,now):
             active=self._market_active(c)
-            items=pricing.rows(lambda item:self._count(c,now,item),active)
-            return dict(ok=True,window_flower_days=7,minimum_multiplier=.55,maximum_multiplier=1.5,
+            items=pricing.rows(lambda item:self._count(c,now,item),active,legacy_count=lambda item:self._count(c,now,item,7))
+            return dict(ok=True,window_flower_days=pricing.WORLD_WINDOW_DAYS,minimum_multiplier=.55,maximum_multiplier=1+pricing.WORLD_PREMIUM,
                         active_gardeners=active,items=items,calendar=world_result(now,self._speed(c)))
 
 
@@ -1757,7 +1757,7 @@ def world_bell_message(player_key:str,body:str,request_id:str|None=None)->dict:
 
 @mcp.tool()
 def world_market()->dict:
-    """全服花材、蜂蜜最近七个花历日实际销量和价格；销量越多折价，最低55%。"""
+    """联机鲜花、菌菇、蜂蜜行情。定价采用 sold_last_15_days，价格范围55%至130%；sold_last_7_days 保留原7日销量供旧客户端使用。"""
     return world().market()
 
 

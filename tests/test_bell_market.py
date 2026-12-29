@@ -92,3 +92,37 @@ def test_solo_market_sales_are_isolated(tmp_path):
     solo=world.solo_call(key,"get_market_prices")
     assert next(row for row in solo["items"] if row["item_id"]=="honey:wildflower")["sold_last_7_days"]==5
     assert next(row for row in world.market()["items"] if row["item_id"]=="honey:wildflower")["sold_last_7_days"]==0
+
+
+def test_world_market_uses_old_sales_and_new_curve(tmp_path):
+    real=lambda:datetime(2026,7,1,tzinfo=timezone.utc)
+    path=tmp_path/"market.sqlite3"
+    world=mp.World(path,real)
+    key=world.register("老花商")["player_key"]
+    item="honey:wildflower"
+    with world._transaction() as (c,now):
+        # Old-format sales are counted without migrating or rewriting their rows.
+        for ref,age,qty in ((1,timedelta(days=15),50),(2,timedelta(days=15,seconds=-1),3),
+                            (3,timedelta(days=8),4),(4,timedelta(days=2),2)):
+            c.execute("""INSERT INTO market_sales(seller,source,ref,item,qty,sold_at)
+                VALUES(1,'honey',?,?,?,?)""",(100+ref,item,qty,(now-age).isoformat()))
+        local_path=world._load(c,now,1,tmp_path)
+        with db.using_database(local_path),db.connect() as local:
+            local.execute("INSERT INTO bee_honey_stock VALUES('wildflower',40,40)")
+        world._save(c,1,local_path)
+    world=mp.World(path,real)
+    rows=world.market()
+    entry=next(row for row in rows["items"] if row["item_id"]==item)
+    assert rows["window_flower_days"]==15 and rows["maximum_multiplier"]==1.3
+    assert (entry["sold_last_7_days"],entry["sold_last_15_days"])==(2,9)
+    demand=market.demand(item,1,world=True)
+    assert demand==round(1.5*market.demand(item,1))
+    assert market.demand(item,0,world=True)==18
+    assert market.multiplier(0,demand,world=True)==1.3
+    assert market.multiplier(demand,demand,world=True)==1
+    assert .55<market.multiplier(demand*2,demand,world=True)<1
+    estimate=world.call(key,"quote_honey",{"honey_type":"wildflower","quantity":20})
+    sale=world.call(key,"sell_honey",{"honey_type":"wildflower","quantity":20})
+    assert estimate["estimated_revenue"]==sale["revenue"]==market.quote(10,9,demand,20,world=True)
+    after=next(row for row in world.market()["items"] if row["item_id"]==item)
+    assert after["sold_last_15_days"]==29 and after["sold_last_7_days"]==22
