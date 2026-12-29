@@ -97,6 +97,57 @@ def test_friend_request_badges_survive_read_until_handled(live_garden):
         browser.close()
 
 
+def test_human_apiary_shows_rate_and_recalculates_after_wish(live_garden,tmp_path):
+    from flower_garden import db
+
+    base, world = live_garden
+    session, _, pid = world.open_browser_account("观蜂园丁", "example-password", human=True)
+    with world._transaction() as (connection, now):
+        path = world._load(connection, now, int(pid)+1, tmp_path)
+        with db.using_database(path), db.connect() as local:
+            local.execute("UPDATE account SET coins=1000")
+        world._save(connection, int(pid)+1, path)
+
+    def action(name, **args):
+        result=world.human_action(session, "world", name, args, None)
+        assert result["ok"], result
+        return result
+
+    flowers=[]
+    for x in (0, 25):
+        action("buy_item", item_id="pot_small")
+        pot=action("create_pot", item_id="pot_small", x_cm=x, y_cm=0)["pot_id"]
+        action("buy_item", item_id="soil_basic", quantity=2)
+        action("fill_pot", pot_id=pot, soil_l=2)
+        action("buy_item", item_id="seed_marigold")
+        flowers.append(action("plant_seed", species_id="marigold", pot_id=pot)["plant_id"])
+    with world._transaction() as (connection, now):
+        path=world._load(connection, now, int(pid)+1, tmp_path)
+        with db.using_database(path), db.connect() as local:
+            local.execute("UPDATE plants SET stage='flowering',flower_count=9,age_hours=240 WHERE id=?", (flowers[0],))
+            local.execute("INSERT OR REPLACE INTO bee_stock(id,raised_bees,wild_bees) VALUES(1,8,20)")
+        world._save(connection, int(pid)+1, path)
+    action("buy_item", item_id="beehive")
+    action("install_beehive", x_cm=70, y_cm=0)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="设备",exact=True).click()
+        page.get_by_text("产蜜 1.8 倍",exact=False).wait_for()
+        page.get_by_text("下一罐约",exact=False).wait_for()
+        page.get_by_role("button",name="许愿",exact=True).click()
+        page.get_by_label("未开花植株").select_option(str(flowers[1]))
+        page.get_by_role("button",name="查看花色代号").click()
+        page.get_by_label("花色代号").select_option("1")
+        page.get_by_role("button",name="向蜜蜂许愿",exact=True).click()
+        page.get_by_text("产蜜 1.7 倍",exact=False).wait_for()
+        assert world.human_scene(session,"world")["bees"]["raised_bees"]==7
+        browser.close()
+
+
 def test_passive_refresh_updates_without_closing_dialog_or_touching_presence(live_garden):
     base, world = live_garden
     with playwright.sync_playwright() as run:

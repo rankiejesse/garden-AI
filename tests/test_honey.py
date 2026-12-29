@@ -125,7 +125,7 @@ def test_exact_threshold_continuous_progress_and_income(garden):
     install(sugar=False)
     with db.connect() as c:
         h=bees.active_hive(c)
-        hours,mix,count=bees._advance_honey(c,dict(h,honey_hours=119,nectar_mix=json.dumps({"lavender":83.0,"jasmine":36.0})),garden[0],{"lavender":1})
+        hours,mix,count=bees._advance_honey(c,dict(h,honey_hours=119,nectar_mix=json.dumps({"lavender":83.0,"jasmine":36.0})),garden[0],{"lavender":1},0)
         assert (hours,count)==(0,1)
     assert honey("lavender")==1
     assert server.sell_honey("lavender")["revenue"]==24
@@ -141,6 +141,59 @@ def test_honey_catalog_all_flowers_and_shortage_prices(garden):
     assert h["calendula"]["price"]==h["marigold"]["price"]==18
     assert h["lavender"]["price"]==24
     assert h["gardenia"]["price"]==h["jasmine"]["price"]==30
+
+
+def test_honey_rate_uses_current_flowers_and_raised_bees_after_wish(garden):
+    flowering,_=bloom_fixture()
+    bud,_=plant()
+    install(sugar=False)
+    stock(wild=20,raised=8)
+    with db.connect() as c:
+        c.execute("UPDATE plants SET flower_count=4 WHERE id=?", (flowering,))
+    assert state()["hive"]["honey_multiplier"]==1.3
+    garden[0]+=timedelta(hours=10)
+    assert state()["hive"]["honey_hours"]==13
+    with db.connect() as c:
+        c.execute("UPDATE plants SET flower_count=9 WHERE id=?", (flowering,))
+    before=state()["hive"]
+    assert before["honey_multiplier"]==1.8 and before["hours_to_next_honey"]==60
+    result=server.use_bee(bud,1)
+    assert result["ok"] and result["source"]=="raised"
+    assert result["hive"]["honey_multiplier"]==1.7
+    assert result["hive"]["hours_to_next_honey"]==63
+    garden[0]+=timedelta(hours=63)
+    assert honey("mini_rose")==1
+    db.init_db()
+    assert state()["hive"]["honey_hours"]==.1 and honey("mini_rose")==1
+    assert bees.honey_rate_tenths(15,16)==20
+    assert bees.honey_rate_tenths(15,0)==0
+
+
+def test_legacy_batch_weights_only_progress_fitting_in_each_jar(garden):
+    pid,_=bloom_fixture("lavender")
+    install(sugar=False)
+    stock(raised=10)
+    with db.connect() as c:
+        c.execute("UPDATE plants SET flower_count=11 WHERE id=?", (pid,))
+        c.execute("UPDATE bee_hive SET honey_hours=119,nectar_mix=?", (json.dumps({"lavender":82.9,"jasmine":36.1}),))
+    garden[0]+=timedelta(hours=1)
+    assert honey("wildflower")==1 and honey("lavender")==0
+    assert state()["hive"]["honey_hours"]==1
+    with db.connect() as c:
+        mix=json.loads(c.execute("SELECT nectar_mix FROM bee_hive").fetchone()[0])
+    assert mix=={"lavender":1.0}
+
+
+def test_faster_hours_contribute_more_to_honey_type(garden):
+    bloom_fixture()
+    install(sugar=False)
+    with db.connect() as c:
+        hive=dict(bees.active_hive(c))
+        for tick in range(75):
+            nectar={"jasmine":11} if tick<45 else {"lavender":1}
+            progress,mix,_=bees._advance_honey(c,hive,garden[0],nectar,10)
+            hive.update(honey_hours=progress,nectar_mix=mix)
+    assert honey("jasmine")==1
 
 def test_migrate_existing_hive_auto_position_and_preserve_workers(garden):
     plant()

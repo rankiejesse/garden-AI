@@ -530,7 +530,7 @@ def _settle_irrigation(c, now):
 
 @mcp.tool()
 def get_bee_status() -> dict:
-    """查看可用蜜蜂、蜂群、糖的剩余期限、采蜜条件、捕捉冷却；补算离线养蜂。"""
+    """补算离线养蜂，查看蜜蜂、糖、捕捉冷却，以及当前产蜜倍率、进度和预计产出时间。"""
     simulate_all()
     with connect() as c:
         return {"ok":True,**bees.status(c,now_utc())}
@@ -772,6 +772,7 @@ def use_bee(plant_id: int, color_code: int | None = None) -> dict:
         c.execute(f"UPDATE bee_stock SET {column}={column}-1 WHERE id=1")
         return {**options,"color_code":color_code,"source":source,
                 "available_bees":stock["raised_bees"]+stock["wild_bees"]-1,
+                "hive":bees.status(c,now)["hive"],
                 "message":"已许愿；具体花色开花后才揭晓，不保证获得目标花色"}
 
 

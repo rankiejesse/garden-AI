@@ -370,12 +370,33 @@ function installDrip(g){
 }
 export function equipment(g,only){
   const d=g.state.data,hive=d.bees.hive;
+  const candidates=d.plants.filter(p=>p.alive&&p.stage!=='flowering');
+  const wish=()=>{
+    g.show('选择许愿植株',g.field('未开花植株',g.select('wishPlant',candidates.map(p=>[p.id,p.name+' · 第 '+p.pot_id+' 盆'])))+
+      g.button('查看花色代号',async control=>{
+        const choice=control.closest('dialog').querySelector('[name="wishPlant"]').value;
+        if(!choice)throw Error('请先选择植株。');
+        const plant_id=Number(choice);
+        control.disabled=true;
+        try {
+          const options=await g.api('act',{}, {action:'get_bee_wish_options',args:{plant_id},nonce:crypto.randomUUID().replaceAll('-','')});
+          g.form('向蜜蜂许愿',g.notice(options.rule)+
+            g.field('花色代号',g.select('color',options.color_codes.map(code=>[code,'代号 '+code]))),
+            'use_bee',v=>({plant_id,color_code:Number(v.color)}),{onSuccess:()=>equipment(g)});
+        } finally {control.disabled=false;}
+      }));
+  };
+  const honey=hive?g.notice('产蜜 '+g.num(hive.honey_multiplier)+' 倍 · '+g.num(hive.open_flowers)+' 朵盛开'+
+    ' · 进度 '+g.num(hive.honey_hours)+' / '+g.num(hive.honey_cycle_hours)+
+    (hive.hours_to_next_honey===null?' · 暂停采蜜':' · 条件不变时，下一罐约 '+g.num(hive.hours_to_next_honey)+' 花历小时')+
+    (d.speed===0?' · 花历已暂停':'')):'';
   const bees=card(g,'蜂箱',g.notice(hive?(hive.stored?'蜂箱已收纳':hive.active?'蜂群在园':'蜂群已离开')+' · 养蜂糖还剩 '+g.num(hive.sugar_remaining_hours)+' 花历小时':'尚未安装蜂箱')+
+    honey+
     '<div class="row">'+g.button('喂蜜蜂',()=>g.simple('喂蜜蜂','feed_bees',{}),{disabled:!hive})+
     g.button(hive?.stored?'重新摆放蜂箱':'移动蜂箱',()=>g.place('move_beehive'),{disabled:!hive})+
     g.button('捕捉蜜蜂',()=>g.simple('捕捉蜜蜂','capture_bee',{}))+
     g.button('重新引蜂',()=>g.simple('重新引蜂','restart_beehive',{}),{disabled:!hive||hive.active})+
-    g.button('许愿',()=>g.form('向蜜蜂许愿',g.field('开花植株',g.select('plant',d.plants.filter(p=>p.alive&&p.stage==='flowering').map(p=>[p.id,p.name]))),'use_bee',v=>({plant_id:Number(v.plant)})))+
+    g.button('许愿',wish,{disabled:!d.bees.available_bees||!candidates.length})+
     '</div>'+d.bees.honey.filter(item=>item.quantity>0).map(h=>g.notice(h.name+' · '+h.quantity+' 罐')+g.button('出售',()=>sellByQuantity(g,'出售 '+h.name,'quote_honey','sell_honey',{honey_type:h.honey_type},h.quantity))).join(''));
   const tanks=owned(g,['water_tank']);
   const water=card(g,'水箱与滴灌',g.button('安装水箱',()=>g.form('安装水箱',g.field('库存水箱',g.select('tank',choices(tanks))),

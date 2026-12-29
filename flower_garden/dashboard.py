@@ -957,7 +957,14 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         if h:
             hive_label="蜂群在园" if h["active"] else "蜂群已离开"
             location="待安放" if h["placement_required"] else f'({h["x_cm"]:g}, {h["y_cm"]:g}) cm'
-            parts.append(f'<article><b>{hive_label}</b><p>蜂箱 {location} · 40×40cm</p><p>糖剩余 {h["sugar_remaining_hours"]:g} 小时</p><p>连续采蜜 {h["honey_hours"]}/120 小时 · 已产蜂蜜 {h["honey_produced_total"]} 罐</p></article>')
+            hours=h["hours_to_next_honey"]
+            estimate="暂停采蜜" if hours is None else f"条件不变时，下一罐约 {hours:g} 花历小时"
+            if private_speed==0:
+                estimate += " · 花历已暂停"
+            parts.append(f'<article><b>{hive_label}</b><p>蜂箱 {location} · 40×40cm</p>'
+                         f'<p>糖剩余 {h["sugar_remaining_hours"]:g} 花历小时</p>'
+                         f'<p>产蜜 {h["honey_multiplier"]:g} 倍 · {h["open_flowers"]} 朵盛开 · 进度 {h["honey_hours"]:g}/{h["honey_cycle_hours"]} · 已产 {h["honey_produced_total"]} 罐</p>'
+                         f'<p>{estimate}</p></article>')
         for honey in apiary["honey"]:
             if honey["quantity"]:
                 parts.append(f'<article><b>{escape(honey["name"])}</b><p>{honey["quantity"]}罐 · {honey["price"]}花币/罐</p></article>')
