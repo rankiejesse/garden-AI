@@ -9,7 +9,6 @@ export async function neighbors(g){
   const d=g.state.data;
   if(g.state.visit){
     const visit=g.state.visit;
-    if(visit.self_preview)return g.button('返回园丁名录',()=>g.go('neighbors'))+g.notice('这是其他园丁看到的你的阳台。')+renderScene(g,visit)+galleryStrip(g,visit);
     const isFriend=visit.interaction?.friend;
     visit.relationship=g.state.relations?.find(row=>row.player_id===visit.player_id)?.status;
     return '<div class="row">'+g.button('返回园丁名录',()=>g.go('neighbors'))+
@@ -26,7 +25,7 @@ export async function neighbors(g){
     lookup=await g.api('neighbors',g.state.neighbors);
   }
   g.state.relations=lookup.relations;
-  const directories=lookup.gardens.filter(person=>person.player_id!==d.profile.id);
+  const directories=lookup.gardens;
   const relationMap=new Map(lookup.relations.map(person=>[person.player_id,person.status]));
   const incoming=lookup.relations.filter(person=>person.status==='received');
   const actions=person=>{
@@ -39,10 +38,10 @@ export async function neighbors(g){
     return g.button(status==='sent'?'已发送申请':'添加好友',()=>g.simple('添加 '+person.name+' 为好友','world_friend',{target_id,action:'request'}),{disabled:status==='sent'});
   };
   const people=directories.map(person=>card(g,person.name,'<small class="quiet-meta">'+g.esc('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
-    ' · '+(relationNames[relationMap.get(person.player_id)]||'非好友'))+'</small>'+
+    ' · '+(person.player_id===d.profile.id?'自己':relationNames[relationMap.get(person.player_id)]||'非好友'))+'</small>'+
     (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
-    '<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+
-    actions(person)+'</div>')).join('');
+    (person.player_id===d.profile.id?'':'<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+
+    actions(person)+'</div>'))).join('');
   const page=(key,title,opts={})=>g.button(title,()=>{g.state.neighbors.offset=key;return g.update();},opts);
   const current=Math.floor(g.state.neighbors.offset/20)+1;
   const total=Math.max(1,Math.ceil(lookup.total/20));
@@ -54,9 +53,6 @@ export async function neighbors(g){
     const gap=n-last>1?'<span aria-hidden="true">…</span>':'';last=n;
     return gap+page((n-1)*20,String(n),{current:n===current});
   }).join('');
-  const self=card(g,d.profile.name,g.notice('#'+d.profile.id+' · 自己')+
-    (lookup.own?.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
-    g.button('以访客视角查看',()=>g.perform('world_visit',{target_id:d.profile.id})));
   const recommend=async()=>{
     const result=await g.api('act',{}, {action:'world_random_neighbor',args:{previous_id:g.state.lastNeighbor||null},nonce:id()});
     const who=result.neighbor;
@@ -65,7 +61,7 @@ export async function neighbors(g){
     g.show('随机推荐',card(g,who.name,g.notice('#'+who.player_id)+
       g.button('串门',()=>g.perform('world_visit',{target_id:who.player_id}))+actions(who)));
   };
-  return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+g.button('随机推荐',recommend)+'</div>'+self+
+  return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+g.button('随机推荐',recommend)+'</div>'+
     '<details '+(incoming.length?'open':'')+'><summary>好友申请 · '+incoming.length+'</summary><div class="cards">'+
     (incoming.map(person=>card(g,person.name,'<div class="row neighbor-actions">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
     '<form class="row" data-live-search><input aria-label="搜索昵称或编号" placeholder="搜索昵称或编号" value="'+g.esc(g.state.neighbors.q)+'"><button>搜索</button></form>'+

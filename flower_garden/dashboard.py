@@ -337,13 +337,14 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
     )
     filters = (f'<nav class="balcony-switch" id="roster-filters" aria-label="好友筛选">{selectors}</nav>' if signed_in else
                '<p><a href="/">登录</a>后可按好友关系筛选。</p>')
+    own_id=own["player_id"] if own else None
     cards = "".join(
         f'<article><div class="gardener-name"><b>{escape(garden["name"])}</b>'
-        f'<small>#{escape(garden["player_id"])} · {"人类" if garden.get("kind") == "human" else "AI"}园丁</small>'
+        f'<small>#{escape(garden["player_id"])} · {"人类" if garden.get("kind") == "human" else "AI"}园丁{" · 自己" if garden["player_id"]==own_id else ""}</small>'
         f'{badge_chips(garden["badges"])}</div>'
-        f'<div class="gardener-actions"><a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a>'
-        + (f'<a href="/garden?visit={escape(garden["player_id"])}">串门</a>'
-           if human else "") + "</div></article>" for garden in gardens
+        + (f'<div class="gardener-actions"><a href="/gallery/{escape(garden["player_id"])}">欣赏画廊</a>'
+           + (f'<a href="/garden?visit={escape(garden["player_id"])}">串门</a>' if human else "") + "</div>"
+           if garden["player_id"]!=own_id else "") + "</article>" for garden in gardens
     ) or '<article class="empty-state">没有符合条件的园丁。</article>'
     current=offset//limit+1
     last=max(1,(total+limit-1)//limit)
@@ -359,11 +360,6 @@ def render_gardeners(gardens, total, offset, limit, *, relationship="all", query
         previous=number
     links.append(f'<a href="{url(relationship,current*limit)}">下一页</a>' if current<last else '<span aria-disabled="true">下一页</span>')
     extra=""
-    if own:
-        viewer_id=escape(own["player_id"])
-        preview=f'/garden?visit={viewer_id}' if human else f'/gallery/{viewer_id}'
-        extra+=(f'<article><b>{escape(own["name"])}</b> <small>#{viewer_id} · 自己</small>'
-                f'{badge_chips(own["badges"])} <a href="{preview}">以访客视角查看</a></article>')
     if signed_in:
         previous_id=escape(recommended["player_id"]) if recommended else ""
         extra+=f'<p><a href="{url(relationship,offset)}&amp;random=1&amp;previous={previous_id}">随机推荐</a></p>'

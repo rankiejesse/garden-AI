@@ -7,7 +7,7 @@ import sys
 from flower_garden import multiplayer as mp, push
 
 
-def test_neighbor_discovery_and_self_preview(tmp_path):
+def test_neighbor_discovery_and_self_order(tmp_path):
     world=mp.World(tmp_path/"world.sqlite3")
     session,_,self_id=world.open_browser_account("我自己","sample-password",human=True)
     token=mp.HumanSession(session)
@@ -17,8 +17,8 @@ def test_neighbor_discovery_and_self_preview(tmp_path):
     world.friendship(friend["player_key"],self_id,"accept")
     assert world.random_neighbor(token)["neighbor"]["player_id"]==peer["player_id"]
     assert world.random_neighbor(token,peer["player_id"])["neighbor"]["player_id"]==friend["player_id"]
-    preview=world.visit(token,self_id)
-    assert preview["self_preview"] and preview["layout"] and not world.visitors(token)["events"]
+    assert world.list_gardens(session=session)["gardens"][0]["player_id"]==self_id
+    assert all(p["player_id"]!=self_id for p in world.list_gardens(session=session,relationship="friends")["gardens"])
 
 
 def test_push_categories_dedupe_and_expired_subscription(tmp_path):

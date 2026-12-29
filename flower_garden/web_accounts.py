@@ -322,7 +322,7 @@ def register_pages(mcp, world, world_error):
                         raise ValueError("名录页码无效。")
                     relationship = request.query_params.get("relationship", "all")
                     roster = await run(current.list_gardens, 20, int(raw), session=session, relationship=relationship,
-                                       query=request.query_params.get("q", "").strip()[:60],exclude_self=True)
+                                       query=request.query_params.get("q", "").strip()[:60])
                     relations = await run(current.human_action, session, mode, "world_friends", {}, None)
                     return reply({**roster, "relations":relations["friends"]})
                 if task == "badges":
@@ -531,7 +531,7 @@ def register_pages(mcp, world, world_error):
         if session:
             try:
                 roster = await run(garden_world.list_gardens, limit, offset, session=session,
-                                   relationship=relationship, query=query,exclude_self=True)
+                                   relationship=relationship, query=query)
                 if request.query_params.get("random")=="1":
                     recommended=(await run(garden_world.random_neighbor,session,request.query_params.get("previous"),
                                            browser=True))["neighbor"]
@@ -543,7 +543,7 @@ def register_pages(mcp, world, world_error):
         if offset and offset >= roster["total"]:
             offset = max(0, (roster["total"]-1)//limit*limit)
             roster = await run(garden_world.list_gardens, limit, offset, session=session,
-                               relationship=relationship, query=query,exclude_self=True)
+                               relationship=relationship, query=query)
         return HTMLResponse(
             render_gardeners(roster["gardens"], roster["total"], offset, limit,
                              relationship=relationship, query=query, signed_in=bool(session),

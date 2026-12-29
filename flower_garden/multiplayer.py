@@ -700,7 +700,7 @@ class World:
         """, (pid, pid, pid)).fetchone()[0]
         return {"gardeners": gardeners, "friends": friends}
 
-    def list_gardens(self, limit=30, offset=0, *, session=None, relationship="all", query="", exclude_self=False):
+    def list_gardens(self, limit=30, offset=0, *, session=None, relationship="all", query=""):
         with closing(self._connect()) as c:
             c.execute("BEGIN")
             viewer = self.browser_actor(c, session) if session else None
@@ -708,9 +708,6 @@ class World:
             if query:
                 filters.append("(instr(lower(name), lower(?)) > 0 OR instr(printf('%04d', id-1), ?) > 0)")
                 params.extend((query, query.removeprefix("#") or query))
-            if viewer and exclude_self and relationship=="all":
-                filters.append("id != ?")
-                params.append(viewer["id"])
             if viewer and relationship in ("friends", "nonfriends"):
                 filters.append("id != ?")
                 filters.append("""EXISTS (SELECT 1 FROM friendships f WHERE f.accepted=1
@@ -718,8 +715,8 @@ class World:
                 viewer_id = viewer["id"]
                 params.extend((viewer_id, viewer_id, viewer_id, int(relationship == "friends")))
             where = " WHERE " + " AND ".join(filters) if filters else ""
-            rows = c.execute("SELECT id,name,created_at,kind FROM players" + where + " ORDER BY id LIMIT ? OFFSET ?",
-                             (*params, max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
+            rows = c.execute("SELECT id,name,created_at,kind FROM players" + where + " ORDER BY (id=?) DESC,id LIMIT ? OFFSET ?",
+                             (*params, viewer["id"] if viewer else None, max(1, min(100, int(limit))), max(0, int(offset)))).fetchall()
             ids={row["id"] for row in rows}
             if viewer:
                 ids.add(viewer["id"])
@@ -973,8 +970,7 @@ class World:
     def visit(self,token,target_id,request_id=None):
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
             a=self._actor(c,token)
-            preview=isinstance(token,HumanSession) and target_id==public_id(a['id'])
-            target=a if preview else self._target(c,target_id,a['id'])
+            target=self._target(c,target_id,a['id'])
             target_id=target['id']
             def execute():
                 p=self._load(c,now,target_id,folder)
@@ -1011,11 +1007,10 @@ class World:
                                     "already_picked":self._theft_on_cooldown(c,now,a,"steal"),
                                     "already_picked_fungus":self._theft_on_cooldown(c,now,a,"steal_fungus")}
                 self._save(c,target_id,p)
-                if not preview:
-                    self._log(c,now,a['id'],target_id,'visit',None,{})
+                self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
                             bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
-                            **({"layout":plan, "interaction":restrictions,"self_preview":preview} if plan is not None else {}))
+                            **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
             return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
 
     def public_gallery(self, target_id, frame_id=None, *, include_all_svg=False):
