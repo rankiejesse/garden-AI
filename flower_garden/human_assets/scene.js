@@ -1,4 +1,4 @@
-import {care, fungus, equipment} from './panels.js';
+import {care, fungus, equipment, plantStage} from './panels.js';
 
 const symbols={pot:'🪴',fungus:'🍄',hive:'🐝'};
 function position(object, side) {
@@ -144,7 +144,7 @@ function visitorObject(g,d,object){
   const limits=d.interaction||{};
   if(object.type==='pot'){
     const rows=d.plants.filter(plant=>plant.pot_id===object.id);
-    g.show('邻居的花盆',!rows.length?g.notice('这个花盆还没有种植。'):rows.map(plant=>'<article class="card"><h3>'+g.esc(plant.name)+'</h3><p>水分 '+g.num(plant.water)+'% · '+plant.flower_count+' 朵花</p><div class="row">'+
+    g.show('邻居的花盆',!rows.length?g.notice('这个花盆还没有种植。'):rows.map(plant=>'<article class="card"><h3>'+g.esc(plant.name)+'</h3><p>'+g.esc(plantStage(plant))+' · 水分 '+g.num(plant.water)+'% · '+plant.flower_count+' 朵花</p><div class="row">'+
       g.button(limits.watered?.includes(plant.id)?'今天已浇过':plant.water>=75?'水分充足':'帮忙浇水',()=>g.simple('帮忙浇水','world_water_friend',{target_id,plant_id:plant.id},{note:'同一株每天最多一次。'}),{disabled:!friends||plant.water>=75||limits.watered?.includes(plant.id)})+
       g.button(limits.already_picked?'摘花冷却中':'摘一朵花',()=>g.simple('摘一朵花','world_steal_flower',{target_id,plant_id:plant.id},{confirm:'确认摘花',note:'每两花历日可摘一朵花，和摘菌分别计次。'}),{disabled:!friends||!plant.flower_count||limits.already_picked})+'</div></article>').join('')+
       (!friends?g.notice('成为好友后可以互助。'):''));

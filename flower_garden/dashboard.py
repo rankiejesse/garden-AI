@@ -238,8 +238,9 @@ button:hover{background:#1d3f2d}
   .bed{min-height:133px}
 }
 """
-STAGES = {"seed":"种子","germination":"萌发","seedling":"幼苗","vegetative":"生长",
-          "flowering":"开花","dormancy":"休眠","budding":"花苞","senescence":"衰老"}
+STAGES = {"seed":"种子期","germination":"萌发期","germinating":"萌发期","seedling":"幼苗期",
+          "vegetative":"生长期","bud":"花苞期","budding":"花苞期","flowering":"开花期",
+          "post_flowering":"花后恢复期","dormancy":"休眠期","senescence":"衰老期","dead":"已枯萎"}
 SPEEDS = {0: "暂停", 1: "1 倍", 5: "5 倍", 10: "10 倍"}
 SHOP_GROUPS = (
     ("plants", "种子与种苗", {"seed", "cutting", "bulb"}),
@@ -865,7 +866,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
                          f'<a href="{play}&amp;action=plant_seed&amp;pot_id={pot["id"]}">播种</a></p>')
         for p in rows:
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
-            stage = STAGES.get(p["stage"],escape(p["stage"])) if p["alive"] else "已枯萎"
+            stage = STAGES.get(p["stage"],"未知阶段") if p["alive"] else "已枯萎"
             parts.append(f'<div class="plant-heading"><b>{name}</b><span class="stage">{stage}</span></div>')
             view=growth_description(p,discovery.public_color(c,p["id"]))
             parts.append(f'<small>{escape(view["description"])} · {escape(view["color"])} · {view["height_cm"]:g} cm · {view["leaves"]} 片叶 · {view["flowers"]} 朵留花</small>')
@@ -890,7 +891,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
             parts.append(f'<article><b>水箱 #{tank["id"]} · {escape(tank["name"])}</b><p>{tank["water_ml"]/1000:.2f} / {tank["capacity_ml"]/1000:g} L</p></article>')
         states={"ready":"待命","empty_tank":"缺水","disabled":"关闭","expired":"到期"}
         for line in watering["drips"]:
-            parts.append(f'<article><b>花盆 #{line["pot_id"]} · {states[line["status"]]}</b><p>水箱 #{line["tank_id"]} · {line["trigger_pct"]:g}% → {line["target_pct"]:g}%</p><small>剩余 {line["remaining_hours"]/24:.1f} 游戏天</small></article>')
+            parts.append(f'<article><b>花盆 #{line["pot_id"]} · {states.get(line["status"],"未知状态")}</b><p>水箱 #{line["tank_id"]} · {line["trigger_pct"]:g}% → {line["target_pct"]:g}%</p><small>剩余 {line["remaining_hours"]/24:.1f} 游戏天</small></article>')
         parts.append("</section></details>")
     apiary=bees.status(c,now)
     if apiary["hive"] or apiary["available_bees"]:

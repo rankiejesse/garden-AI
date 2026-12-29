@@ -399,13 +399,25 @@ def result_screen(mode, action, result):
                f'<summary>查看详情</summary>{display(details)}</details>' if details else "") + '</article>')
 
 
-def display(value):
+def display(value, field=None):
     if isinstance(value, dict):
-        return "<dl>" + "".join(f"<dt>{escape(FIELD_NAMES.get(k, k))}</dt><dd>{display(v)}</dd>" for k, v in value.items()) + "</dl>"
+        return "<dl>" + "".join(f"<dt>{escape(FIELD_NAMES.get(k, k))}</dt><dd>{display(v,k)}</dd>" for k, v in value.items()) + "</dl>"
     if isinstance(value, list):
         return "<ul>" + "".join(f"<li>{display(v)}</li>" for v in value) + "</ul>"
     if isinstance(value, bool):
         return "是" if value else "否"
+    if isinstance(value,str) and field in {"stage","next_stage"}:
+        from .dashboard import STAGES
+        from .fungi import STAGES as FUNGUS_STAGES
+        nursery={"cotyledon":"子叶期","true_leaves":"真叶期","ready_to_harden":"待炼苗",
+                 "hardening":"炼苗中","transplant_ready":"可移栽","empty":"空箱"}
+        return STAGES.get(value) or FUNGUS_STAGES.get(value) or nursery.get(value,"未知阶段")
+    if isinstance(value,str) and field == "status":
+        states={"active":"生效中","inactive":"未启用","failed":"已失败","transplanted":"已移栽",
+                "discarded":"已丢弃","listed":"寄售中","inventory":"在库","sold":"已售出","spoiled":"已枯萎",
+                "pending":"待处理","friends":"已是好友","received":"收到申请","sent":"已发申请","removed":"已移除",
+                "expired":"已到期","ready":"就绪","empty_tank":"水箱缺水","disabled":"已停用"}
+        return states.get(value,"未知状态")
     return escape(str(value)) if value is not None else "—"
 
 

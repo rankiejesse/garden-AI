@@ -6,7 +6,10 @@ const groups = [
   ['tools','工具与设备',['tool','water_tank','drip_kit','support','pot_cover','sticky_trap']],
   ['decor','装饰与其他',['album','frame','decoration']]
 ];
-const plantStages={seed:'播种',germination:'萌芽',seedling:'幼苗',vegetative:'枝叶期',bud:'花苞期',flowering:'开花期',post_flowering:'花后恢复',dormancy:'休眠',senescence:'衰老'};
+const plantStages={seed:'种子期',germination:'萌发期',germinating:'萌发期',seedling:'幼苗期',vegetative:'生长期',
+  bud:'花苞期',budding:'花苞期',flowering:'开花期',post_flowering:'花后恢复期',dormancy:'休眠期',senescence:'衰老期',dead:'已枯萎'};
+export const plantStage=plant=>plant.alive===false||plant.alive===0?'已枯萎':
+  Object.hasOwn(plantStages,plant.stage)?plantStages[plant.stage]:'未知阶段';
 const iconFor=kind=>({seed:'🌱',pot:'🪴',soil:'土',fungus_bag:'🍄',fungus_box:'🍄',fungus_device:'🍄',beehive:'🐝',water_tank:'💧',nutrient:'🌿',solid_fertilizer:'🌿',treatment:'＋',sketch_frame:'▧',sketch_album:'▧'}[kind]||'◇');
 const owned=(g,kinds)=>g.state.data.products.filter(p=>p.owned>0&&kinds.includes(p.kind));
 const choices=products=>products.map(item=>[item.id,item.name+' · '+item.owned+' '+item.unit]);
@@ -190,7 +193,7 @@ export function care(g,potId){
   const soil=!pot.soil_l?'空盆，先填土。':!seeds.length?'背包目前没有种子。':'';
   g.show('花盆 '+pot.id,g.notice('土量 '+g.num(pot.soil_l)+'/'+g.num(pot.capacity_l)+' L · 根系已占 '+g.num(pot.root_space_used_l)+' L · '+g.num(pot.weight_kg)+' kg')+
     (pot.overflow?g.notice('超额占用，可继续养护。移回合法区域或扩容后可重新种植。'):'')+g.notice(soil)+(drip?g.notice('请先拆下滴灌，再收起花盆。'):'')+'<div class="row">'+actions+'</div>'+
-    '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
+    '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(plantStage(p))+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
 }
 function plantDetail(g,plantId){
   const d=g.state.data,p=d.plants.find(row=>row.id===plantId);
@@ -211,7 +214,7 @@ function plantDetail(g,plantId){
     g.button('采花',()=>g.form('采收 '+p.name,g.field('数量',g.number('count',1,1,p.flower_count)),'harvest_flowers',v=>({plant_id:p.id,flower_count:Number(v.count)})),{disabled:!p.alive||!p.flower_count})+
     g.button('繁殖',()=>g.form('繁殖 '+p.name,g.field('接收花盆',g.select('destination',pots(g))),'propagate_plant',v=>({mother_plant_id:p.id,destination_pot_id:Number(v.destination)})),{disabled:!p.propagation.eligible})+
     g.button('拔除',()=>g.simple('拔除 '+p.name,'uproot_plant',{plant_id:p.id,confirm:true},{confirm:'确认拔除',note:'拔除后不能恢复。'}),{style:'danger'});
-  g.show(p.name,paging+'<div class="plant-swipe">'+growthPicture(g,p,p.name+'长势',true)+g.notice(p.species+' · '+(p.alive?plantStages[p.stage]||'生长中':'已枯萎')+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
+  g.show(p.name,paging+'<div class="plant-swipe">'+growthPicture(g,p,p.name+'长势',true)+g.notice(p.species+' · '+plantStage(p)+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
     g.notice(p.appearance.description+' · 可采鲜花 '+p.flower_count+' 朵')+
     metrics(g,[['水分',p.water],['健康',p.health],['根系',p.root_health],['营养',p.nutrients]])+
     g.notice(p.problems.length?p.problems.map(issue=>issue.name).join('、'):p.appearance.symptoms.join('、')||'没有记录的异常。')+
@@ -344,7 +347,7 @@ function installDrip(g){
 }
 export function equipment(g,only){
   const d=g.state.data,hive=d.bees.hive;
-  const bees=card(g,'蜂箱',g.notice(hive?(hive.active?'蜂群在园':'蜂群已离开')+' · 养蜂糖还剩 '+g.num(hive.sugar_remaining_hours)+' 花历小时':'尚未安装蜂箱')+
+  const bees=card(g,'蜂箱',g.notice(hive?(hive.stored?'蜂箱已收纳':hive.active?'蜂群在园':'蜂群已离开')+' · 养蜂糖还剩 '+g.num(hive.sugar_remaining_hours)+' 花历小时':'尚未安装蜂箱')+
     '<div class="row">'+g.button('喂蜜蜂',()=>g.simple('喂蜜蜂','feed_bees',{}),{disabled:!hive})+
     g.button(hive?.stored?'重新摆放蜂箱':'移动蜂箱',()=>g.place('move_beehive'),{disabled:!hive})+
     g.button('捕捉蜜蜂',()=>g.simple('捕捉蜜蜂','capture_bee',{}))+

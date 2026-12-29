@@ -205,6 +205,7 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         assert neighbor_pot.locator("img").get_attribute("src").startswith("data:image/svg+xml;base64,")
         neighbor_pot.click()
         page.get_by_role("heading",name="万寿菊",exact=True).wait_for()
+        assert page.get_by_role("dialog").get_by_text("种子期",exact=False).is_visible()
         page.get_by_role("button",name="帮忙浇水").click()
         page.get_by_role("button",name="帮忙浇水",exact=True).click()
         page.get_by_role("dialog").wait_for(state="hidden")
@@ -291,6 +292,7 @@ def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
         for picture in page.locator("dialog .growth-picture").all():
             assert picture.evaluate("(img) => atob(img.src.split(',')[1]).includes('#775642')")
         page.get_by_role("button",name="查看植株").first.click()
+        assert page.get_by_role("dialog").get_by_text("种子期",exact=False).is_visible()
         assert page.locator("dialog .growth-picture.large").evaluate("(img) => atob(img.src.split(',')[1]).includes('27 65 86 90')")
         assert page.locator("dialog").get_by_text("1/2",exact=True).is_visible()
         swipe=page.locator("dialog .plant-swipe")
