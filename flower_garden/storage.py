@@ -132,7 +132,8 @@ def register(mcp, clock, ledger, balance):
                 k["stems"] = [dict(r) for r in c.execute("""SELECT d.id,d.dedication,f.species_id,f.score
                     FROM keepsake_stems s JOIN dried_flowers d ON d.id=s.dried_id
                     JOIN flowers f ON f.id=d.flower_id WHERE s.keepsake_id=?""",(k["id"],))]
-            return dict(result, balance=balance(c), sales=sales, bouquets=bouquets, gallery=gallery)
+            return dict(result, balance=balance(c), sales=sales, bouquets=bouquets, gallery=gallery,
+                        game_time=now.isoformat())
 
     @mcp.tool()
     def rent_warehouse(capacity: int) -> dict:
