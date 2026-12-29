@@ -69,6 +69,44 @@ def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, p
         browser.close()
 
 
+def test_web_push_settings_show_device_test_result(live_garden):
+    base,world=live_garden
+    session,_,_=world.open_browser_account("推送测试园丁","example-password",human=True)
+    endpoint="https://fcm.googleapis.com/test-device"
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.add_init_script("""(() => {
+          Object.defineProperty(Notification,'permission',{value:'granted'});
+          Object.defineProperty(navigator,'serviceWorker',{value:{register:async()=>({
+            active:true,pushManager:{getSubscription:async()=>({endpoint:'https://fcm.googleapis.com/test-device'})}
+          })}});
+        })()""")
+        commands=[]
+        def push_api(route):
+            request=route.request
+            if request.method=="GET":
+                route.fulfill(json={"ok":True,"public_key":"AA","devices":1,"categories":{"message":"私人留言"}})
+            else:
+                args=request.post_data_json
+                commands.append(args["command"])
+                assert args["endpoint"]==endpoint
+                result=({"registered":True,"categories":["message"],"provider":"fcm.googleapis.com"}
+                        if args["command"]=="status" else {"result":"ConnectTimeout","expired":False})
+                route.fulfill(json={"ok":True,**result})
+        page.route("**/garden-api/push?*",push_api)
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="设置").click()
+        page.get_by_role("button",name="浏览器推送").click()
+        page.get_by_text("私人留言推送已开启",exact=False).wait_for()
+        page.get_by_role("button",name="发送测试推送").click()
+        page.get_by_text("服务器连接推送服务超时或失败",exact=False).wait_for()
+        assert commands==["status","test"]
+        browser.close()
+
+
 def test_handbook_opens_as_scrollable_notes(live_garden):
     base, world = live_garden
     session, _, _ = world.open_browser_account("翻手册的园丁", "example-password", human=True)

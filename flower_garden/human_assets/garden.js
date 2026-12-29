@@ -385,6 +385,13 @@ function newFeatureButton(label,open,key){
   const result=button(label,control=>{markFeature(key);control.querySelector('.push-dot')?.remove();return open();});
   return seenFeature(key)?result:result.replace('</button>','<span class="push-dot" aria-label="新功能"></span></button>');
 }
+function pushResult(result){
+  if(result==='accepted')return '推送服务已接收，请检查手机系统通知。';
+  if(result==='HTTP 404'||result==='HTTP 410')return '此设备的订阅已失效，请重新启用。';
+  if(result==='HTTP 401'||result==='HTTP 403')return '推送服务拒绝了授权，请重新启用后再试。';
+  if(/Timeout|Connection/.test(result))return '服务器连接推送服务超时或失败（'+result+'）。';
+  return '发送失败（'+result+'）。';
+}
 async function pushSettings(){
   markFeature('push');
   const supported=isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
@@ -397,6 +404,11 @@ async function pushSettings(){
   const worker=await navigator.serviceWorker.register('/garden-worker.js');
   const registration=worker.active?worker:await navigator.serviceWorker.ready;
   const subscription=await registration.pushManager.getSubscription();
+  const encoded=config.public_key.replaceAll('-','+').replaceAll('_','/');
+  const key=Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length/4)*4,'=')),c=>c.charCodeAt(0));
+  const savedKey=subscription?.options?.applicationServerKey;
+  const keyMismatch=savedKey && (savedKey.byteLength!==key.length ||
+    new Uint8Array(savedKey).some((byte,index)=>byte!==key[index]));
   const delivery=subscription?await api('push',{}, {command:'status',endpoint:subscription.endpoint}):null;
   const preferences='garden-push-categories/'+profile;
   let selected=Object.keys(config.categories);
@@ -405,19 +417,35 @@ async function pushSettings(){
   show('浏览器推送',notice(Notification.permission==='denied'?'浏览器已拒绝通知权限，可在网站权限设置中开启。':
     delivery?.registered?'此设备已订阅当前账号。'+(selected.includes('message')?' 私人留言推送已开启。':' 私人留言推送已关闭。'):
     subscription?'浏览器已有订阅，当前账号尚未绑定此设备。':'当前浏览器尚未订阅。')+
-    (delivery?.last_attempt?notice('最近投递 '+new Date(delivery.last_attempt).toLocaleString('zh-CN')+' · '+
-      (delivery.result==='accepted'?'推送服务已接收':delivery.result)):'')+
+    notice('系统通知权限 '+({granted:'已允许',denied:'已拒绝',default:'待授权'}[Notification.permission])+
+      ' · 推送后台 '+(registration.active?'正常':'准备中')+
+      (delivery?.provider?' · 服务 '+delivery.provider:''))+
+    (keyMismatch?notice('此浏览器的订阅使用旧密钥，重新启用可更新。'):'')+
+    (delivery?.last_attempt?notice('最近投递 '+new Date(delivery.last_attempt).toLocaleString('zh-CN')+' · '+pushResult(delivery.result)):'')+
     notice('此账号已有 '+config.devices+' 个设备订阅。')+
     '<form class="stack"><fieldset><legend>要接收的通知</legend>'+Object.entries(config.categories).map(([key,label])=>
       '<label><input type="checkbox" name="category" value="'+esc(key)+'"'+(selected.includes(key)?' checked':'')+'> '+esc(label)+'</label>').join('')+
     '</fieldset><button type="submit" class="primary"'+(Notification.permission==='denied'?' disabled':'')+'>启用推送并保存分类</button>'+
     '<p class="feedback" role="status"></p></form>'+
-    '<div class="row">'+button('关闭此设备推送',async()=>{
+    '<div class="row">'+button('发送测试推送',async control=>{
+      const output=control.closest('dialog').querySelector('[data-push-test]');
+      control.disabled=true;
+      output.textContent='正在向此设备发送…';
+      let expired=false;
+      try {
+        const result=await api('push',{}, {command:'test',endpoint:subscription.endpoint});
+        expired=result.expired;
+        output.textContent=pushResult(result.result);
+        if(expired)await subscription.unsubscribe();
+      }catch(error){output.textContent=error.message;}
+      finally{control.disabled=expired;}
+    },{disabled:!delivery?.registered||Notification.permission!=='granted'||!!keyMismatch})+
+    button('关闭此设备推送',async()=>{
       if(subscription){await api('push',{}, {command:'disable',endpoint:subscription.endpoint});await subscription.unsubscribe();}
       await pushSettings();
     },{disabled:!subscription})+button('关闭全部设备推送',async()=>{
       await api('push',{}, {command:'disable_all'});if(subscription)await subscription.unsubscribe();await pushSettings();
-    },{disabled:!config.devices})+'</div>',sheet=>{
+    },{disabled:!config.devices})+'</div><p data-push-test role="status"></p>',sheet=>{
       const form=sheet.querySelector('form');
       form.addEventListener('submit',async event=>{
         event.preventDefault();
@@ -427,9 +455,10 @@ async function pushSettings(){
         try{
           const permission=await Notification.requestPermission();
           if(permission!=='granted'){feedback.textContent=permission==='denied'?'浏览器已拒绝通知。':'尚未授权通知。';return;}
-          const encoded=config.public_key.replaceAll('-','+').replaceAll('_','/');
-          const key=Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length/4)*4,'=')),c=>c.charCodeAt(0));
-          const target=subscription||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+          const existing=await registration.pushManager.getSubscription();
+          if(existing&&keyMismatch)await existing.unsubscribe();
+          const target=await registration.pushManager.getSubscription()||
+            await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
           const categories=new FormData(form).getAll('category');
           await api('push',{}, {command:'enable',subscription:target.toJSON(),categories});
           try{localStorage.setItem(preferences,JSON.stringify(categories));}catch{}

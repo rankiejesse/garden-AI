@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 import sys
+import pytest
 
 from flower_garden import multiplayer as mp, push
 
@@ -90,3 +91,35 @@ def test_message_push_timeout_does_not_block_other_devices(tmp_path):
     for host,index,result in (("fcm.googleapis.com",0,"TimeoutError"),("web.push.apple.com",1,"accepted")):
         status=push.configure(world,session,{"command":"status","endpoint":f"https://{host}/test-{index}"})
         assert status["registered"] and status["result"]==result and status["last_attempt"]
+
+
+def test_explicit_push_is_device_only_rate_limited_and_reports_result(tmp_path):
+    world=mp.World(tmp_path/"push.sqlite3")
+    session,_,_=world.open_browser_account("测试订阅园丁","sample-password",human=True)
+    other,_,_=world.open_browser_account("另一个园丁","sample-password",human=True)
+    first="https://fcm.googleapis.com/test"
+    second="https://web.push.apple.com/test"
+    with closing(world._connect()) as c,c:
+        c.execute("INSERT INTO push_configuration VALUES(1,'test key')")
+        for endpoint in (first,second):
+            c.execute("INSERT INTO push_devices VALUES(?,1,?,'[]',0)",(endpoint,json.dumps({"endpoint":endpoint})))
+    sent=[]
+    class PushError(Exception):
+        response=SimpleNamespace(status_code=410)
+    def send(**kwargs):
+        endpoint=kwargs["subscription_info"]["endpoint"]
+        sent.append((endpoint,json.loads(kwargs["data"])))
+        if endpoint==second:
+            raise PushError()
+    with patch.dict(sys.modules,{"pywebpush":SimpleNamespace(webpush=send,WebPushException=PushError)}):
+        with pytest.raises(mp.WorldError,match="绑定"):
+            push.configure(world,other,{"command":"test","endpoint":first})
+        assert push.configure(world,session,{"command":"test","endpoint":first})["result"]=="accepted"
+        with pytest.raises(mp.WorldError,match="30秒"):
+            push.configure(world,session,{"command":"test","endpoint":first})
+        response=push.configure(world,session,{"command":"test","endpoint":second})
+        assert response["expired"] and response["result"]=="HTTP 410"
+    assert [endpoint for endpoint,_ in sent]==[first,second]
+    assert all(payload["title"]=="阳台花事 · 测试推送" for _,payload in sent)
+    assert push.configure(world,session,{"command":"status","endpoint":first})["result"]=="accepted"
+    assert not push.configure(world,session,{"command":"status","endpoint":second})["registered"]

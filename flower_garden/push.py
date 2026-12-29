@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS push_observations(player_id INTEGER, mode TEXT, categ
  last_sent TEXT, PRIMARY KEY(player_id,mode,category));
 CREATE TABLE IF NOT EXISTS push_delivered(endpoint TEXT,event_id INTEGER,PRIMARY KEY(endpoint,event_id));
 CREATE TABLE IF NOT EXISTS push_device_health(endpoint TEXT PRIMARY KEY, last_attempt TEXT NOT NULL, result TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS push_test_attempts(endpoint TEXT PRIMARY KEY, requested_at TEXT NOT NULL);
 """
 PROVIDERS={"fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com"}
 
@@ -62,6 +63,10 @@ def emit(c,pid,category,body,mode="world"):
 
 def configure(world,token,data=None):
     from .multiplayer import require
+    if data and data.get("command") in {"test","status","disable"}:
+        require(isinstance(data.get("endpoint"),str) and len(data["endpoint"])<=4096,"订阅地址无效")
+    if data and data.get("command")=="test":
+        return test_device(world,token,data.get("endpoint"))
     with closing(world._connect()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         pid=world.browser_actor(c,token)["id"]
@@ -86,6 +91,7 @@ def configure(world,token,data=None):
                 LEFT JOIN push_device_health h ON h.endpoint=d.endpoint WHERE d.endpoint=? AND d.player_id=?""",
                 (data.get("endpoint"),pid)).fetchone()
             return {"ok":True,"registered":bool(device),
+                    "provider":urlsplit(data["endpoint"]).hostname if device else None,
                     "categories":json.loads(device["categories"]) if device else [],
                     "last_attempt":device["last_attempt"] if device else None,
                     "result":device["result"] if device else None}
@@ -94,6 +100,8 @@ def configure(world,token,data=None):
         if not isinstance(categories,list) or any(not isinstance(k,str) or k not in CATEGORIES for k in categories):
             raise ValueError("推送分类无效")
         sub=validate_subscription(data["subscription"])
+        c.execute("""DELETE FROM push_device_health WHERE endpoint=? AND NOT EXISTS
+            (SELECT 1 FROM push_devices WHERE endpoint=? AND player_id=?)""",(sub["endpoint"],sub["endpoint"],pid))
         cursor=c.execute("SELECT coalesce(max(id),0) FROM push_events").fetchone()[0]
         c.execute("""INSERT INTO push_devices VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
             since_id=CASE WHEN player_id=excluded.player_id THEN since_id ELSE excluded.since_id END,
@@ -140,9 +148,62 @@ def scan_garden(world,pid,categories):
                         observe(c,pid,mode,category,subjects)
 
 
+def send_to_provider(subscription, payload, private):
+    from pywebpush import WebPushException, webpush
+
+    try:
+        webpush(subscription_info=subscription,data=json.dumps(payload),
+                vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},
+                ttl=3600,timeout=8)
+    except (WebPushException,OSError) as error:
+        response=getattr(error,"response",None)
+        code=response.status_code if response is not None else None
+        outcome=f"HTTP {code}" if code is not None else type(error).__name__
+        logging.getLogger(__name__).warning("Push delivery: provider=%s result=%s",
+            urlsplit(subscription["endpoint"]).hostname,outcome)
+        return outcome,code
+    return "accepted",None
+
+
+def record_delivery(c, endpoint, pid, result, code, attempted_at):
+    # The same browser may have switched accounts while the request was in flight.
+    if not c.execute("SELECT 1 FROM push_devices WHERE endpoint=? AND player_id=?",(endpoint,pid)).fetchone():
+        return
+    if code in (404,410):
+        c.execute("DELETE FROM push_devices WHERE endpoint=? AND player_id=?",(endpoint,pid))
+    c.execute("INSERT OR REPLACE INTO push_device_health VALUES(?,?,?)",(endpoint,attempted_at,result))
+
+
+def test_device(world, token, endpoint):
+    from .multiplayer import require
+
+    attempted=utc()
+    with closing(world._connect()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        pid=world.browser_actor(c,token)["id"]
+        device=c.execute("SELECT subscription FROM push_devices WHERE endpoint=? AND player_id=?",
+                         (endpoint,pid)).fetchone()
+        require(device is not None,"此设备尚未绑定当前园丁账号")
+        key=c.execute("SELECT private_key FROM push_configuration WHERE id=1").fetchone()
+        require(key is not None,"推送服务尚未启用")
+        last=c.execute("SELECT requested_at FROM push_test_attempts WHERE endpoint=?",(endpoint,)).fetchone()
+        require(not last or attempted>=datetime.fromisoformat(last[0])+timedelta(seconds=30),
+                "请间隔30秒再发送测试推送")
+        c.execute("INSERT OR REPLACE INTO push_test_attempts VALUES(?,?)",(endpoint,attempted.isoformat()))
+    payload={"title":"阳台花事 · 测试推送","body":"收到这条系统通知，说明此设备的推送链路可用。",
+             "id":f"test-{attempted.timestamp()}","url":"/garden"}
+    with TemporaryDirectory() as folder:
+        key_file=Path(folder)/"vapid.pem"
+        key_file.write_text(key[0],encoding="ascii")
+        key_file.chmod(0o600)
+        outcome,code=send_to_provider(json.loads(device[0]),payload,str(key_file))
+    with closing(world._connect()) as c,c:
+        record_delivery(c,endpoint,pid,outcome,code,attempted.isoformat())
+    return {"ok":True,"result":outcome,"last_attempt":attempted.isoformat(),"expired":code in (404,410)}
+
+
 def run_pass(world,private):
     from . import announcements
-    from pywebpush import WebPushException, webpush
     with closing(world._connect()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         for notice in announcements.ANNOUNCEMENTS:
@@ -177,28 +238,18 @@ def run_pass(world,private):
             payload={"title":CATEGORIES[event["category"]],"body":event["body"],"id":event["id"],
                      "url":"/notifications" if event["category"] in {"message","friend_request","friend_accept"}
                      else "/garden?mode="+event["mode"]}
-            try:
-                webpush(subscription_info=json.loads(row["subscription"]),data=json.dumps(payload),
-                        vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},
-                        ttl=3600,timeout=8)
-            except (WebPushException, OSError) as error:
-                response=getattr(error,"response",None)
-                code=response.status_code if response is not None else None
-                outcome=f"HTTP {code}" if code is not None else type(error).__name__
-                logging.getLogger(__name__).warning("Push delivery: provider=%s event=%s result=%s",
-                    urlsplit(endpoint).hostname,event["category"],outcome)
-                with closing(world._connect()) as c,c:
-                    c.execute("INSERT OR REPLACE INTO push_device_health VALUES(?,?,?)",(endpoint,utc().isoformat(),outcome))
-                    if code in (404,410):
-                        c.execute("DELETE FROM push_devices WHERE endpoint=?",(endpoint,))
-                break
+            outcome,code=send_to_provider(json.loads(row["subscription"]),payload,private)
             with closing(world._connect()) as c,c:
-                c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
-                c.execute("INSERT OR REPLACE INTO push_device_health VALUES(?,?,?)",(endpoint,utc().isoformat(),"accepted"))
+                record_delivery(c,endpoint,row["player_id"],outcome,code,utc().isoformat())
+                if outcome=="accepted":
+                    c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
+            if outcome!="accepted":
+                break
     with closing(world._connect()) as c,c:
         c.execute("DELETE FROM push_events WHERE created<?",((utc()-timedelta(days=7)).isoformat(),))
         c.execute("DELETE FROM push_delivered WHERE event_id NOT IN (SELECT id FROM push_events) OR endpoint NOT IN (SELECT endpoint FROM push_devices)")
         c.execute("DELETE FROM push_device_health WHERE endpoint NOT IN (SELECT endpoint FROM push_devices)")
+        c.execute("DELETE FROM push_test_attempts WHERE requested_at<?",((utc()-timedelta(days=1)).isoformat(),))
 
 
 def worker(world):
