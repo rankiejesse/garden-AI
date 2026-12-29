@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from . import push_relay
+
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -78,7 +80,7 @@ def configure(world,token,data=None):
                 key=serialization.load_pem_private_key(private.encode(),password=None)
                 raw=key.public_key().public_bytes(serialization.Encoding.X962,serialization.PublicFormat.UncompressedPoint)
                 public=base64.urlsafe_b64encode(raw).decode().rstrip("=")
-            return {"ok":True,"public_key":public,"categories":CATEGORIES,
+            return {"ok":True,"public_key":public,"categories":CATEGORIES,"transport":push_relay.mode(),
                     "devices":c.execute("SELECT count(*) FROM push_devices WHERE player_id=?",(pid,)).fetchone()[0]}
         if data.get("command")=="disable_all":
             c.execute("DELETE FROM push_devices WHERE player_id=?",(pid,))
@@ -152,15 +154,19 @@ def send_to_provider(subscription, payload, private):
     from pywebpush import WebPushException, webpush
 
     try:
+        transport_mode=push_relay.mode()
+        if transport_mode not in {"direct","worker"}:
+            raise push_relay.RelayError("relay-config")
+        options={"requests_session":push_relay.WorkerTransport()} if transport_mode=="worker" else {}
         webpush(subscription_info=subscription,data=json.dumps(payload),
                 vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},
-                ttl=3600,timeout=8)
+                ttl=3600,timeout=8,**options)
     except (WebPushException,OSError) as error:
         response=getattr(error,"response",None)
         code=response.status_code if response is not None else None
-        outcome=f"HTTP {code}" if code is not None else type(error).__name__
-        logging.getLogger(__name__).warning("Push delivery: provider=%s result=%s",
-            urlsplit(subscription["endpoint"]).hostname,outcome)
+        outcome=str(error) if isinstance(error,push_relay.RelayError) else f"HTTP {code}" if code is not None else type(error).__name__
+        logging.getLogger(__name__).warning("Push delivery: mode=%s provider=%s result=%s",
+            transport_mode,urlsplit(subscription["endpoint"]).hostname,outcome)
         return outcome,code
     return "accepted",None
 
@@ -199,7 +205,8 @@ def test_device(world, token, endpoint):
         outcome,code=send_to_provider(json.loads(device[0]),payload,str(key_file))
     with closing(world._connect()) as c,c:
         record_delivery(c,endpoint,pid,outcome,code,attempted.isoformat())
-    return {"ok":True,"result":outcome,"last_attempt":attempted.isoformat(),"expired":code in (404,410)}
+    return {"ok":True,"result":outcome,"last_attempt":attempted.isoformat(),"expired":code in (404,410),
+            "transport":push_relay.mode()}
 
 
 def run_pass(world,private):

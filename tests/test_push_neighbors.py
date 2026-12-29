@@ -123,3 +123,34 @@ def test_explicit_push_is_device_only_rate_limited_and_reports_result(tmp_path):
     assert all(payload["title"]=="阳台花事 · 测试推送" for _,payload in sent)
     assert push.configure(world,session,{"command":"status","endpoint":first})["result"]=="accepted"
     assert not push.configure(world,session,{"command":"status","endpoint":second})["registered"]
+
+
+def test_worker_transport_preserves_the_signed_request(monkeypatch):
+    from flower_garden import push_relay
+    monkeypatch.setenv("GARDEN_PUSH_MODE","worker")
+    monkeypatch.setenv("GARDEN_PUSH_RELAY_URL","https://relay.example.test")
+    monkeypatch.setenv("GARDEN_PUSH_RELAY_TOKEN","x"*32)
+    endpoint="https://fcm.googleapis.com/fcm/send/test"
+    ciphertext=b"\x01\x02encrypted"
+    stage="upstream"
+    def post(url,**options):
+        assert url=="https://relay.example.test/push"
+        assert options["data"]==ciphertext and options["allow_redirects"] is False
+        assert options["headers"]["authorization"]=="signed for FCM"
+        assert options["headers"]["ttl"]=="3600"
+        assert options["headers"]["X-Garden-Push-Endpoint"]==endpoint
+        return SimpleNamespace(status_code=410,headers={"X-Garden-Relay-Stage":stage})
+    class PushError(Exception):
+        def __init__(self,response):
+            self.response=response
+    def webpush(**kwargs):
+        response=kwargs["requests_session"].post(
+            endpoint,data=ciphertext,headers={"authorization":"signed for FCM","ttl":"3600"},timeout=8)
+        raise PushError(response)
+    fake={"requests":SimpleNamespace(post=post,exceptions=SimpleNamespace(RequestException=OSError)),
+          "pywebpush":SimpleNamespace(webpush=webpush,WebPushException=PushError)}
+    with patch.dict(sys.modules,fake):
+        assert push.send_to_provider({"endpoint":endpoint},{},"unused")==("HTTP 410",410)
+        stage="route"
+        assert push.send_to_provider({"endpoint":endpoint},{},"unused")==("relay-route:HTTP 410",None)
+    assert push_relay.mode()=="worker"

@@ -389,6 +389,12 @@ function pushResult(result){
   if(result==='accepted')return '推送服务已接收，请检查手机系统通知。';
   if(result==='HTTP 404'||result==='HTTP 410')return '此设备的订阅已失效，请重新启用。';
   if(result==='HTTP 401'||result==='HTTP 403')return '推送服务拒绝了授权，请重新启用后再试。';
+  if(result.startsWith('relay-')){
+    const labels={'relay-config':'中转配置不完整','relay-auth':'Worker 验证失败','relay-rate-limit':'Worker 已限流',
+      'relay-connection':'云服务器连不上 Worker','relay-provider-connection':'Worker 连不上推送服务',
+      'relay-target':'推送地址未通过白名单','relay-unexpected-response':'Worker 返回了非预期响应'};
+    return (labels[result.split(':')[0]]||'中转失败')+'（'+result+'）。';
+  }
   if(/Timeout|Connection/.test(result))return '服务器连接推送服务超时或失败（'+result+'）。';
   return '发送失败（'+result+'）。';
 }
@@ -419,6 +425,7 @@ async function pushSettings(){
     subscription?'浏览器已有订阅，当前账号尚未绑定此设备。':'当前浏览器尚未订阅。')+
     notice('系统通知权限 '+({granted:'已允许',denied:'已拒绝',default:'待授权'}[Notification.permission])+
       ' · 推送后台 '+(registration.active?'正常':'准备中')+
+      ' · 发送 '+(config.transport==='worker'?'Cloudflare Worker 中转':'直连')+
       (delivery?.provider?' · 服务 '+delivery.provider:''))+
     (keyMismatch?notice('此浏览器的订阅使用旧密钥，重新启用可更新。'):'')+
     (delivery?.last_attempt?notice('最近投递 '+new Date(delivery.last_attempt).toLocaleString('zh-CN')+' · '+pushResult(delivery.result)):'')+
