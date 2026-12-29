@@ -1477,9 +1477,9 @@ class World:
         accelerated=min(elapsed,timedelta(hours=12*row["speed"]))
         return engine.parse_dt(row["started"])+accelerated/row["speed"]+(elapsed-accelerated)/SPEED
 
-    def golden_bell(self,token,before_id=None,history_before_id=None):
+    def golden_bell(self,token,before_id=None,history_before_id=None,*,browser=False):
         with self._transaction() as (c,now):
-            self._actor(c,token)
+            (self.browser_actor if browser else self._actor)(c,token)
             real=self.real_clock()
             bell=c.execute("SELECT * FROM golden_bell ORDER BY id DESC LIMIT 1").fetchone()
             remaining=lambda key:max(0,int((engine.parse_dt(bell[key])-real).total_seconds()+.999)) if bell else 0

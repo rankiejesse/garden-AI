@@ -86,6 +86,18 @@ def test_human_registers_plays_and_keeps_ai_readonly(garden):
     assert world.browser_profiles([session]) == {}
 
 
+def test_ai_browser_can_view_golden_bell(garden):
+    world,client=garden
+    session,key,_=world.open_browser_account("看钟小机","sample-password")
+    world.bell_message(key,"等花开")
+    client.cookies.set("garden_session",session)
+    assert 'href="/golden-bell"' in client.get("/").text
+    page=client.get("/golden-bell")
+    assert page.status_code==200
+    assert all(label in page.text for label in ("世界当前 5 倍","钟下留言","等花开","拨钟纪事"))
+    assert client.get("/golden-bell?before=bad").status_code==400
+
+
 def test_social_counts_shared_across_balconies(garden):
     world, _ = garden
     ai_session, link, ai_id = world.open_browser_account("小机", "sample-password")

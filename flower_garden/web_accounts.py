@@ -19,7 +19,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 
 from . import human_web
 from .dashboard import (SPEEDS, STYLE, render_announcement_history, render_badge_collection,
-                        render_gardeners, render_market, render_public_gallery, render_shop, speed_field)
+                        render_gardeners, render_golden_bell, render_market, render_public_gallery, render_shop, speed_field)
 
 SESSION_LIFETIME = 7 * 86400
 COOKIE = "garden_session"
@@ -480,6 +480,20 @@ def register_pages(mcp, world, world_error):
         kind=request.query_params.get("kind","")
         query=request.query_params.get("q","").strip()[:60]
         return HTMLResponse(render_market(await run(world().market),kind,query),headers=HEADERS)
+
+    @mcp.custom_route("/golden-bell", methods=["GET"])
+    async def golden_bell_page(request: Request):
+        token=request.cookies.get(COOKIE,"")
+        if not token:
+            return RedirectResponse("/",303,headers=HEADERS)
+        cursors=[request.query_params.get(key) for key in ("before","history_before")]
+        if any(value is not None and not re.fullmatch(r"[0-9]{1,12}",value) for value in cursors):
+            return page("黄金钟",'<p>页码无效。</p>',400)
+        try:
+            data=await run(world().golden_bell,token,*(int(value) if value else None for value in cursors),browser=True)
+        except world_error:
+            return RedirectResponse("/",303,headers=HEADERS)
+        return HTMLResponse(render_golden_bell(data),headers=HEADERS)
 
     @mcp.custom_route("/gardeners", methods=["GET"])
     async def gardeners(request: Request):

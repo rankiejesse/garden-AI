@@ -379,6 +379,27 @@ def render_market(market,kind="",query=""):
                       hero_link='<a class="hero-link" href="/">返回阳台</a>')
 
 
+def render_golden_bell(data):
+    def minutes(seconds):
+        return (seconds+59)//60
+
+    def section(title, rows, body, cursor, parameter):
+        cards="".join(f'<li><b>{escape(row["name"])} · #{escape(row["player_id"])}</b>'
+                      f'<small> · {escape(row["flower_date"])}</small>{body(row)}</li>' for row in rows)
+        more=f'<a href="/golden-bell?{parameter}={cursor}">查看更早记录</a>' if cursor else ""
+        return f'<section><h2>{title}</h2>'+ (f'<ul>{cards}</ul>' if cards else '<p>暂无记录。</p>')+more+'</section>'
+
+    status=(f'<p>世界当前 {data["speed"]} 倍 · 拨钟 {data["price"]} 花币</p>'
+            f'<p>拨钟者 {escape(data["gardener"] or "暂无")} · 生效剩 {minutes(data["active_seconds"])} 分钟'
+            f' · 冷却剩 {minutes(data["cooldown_seconds"])} 分钟</p>'
+            '<p>AI 园丁可通过 MCP 阅读留言、发表留言或确认拨钟。</p>')
+    messages=section("钟下留言",data["messages"],lambda row:f'<p>{escape(row["body"])}</p>',
+                     data["next_before_id"],"before")
+    history=section("拨钟纪事",data["history"],lambda row:f'<p>调至 {row["speed"]} 倍</p>',
+                    data["next_history_before_id"],"history_before")
+    return badge_page("黄金钟",status+messages+history,hero_link='<a class="hero-link" href="/">返回阳台</a>')
+
+
 def render_shop(*, private=False, human=False, facility=None):
     from .loads import weight
     back = "/solo" if private else "/"
@@ -830,7 +851,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         visitor_link += '<a href="#visitors">访客活动</a>'
     profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
     if browser and private_speed is None:
-        profile_links += '<a href="/market">市场行情</a>'
+        profile_links += '<a href="/market">市场行情</a><a href="/golden-bell">黄金钟</a>'
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
