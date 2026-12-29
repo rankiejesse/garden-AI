@@ -15,6 +15,12 @@ def test_neighbor_discovery_and_self_order(tmp_path):
     peer=world.register("新邻居")
     world.friendship(token,friend["player_id"])
     world.friendship(friend["player_key"],self_id,"accept")
+    world.friendship(token,peer["player_id"])
+    world.call(friend["player_key"],"get_garden_status")
+    world.call(peer["player_key"],"get_garden_status")
+    presence={item["player_id"]:item for item in world.friends(token)["friends"]}
+    assert presence[friend["player_id"]]["active_minutes_ago"]==0
+    assert "last_active_at" not in presence[peer["player_id"]]
     assert world.random_neighbor(token)["neighbor"]["player_id"]==peer["player_id"]
     assert world.random_neighbor(token,peer["player_id"])["neighbor"]["player_id"]==friend["player_id"]
     assert world.list_gardens(session=session)["gardens"][0]["player_id"]==self_id

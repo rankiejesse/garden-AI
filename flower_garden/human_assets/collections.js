@@ -5,6 +5,15 @@ const id=()=>crypto.randomUUID().replaceAll('-','');
 const relationNames={friends:'好友',sent:'已申请',received:'待处理'};
 const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
 
+function presence(g,friend){
+  if(friend?.status!=='friends')return '';
+  const minutes=friend.active_minutes_ago;
+  const label=minutes===undefined?'暂无活跃记录':
+    minutes<5?'刚刚活跃':minutes<60?minutes+' 分钟前':
+      minutes<1440?Math.floor(minutes/60)+' 小时前':Math.floor(minutes/1440)+' 天前';
+  return '<small class="friend-presence'+(minutes<5?' recently-active':'')+'">'+g.esc(label)+'</small>';
+}
+
 export async function neighbors(g){
   const d=g.state.data;
   if(g.state.visit){
@@ -27,6 +36,7 @@ export async function neighbors(g){
   g.state.relations=lookup.relations;
   const directories=lookup.gardens;
   const relationMap=new Map(lookup.relations.map(person=>[person.player_id,person.status]));
+  const friendDetails=new Map(lookup.relations.map(person=>[person.player_id,person]));
   const incoming=lookup.relations.filter(person=>person.status==='received');
   const actions=person=>{
     const status=person.status||relationMap.get(person.player_id);
@@ -37,7 +47,7 @@ export async function neighbors(g){
       g.button('送礼',()=>gift(g,target_id,person.name));
     return g.button(status==='sent'?'已发送申请':'添加好友',()=>g.simple('添加 '+person.name+' 为好友','world_friend',{target_id,action:'request'}),{disabled:status==='sent'});
   };
-  const people=directories.map(person=>card(g,person.name,'<small class="quiet-meta">'+g.esc('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
+  const people=directories.map(person=>card(g,person.name,presence(g,friendDetails.get(person.player_id))+'<small class="quiet-meta">'+g.esc('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
     ' · '+(person.player_id===d.profile.id?'自己':relationNames[relationMap.get(person.player_id)]||'非好友'))+'</small>'+
     (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
     (person.player_id===d.profile.id?'':'<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+

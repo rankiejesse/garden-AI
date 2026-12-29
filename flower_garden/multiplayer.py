@@ -1089,8 +1089,22 @@ class World:
 
     def friends(self,token):
         with self._transaction() as (c,now):
-            a=self._actor(c,token)['id'];rows=c.execute('''SELECT p.id AS player_id,p.name,f.accepted,f.requester FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END WHERE f.a=? OR f.b=?''',(a,a,a)).fetchall()
-            return dict(ok=True,friends=[dict(player_id=public_id(r['player_id']),name=r['name'],status='friends' if r['accepted'] else 'sent' if r['requester']==a else 'received') for r in rows])
+            pid=self._actor(c,token)["id"]
+            rows=c.execute("""SELECT p.id,p.name,f.accepted,f.requester,m.seen
+                FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END
+                LEFT JOIN world_market_activity m ON m.player_id=p.id AND f.accepted=1
+                WHERE (f.a=? OR f.b=?) AND p.account_state='active'""",(pid,pid,pid))
+            real=self.real_clock()
+            friends=[]
+            for row in rows:
+                status="friends" if row["accepted"] else "sent" if row["requester"]==pid else "received"
+                item=dict(player_id=public_id(row["id"]),name=row["name"],status=status)
+                if row["accepted"]:
+                    item["last_active_at"]=row["seen"]
+                    if row["seen"]:
+                        item["active_minutes_ago"]=max(0,int((real-engine.parse_dt(row["seen"])).total_seconds()//60))
+                friends.append(item)
+            return dict(ok=True,friends=friends)
 
     def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id,*,status="inventory"):
         # A dead, uprooted archival parent retains exact traits for ordinary flower
