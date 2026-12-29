@@ -267,6 +267,9 @@ def init_db():
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN stored INTEGER NOT NULL DEFAULT 0")
         if "picked" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_bags)")}:
             conn.execute("ALTER TABLE fungus_bags ADD COLUMN picked INTEGER NOT NULL DEFAULT 0")
+        for table,column in (("fungus_boxes","cover_installed_at"),("fungus_boxes","cover_mounted_at"),("fungus_bags","fresh_until")):
+            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         lease_columns = {row["name"] for row in conn.execute("PRAGMA table_info(facility_lease)")}
         for column in ("real_checkpoint", "game_checkpoint", "debt_at", "ended_at", "rent_intervals"):
             if column not in lease_columns:

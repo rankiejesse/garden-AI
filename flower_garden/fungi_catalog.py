@@ -30,7 +30,11 @@ FUNGI = {
 BOX = "fungus_box"
 WIDTH_CM = 40
 BOX_KG = 8
+FRESH_COVER = "fungus_fresh_cover"
+COVER_DAYS = 60
+FRESH_HOURS = 48
 DEVICES = {
+    FRESH_COVER: ("菌菇低温保鲜罩",35,"preservation"),
     "fungus_meter": ("菌菇温湿度计",15,"meter"),
     "fungus_humidifier": ("菌菇加湿器",35,"humidity"),
     "fungus_thermostat": ("菌菇温控器",50,"temperature"),

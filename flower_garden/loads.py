@@ -7,7 +7,7 @@ WEIGHTS = {
     "pot_small": .3, "pot_medium": 1.5, "pot_large": 1.2, "pot_hanging": .6,
     "water_tank_3l": .5, "water_tank_8l": .8, "water_tank_20l": 1.5, "water_tank_50l": 3,
     "drip_kit": .2, "fungus_box": 3, "fungus_meter": .1, "fungus_humidifier": 1,
-    "fungus_thermostat": 2, "fungus_fan": .5, "fungus_shade": .2,
+    "fungus_thermostat": 2, "fungus_fan": .5, "fungus_shade": .2, "fungus_fresh_cover": .2,
     "seedling_tray": .5, "seedling_dome": .3, "beehive": 5,
     "trellis_small": .3, "trellis_large": .8, "plant_stakes": .1, "shade_cloth": .15,
     "frost_cover": .25, "insect_net": .2, "sticky_trap": .02, "plant_labels": .01,

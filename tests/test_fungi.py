@@ -4,7 +4,7 @@ import pytest
 
 from flower_garden import dashboard, db, engine, fungi, multiplayer, server
 from flower_garden.catalog import SPECIES
-from flower_garden.fungi_catalog import BOX, FUNGI
+from flower_garden.fungi_catalog import BOX, FRESH_COVER, FUNGI
 
 
 def action(name, **args):
@@ -34,6 +34,85 @@ def setup_box(species="fly_agaric"):
 
 def check(box):
     return action("get_fungus_box",box_id=box)["boxes"][0]
+
+
+def install_cover(box):
+    assert server.buy_item(FRESH_COVER)["ok"]
+    return action("install_fungus_device",box_id=box,item_id=FRESH_COVER)
+
+
+def test_fresh_cover_keeps_each_of_three_flushes_until_harvest(garden):
+    box=setup_box()
+    assert install_cover(box)["ok"]
+    assert not action("install_fungus_device",box_id=box,item_id=FRESH_COVER)["ok"]
+    for batch,hours in enumerate((41,28,28),1):
+        assert action("mist_fungus_box",box_id=box,humidity_points=10)["ok"]
+        garden[0]+=timedelta(hours=hours)
+        ripe=check(box)
+        for _ in range(12):
+            if ripe["stage"]=="ripe":
+                break
+            garden[0]+=timedelta(hours=1)
+            ripe=check(box)
+        assert ripe["stage"]=="ripe" and ripe["batch"]==batch and not ripe["preserving"]
+        garden[0]+=timedelta(hours=60)
+        held=check(box)
+        assert held["stage"]=="ripe" and held["batch"]==batch and held["preserving"]
+        assert held["harvestable"]==ripe["harvestable"] and held["quality"]==ripe["quality"]
+        sale=action("harvest_fungi",box_id=box)
+        assert sale["ok"] and sale["next_stage"]==("spent" if batch==3 else "rest")
+
+
+def test_fresh_cover_offline_expiry_does_not_restore_or_retroactively_age(garden):
+    box=setup_box()
+    assert install_cover(box)["ok"]
+    with db.connect() as conn:
+        installed=garden[0]-timedelta(days=60)+timedelta(hours=66,minutes=30)
+        conn.execute("UPDATE fungus_boxes SET cover_installed_at=?",(installed.isoformat(),))
+    garden[0]+=timedelta(hours=65)
+    held=check(box)
+    assert held["preserving"]
+    assert held["fresh_cover"]["remaining_hours"]==1.5
+    garden[0]+=timedelta(hours=3)
+    after=check(box)
+    assert after["stage"]=="spores" and not after["preserving"]
+    assert after["fresh_cover"]["status_label"]=="已过期"
+    assert install_cover(box)["ok"]
+    current=check(box)
+    assert current["stage"]=="spores" and current["best_until"]==held["best_until"]
+    harvested=action("harvest_fungi",box_id=box)
+    assert harvested["ok"] and harvested["quality"]==pytest.approx(held["quality"]-6)
+
+
+def test_fresh_cover_storage_and_reinstall_cannot_extend_same_flush(garden):
+    box=setup_box()
+    assert install_cover(box)["ok"]
+    garden[0]+=timedelta(hours=64)
+    deadline=check(box)["best_until"]
+    assert action("store_fungus_box",box_id=box)["ok"]
+    garden[0]+=timedelta(hours=6)
+    assert action("place_stored_fungus_box",box_id=box,x_cm=0,y_cm=0)["ok"]
+    assert check(box)["best_until"]==deadline
+    assert action("remove_fungus_device",box_id=box,item_id=FRESH_COVER)["ok"]
+    assert action("get_fungus_box")["stored_fresh_covers"]
+    assert action("install_fungus_device",box_id=box,item_id=FRESH_COVER)["ok"]
+    assert check(box)["stage"]=="spores"
+    garden[0]+=timedelta(hours=12)
+    assert not action("harvest_fungi",box_id=box)["ok"]
+
+
+def test_reusable_fresh_cover_retains_first_install_expiry_in_another_box(garden):
+    box=setup_box()
+    assert install_cover(box)["ok"]
+    expires=check(box)["fresh_cover"]["expires"]
+    garden[0]+=timedelta(days=10)
+    assert action("remove_fungus_device",box_id=box,item_id=FRESH_COVER)["ok"]
+    garden[0]+=timedelta(days=2)
+    assert server.buy_item(BOX)["ok"]
+    second=action("create_fungus_box",x_cm=50,y_cm=0)["box_id"]
+    assert action("install_fungus_device",box_id=second,item_id=FRESH_COVER)["ok"]
+    cover=check(second)["fresh_cover"]
+    assert cover["expires"]==expires and cover["remaining_hours"]==48*24
 
 
 def test_offline_missed_window_advances_next_batch_and_is_idempotent(garden):

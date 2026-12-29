@@ -27,6 +27,9 @@ GROUPS = {
 }
 
 SPECIAL = {
+    "fungus_fresh_cover": ("延长成熟菌菇的采收窗口", ("install_fungus_device","get_fungus_box","remove_fungus_device"),
+        "正常成熟窗口结束后自动延长最多48花历小时，保留成熟度、品质和数量",
+        "每箱一件，首次安装起有效60花历日；未到期可拆回换箱，离箱继续计时；同批最多延长一次，散孢后无法恢复", "每箱装一件，到期需更换"),
     "soil_seedling": ("填充育苗基质", ("fill_seedling_tray",), "为育苗穴提供无菌基质", "仅限育苗盘", "按升"),
     "shears": ("剪除受损枝叶", ("prune_plant",), "缓解符合条件的病害", "永久工具，每株遵守修剪冷却", "不消耗"),
     "watering_can": ("设定目标湿度并批量浇灌", ("water_with_can", "water_plant"), "按差值自动补水，达标跳过", "默认75%，同盆只扣一次；手动逐株免费", "每实际浇灌一盆扣1点耐久"),

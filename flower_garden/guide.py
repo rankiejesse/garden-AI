@@ -156,7 +156,7 @@ TOPICS = (
     Topic("fungi", "观赏菌菇", "培养箱、出菇与标本", "部署培养箱，装入菌包。参考物种条件调节环境，成熟后手动采收。",
           "每箱占40×40厘米，空箱3公斤、菌包5公斤，设备另计。设备可自动维持不同环境指标。",
           "成熟窗口12～24小时；错过会散孢衰败，同袋最多三批且逐批减产。观赏菌菇可直接出售或收藏。",
-          "可做标本和写生，联机菌菇价格按菌种随十五花历日销量变化。收纳保留菌包、设备及污染，未成熟阶段暂停，成熟批次仍会老化。",
+          "低温保鲜罩35花币，安装有效60花历日；每批成熟窗口结束时最多额外保鲜48花历小时。拆装不重置额度，收纳和离线期间照常计时。可做标本和写生，联机菌菇价格按菌种随十五花历日销量变化。",
           ("get_fungus_catalog","create_fungus_box","load_fungus_bag","get_fungus_box","configure_fungus_box",
            "install_fungus_device","store_fungus_box","list_stored_fungus_boxes","place_stored_fungus_box",
            "move_fungus_box","harvest_fungi","sell_fungi","preserve_fungus","get_fungus_collection"),

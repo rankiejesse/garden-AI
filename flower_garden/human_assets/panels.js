@@ -256,10 +256,14 @@ export function fungus(g,id){
       g.field('通风',g.number('air',b.targets?.air??.5,0,1,.05)),'configure_fungus_box',v=>({box_id:id,temperature:Number(v.temperature),humidity:Number(v.humidity),light:Number(v.light),air:Number(v.air)})))+
     g.button('安装设备',()=>installFungus(g,id))+g.button('采收',()=>g.simple('采收 '+b.name,'harvest_fungi',{box_id:id},{onSuccess:()=>{g.state.bagGroup='fungi';g.go('bag');}}),{disabled:!['ripe','spores'].includes(b.stage),style:'primary'})+
     g.button('清理菌包',()=>g.simple('清理菌包','discard_fungus_bag',{box_id:id,confirm:true},{confirm:'确认清理'}),{disabled:b.stage==='empty',style:'danger'});
-  const devices=(b.devices||[]).map(k=>g.button('拆下 '+(products.get(k)||'设备'),()=>g.simple('拆卸设备','remove_fungus_device',{box_id:id,item_id:k},{confirm:'确认拆卸'}))).join('');
+  const devices=(b.devices||[]).map(k=>g.button('拆下 '+(products.get(k)||'设备'),()=>g.simple('拆卸设备','remove_fungus_device',{box_id:id,item_id:k},{
+    confirm:'确认拆卸',note:k==='fungus_fresh_cover'?'拆下后本批保鲜结束。未到期的罩会返还库存，原有效期继续计时。':''}))).join('');
   g.show(b.name||'培养箱 '+id,growthPicture(g,b,b.stage_label,true)+g.notice(b.stage_label+(b.batch?' · 第 '+b.batch+' 批':'')+' · '+g.num(b.weight_kg)+' kg')+
     (b.overflow?g.notice('超额占用，可继续养护，移回合法区域或扩容后可换菌包。'):'')+
-    (b.best_until?g.notice('最佳采收窗口 · '+g.countdown(b.best_until)):'')+g.notice(text)+
+    (b.fresh_cover?g.notice('菌菇低温保鲜罩 · '+b.fresh_cover.status_label+' · 剩余 '+g.num(b.fresh_cover.remaining_hours)+' 花历小时'):'')+
+    (b.preserving?g.notice('本批正在保鲜，品质和数量维持不变。'):'')+
+    (b.best_until?g.notice('最佳采收窗口 · '+g.countdown(b.best_until)):'')+
+    (b.harvest_until?g.notice('本批可采收时间 · '+g.countdown(b.harvest_until)):'')+g.notice(text)+
     (b.moisture!==undefined?metrics(g,[['基质水分',b.moisture]]):'')+
     (b.stage_progress!==undefined?metrics(g,[['本阶段进度',b.stage_progress]])+g.notice('环境会影响生长速度；后续批次 '+b.batches_left+' 批。'):'')+
     g.notice(b.quality!==undefined?'菌包品质 '+g.num(b.quality)+' · 污染 '+g.num(b.contamination):'')+

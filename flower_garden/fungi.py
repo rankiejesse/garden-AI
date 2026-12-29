@@ -3,7 +3,7 @@ from datetime import timedelta
 import math
 
 from .environment import balcony_settings, environment_at
-from .fungi_catalog import BOX, DEVICES, FUNGI, WIDTH_CM
+from .fungi_catalog import BOX, COVER_DAYS, DEVICES, FRESH_COVER, FRESH_HOURS, FUNGI, WIDTH_CM
 
 
 SCHEMA = """
@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS fungus_boxes (
  id INTEGER PRIMARY KEY AUTOINCREMENT, x REAL NOT NULL, y REAL NOT NULL,
  temperature REAL, humidity REAL, air REAL, light REAL, manual_until TEXT,
  moisture REAL NOT NULL DEFAULT 62
+);
+CREATE TABLE IF NOT EXISTS stored_fungus_covers (
+ id INTEGER PRIMARY KEY, installed_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS fungus_devices (
  box_id INTEGER NOT NULL REFERENCES fungus_boxes(id) ON DELETE CASCADE, item_id TEXT NOT NULL,
@@ -137,21 +140,38 @@ def _bloom(conn, bag, spec, tick):
 
 def finish_batch(bag):
     bag["picked"] = 0
+    bag["fresh_until"] = None
     if bag["batch"] >= 3:
         bag.update(stage="spent",yield_count=0)
     else:
         bag.update(stage="rest",progress=0,yield_count=0,ripe_at=None)
 
 
-def _hour(conn, bag, spec, tick, env, moisture):
+def freshness_deadline(bag,spec,installed_at=None,mounted_at=None):
+    normal=stamp(bag["ripe_at"])+timedelta(hours=spec.window)
+    if bag["fresh_until"]:
+        return stamp(bag["fresh_until"])
+    if installed_at and bag["stage"]=="ripe":
+        installed=stamp(installed_at)
+        expires=installed+timedelta(days=COVER_DAYS)
+        if stamp(mounted_at or installed_at)<=normal<expires:
+            return min(normal+timedelta(hours=FRESH_HOURS),expires)
+    return normal
+
+
+def _hour(conn, bag, spec, tick, env, moisture, cover=None, mounted=None):
     stage = bag["stage"]
     if stage in {"ripe","spores","decay"}:
-        age = (tick-stamp(bag["ripe_at"])).total_seconds()/3600
-        if age >= spec.window+24:
+        normal=stamp(bag["ripe_at"])+timedelta(hours=spec.window)
+        deadline=freshness_deadline(bag,spec,cover,mounted)
+        if tick>=normal and deadline>normal:
+            bag["fresh_until"]=deadline.isoformat()
+        age = (tick-deadline).total_seconds()/3600
+        if age >= 24:
             finish_batch(bag)
-        elif age >= spec.window+12:
+        elif age >= 12:
             bag["stage"] = "decay"
-        elif age >= spec.window:
+        elif age >= 0:
             bag["stage"] = "spores"
         return
     if stage == "rest":
@@ -195,7 +215,7 @@ def advance(conn, now):
                 if bag["stage"] not in {"ripe","spores","decay"}:
                     tick = now
                     break
-                _hour(conn,bag,spec,tick,None,moisture)
+                _hour(conn,bag,spec,tick,None,moisture,box["cover_installed_at"],box["cover_mounted_at"])
                 continue
             weather = cache.get(tick)
             if weather is None:
@@ -204,11 +224,12 @@ def advance(conn, now):
             moisture = max(0,moisture-max(.07,(94-env["humidity"])*.013))
             if "fungus_humidifier" in installed and moisture < 65:
                 moisture = min(65,moisture+.5)
-            _hour(conn,bag,spec,tick,env,moisture)
+            _hour(conn,bag,spec,tick,env,moisture,box["cover_installed_at"],box["cover_mounted_at"])
         bag["last_tick"] = tick.isoformat()
         conn.execute("""UPDATE fungus_bags SET batch=:batch,stage=:stage,progress=:progress,
           contamination=:contamination,quality=:quality,last_tick=:last_tick,ripe_at=:ripe_at,
-          yield_count=:yield_count,picked=:picked,cap_mm=:cap_mm,stem_mm=:stem_mm,form=:form,glow=:glow WHERE id=:id""",bag)
+          yield_count=:yield_count,picked=:picked,cap_mm=:cap_mm,stem_mm=:stem_mm,form=:form,glow=:glow,
+          fresh_until=:fresh_until WHERE id=:id""",bag)
         conn.execute("UPDATE fungus_boxes SET moisture=? WHERE id=?",(moisture,bag["box_id"]))
 
 
@@ -220,10 +241,10 @@ def available_harvest(bag, now):
     if not bag or bag["stage"] not in {"ripe","spores"}:
         return 0,0
     spec = FUNGI[bag["species"]]
-    age = (now-stamp(bag["ripe_at"])).total_seconds()/3600
-    if age >= spec.window+12:
+    age = (now-freshness_deadline(bag,spec)).total_seconds()/3600
+    if age >= 12:
         return 0,0
-    loss = max(0,age-spec.window)
+    loss = max(0,age)
     qty = max(1,math.floor(bag["yield_count"]*(1-loss*.055)+1e-9))
     return max(0,qty-bag["picked"]),round(max(10,bag["quality"]-loss*4),2)
 
@@ -253,7 +274,13 @@ def boxes(conn, now, *, public=False, box_id=None, stored=False):
                 row.update(quality=round(bag["quality"],2),contamination=round(bag["contamination"],2),
                            yield_count=bag["yield_count"],last_tick=bag["last_tick"])
                 if bag["ripe_at"] and bag["stage"] in {"ripe","spores","decay"}:
-                    row["best_until"] = (stamp(bag["ripe_at"])+timedelta(hours=spec.window)).isoformat()
+                    normal=stamp(bag["ripe_at"])+timedelta(hours=spec.window)
+                    deadline=freshness_deadline(bag,spec,box["cover_installed_at"],box["cover_mounted_at"])
+                    row.update(best_until=deadline.isoformat(),
+                               harvest_until=(deadline+timedelta(hours=12)).isoformat(),
+                               harvest_remaining_hours=round(max(0,(deadline+timedelta(hours=12)-now).total_seconds()/3600),2),
+                               preserving=normal<=now<deadline,
+                               preservation_label="正在保鲜" if normal<=now<deadline else "未在保鲜")
         if not public:
             from . import loads
             row.update(weight_kg=round(loads.box_weight(conn,box["id"]),3),stored=bool(box["stored"]))
@@ -261,6 +288,11 @@ def boxes(conn, now, *, public=False, box_id=None, stored=False):
             env = environment(box,installed,now,environment_at(now,conn))
             row.update(devices=installed,moisture=round(box["moisture"],1),manual_until=box["manual_until"],
                        targets={key:box[key] for key in SETTINGS})
+            if box["cover_installed_at"]:
+                expires=stamp(box["cover_installed_at"])+timedelta(days=COVER_DAYS)
+                row["fresh_cover"]={"expires":expires.isoformat(),
+                                    "remaining_hours":round(max(0,(expires-now).total_seconds()/3600),2),
+                                    "status_label":"有效" if expires>now else "已过期"}
             if "fungus_meter" in installed:
                 row["readings"] = {key:round(value,2) for key,value in env.items()}
                 if bag:
@@ -280,6 +312,28 @@ def mist(conn, box_id, humidity_points, ceiling=80):
 
 def _consume(c,item):
     return bool(c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=? AND quantity>=1",(item,)).rowcount)
+
+
+def return_cover(c,installed,now):
+    if installed and now<stamp(installed)+timedelta(days=COVER_DAYS):
+        c.execute("INSERT INTO stored_fungus_covers(installed_at) VALUES(?)",(installed,))
+        _refund(c,FRESH_COVER)
+        return True
+    return False
+
+
+def consume_cover(c,now):
+    # Prefer the oldest reusable cover, leaving a new one unopened where possible.
+    cutoff=(now-timedelta(days=COVER_DAYS)).isoformat()
+    expired=c.execute("DELETE FROM stored_fungus_covers WHERE installed_at<=?",(cutoff,)).rowcount
+    if expired:
+        c.execute("UPDATE inventory SET quantity=max(0,quantity-?) WHERE item_id=?",(expired,FRESH_COVER))
+    if not _consume(c,FRESH_COVER):
+        return None
+    row=c.execute("SELECT * FROM stored_fungus_covers ORDER BY installed_at,id LIMIT 1").fetchone()
+    if row:
+        c.execute("DELETE FROM stored_fungus_covers WHERE id=?",(row["id"],))
+    return row["installed_at"] if row else now.isoformat()
 
 
 def _refund(c,item):
@@ -383,19 +437,24 @@ def register(mcp, connect, clock, ledger):
 
     @mcp.tool()
     def remove_fungus_box(box_id: int) -> dict:
-        """回收空箱或已耗尽的培养箱与全部设备；有活跃菌包时请先采收或清理。"""
+        """回收空箱或耗尽的培养箱及设备，低温保鲜罩沿用原有效期。"""
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            advance(c,clock())
+            now=clock()
+            advance(c,now)
             bag = last_bag(c,box_id)
             if bag and bag["stage"] not in TERMINAL:
                 return _error("箱内仍有活跃菌包")
             installed = devices(c,box_id)
+            box=c.execute("SELECT cover_installed_at FROM fungus_boxes WHERE id=?",(box_id,)).fetchone()
             if not c.execute("DELETE FROM fungus_boxes WHERE id=?",(box_id,)).rowcount:
                 return _error("找不到培养箱")
-            for item in [BOX,*installed]:
+            recovered=[BOX,*(item for item in installed if item!=FRESH_COVER)]
+            for item in recovered:
                 _refund(c,item)
-            return {"ok":True,"recovered":[BOX,*installed]}
+            if FRESH_COVER in installed and return_cover(c,box["cover_installed_at"],now):
+                recovered.append(FRESH_COVER)
+            return {"ok":True,"recovered":recovered}
 
     @mcp.tool()
     def load_fungus_bag(box_id: int, species_id: str) -> dict:
@@ -437,33 +496,55 @@ def register(mcp, connect, clock, ledger):
 
     @mcp.tool()
     def install_fungus_device(box_id: int, item_id: str) -> dict:
-        """安装温湿度计、加湿器、温控器、通风设备或遮光罩；每箱同种限一件。"""
+        """安装菌菇设备，每箱同种限一件。低温保鲜罩有效60花历日，到期用新件更换。"""
         if item_id not in DEVICES:
             return _error("这不是菌菇箱设备")
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            if not c.execute("SELECT 1 FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone():
+            box=c.execute("SELECT * FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone()
+            if not box:
                 return _error("找不到培养箱")
-            if item_id in devices(c,box_id):
+            now=clock()
+            installed=item_id in devices(c,box_id)
+            replacing=(item_id==FRESH_COVER and installed and box["cover_installed_at"]
+                       and now>=stamp(box["cover_installed_at"])+timedelta(days=COVER_DAYS))
+            if installed and not replacing:
                 return _error("已经安装同种设备")
-            error = loads.check(c,loads.weight(item_id))
+            error = loads.check(c,0 if replacing else loads.weight(item_id))
             if error:
                 return error
-            advance(c,clock())
-            if not _consume(c,item_id):
+            advance(c,now)
+            cover_started=None
+            if item_id==FRESH_COVER:
+                cover_started=consume_cover(c,now)
+                if cover_started is None:
+                    return _error("没有尚在有效期内或未启用的保鲜罩")
+            elif not _consume(c,item_id):
                 return _error("设备库存不足")
-            c.execute("INSERT INTO fungus_devices VALUES(?,?)",(box_id,item_id))
+            if not replacing:
+                c.execute("INSERT INTO fungus_devices VALUES(?,?)",(box_id,item_id))
+            if item_id==FRESH_COVER:
+                c.execute("UPDATE fungus_boxes SET cover_installed_at=?,cover_mounted_at=? WHERE id=?",
+                          (cover_started,now.isoformat(),box_id))
             return {"ok":True,"device":item_id}
 
     @mcp.tool()
     def remove_fungus_device(box_id: int, item_id: str) -> dict:
-        """拆回设备并返还库存，拆卸前补算旧环境。"""
+        """拆回设备并补算旧环境，未到期的低温保鲜罩返还库存并继续计时。"""
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            advance(c,clock())
+            now=clock()
+            advance(c,now)
+            box=c.execute("SELECT cover_installed_at FROM fungus_boxes WHERE id=?",(box_id,)).fetchone()
             if not c.execute("DELETE FROM fungus_devices WHERE box_id=? AND item_id=?",(box_id,item_id)).rowcount:
                 return _error("该设备未安装")
-            _refund(c,item_id)
+            if item_id==FRESH_COVER:
+                return_cover(c,box["cover_installed_at"],now)
+                c.execute("UPDATE fungus_boxes SET cover_installed_at=NULL,cover_mounted_at=NULL WHERE id=?",(box_id,))
+                c.execute("""UPDATE fungus_bags SET fresh_until=?,stage='spores' WHERE box_id=? AND stage='ripe'
+                    AND fresh_until>?""",(now.isoformat(),box_id,now.isoformat()))
+            else:
+                _refund(c,item_id)
             return {"ok":True,"device":item_id}
 
     @mcp.tool()
@@ -512,7 +593,14 @@ def register(mcp, connect, clock, ledger):
             capacity=loads.settled_status(c)
             for box in result:
                 box["overflow"]=box["box_id"] in capacity["overflow_boxes"]
-            return {"ok":True,"boxes":result,"harvests":stock}
+            covers=[]
+            for row in c.execute("SELECT installed_at FROM stored_fungus_covers ORDER BY installed_at,id"):
+                expiry=stamp(row["installed_at"])+timedelta(days=COVER_DAYS)
+                if expiry>now:
+                    covers.append({"expires":expiry.isoformat(),
+                                   "remaining_hours":round((expiry-now).total_seconds()/3600,2),
+                                   "status_label":"已拆下，继续计时"})
+            return {"ok":True,"boxes":result,"harvests":stock,"stored_fresh_covers":covers}
 
     @mcp.tool()
     def harvest_fungi(box_id: int) -> dict:
@@ -532,7 +620,7 @@ def register(mcp, connect, clock, ledger):
             lot = add_harvest(c,bag,now,qty,score)
             updated = dict(bag)
             finish_batch(updated)
-            c.execute("UPDATE fungus_bags SET stage=?,progress=0,yield_count=0,picked=0,last_tick=? WHERE id=?",
+            c.execute("UPDATE fungus_bags SET stage=?,progress=0,yield_count=0,picked=0,fresh_until=NULL,last_tick=? WHERE id=?",
                       (updated["stage"],now.isoformat(),bag["id"]))
             return {"ok":True,"harvest_id":lot,"quantity":qty,"quality":score,"next_stage":updated["stage"]}
 

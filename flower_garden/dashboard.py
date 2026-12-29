@@ -755,6 +755,13 @@ def render_fungi(c, now, *, play=None):
         parts.append(f'<article>{fungus_visual(box,now)}<p>基质水分 {box["moisture"]:g}%</p>')
         if box.get("best_until"):
             parts.append(f'<p><time datetime="{escape(box["best_until"])}">最佳采收截止 {escape(box["best_until"])}</time></p>')
+        if box.get("fresh_cover"):
+            cover=box["fresh_cover"]
+            parts.append(f'<p>菌菇低温保鲜罩 · {escape(cover["status_label"])} · 剩余 {cover["remaining_hours"]:g} 花历小时</p>')
+        if box.get("preserving"):
+            parts.append('<p>本批正在保鲜</p>')
+        if box.get("harvest_until"):
+            parts.append(f'<p>可采收截止 <time datetime="{escape(box["harvest_until"])}">{escape(box["harvest_until"])}</time></p>')
         if play:
             operation, title = (
                 ("load_fungus_bag", "装入菌包") if box["stage"] in {"empty","spent","contaminated"} else

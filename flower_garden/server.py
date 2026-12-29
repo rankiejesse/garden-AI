@@ -455,13 +455,18 @@ def get_inventory() -> list[dict]:
         for item in items:
             definition = ITEMS.get(item["item_id"])
             if definition:
+                if item["item_id"] == fungi.FRESH_COVER:
+                    cutoff=(now_utc()-timedelta(days=fungi.COVER_DAYS)).isoformat()
+                    expired=c.execute("SELECT count(*) FROM stored_fungus_covers WHERE installed_at<=?",
+                                      (cutoff,)).fetchone()[0]
+                    item["quantity"]=max(0,item["quantity"]-expired)
                 if item["item_id"] == "plant_stakes":
                     item["stakes_available"] = round(item["quantity"]*5)
                 item.update(name=definition["name"], **shop_usage.usage(item["item_id"], definition, mcp._tool_manager))
             if item["item_id"] == "watering_can" and item["quantity"] >= 1:
                 row = c.execute("SELECT durability FROM watering_can_state WHERE id=1").fetchone()
                 item["durability"] = row["durability"] if row else ITEMS["watering_can"]["durability"]
-        return items
+        return [item for item in items if item["item_id"]!=fungi.FRESH_COVER or item["quantity"]>0]
 
 @mcp.tool()
 def buy_item(item_id: str, quantity: float=1) -> dict:
