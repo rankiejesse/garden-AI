@@ -884,9 +884,10 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     if browser and private_speed is None:
         profile_links += '<a href="/market">市场行情</a><a href="/golden-bell">黄金钟</a>'
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
+    auto_refresh = f' data-dashboard-refresh="{refresh_url}"' if browser and not human else ""
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>阳台花事</title>
-    <style>{STYLE}</style><main data-ui-scope="dashboard-{player_id or 'local'}-{mode}">
+    <style>{STYLE}</style><main data-ui-scope="dashboard-{player_id or 'local'}-{mode}"{auto_refresh}>
     <header class="brandbar"><a class="brand" href="/">阳台花事</a>{clock}
     <nav aria-label="看板操作"><a href="{refresh_url}">刷新看板</a><a href="{shop_url}">商店</a>
     <a href="#discovery">图鉴</a><a href="#fungi">菌菇</a>{profile_links}{visitor_link}{account_links}</nav></header>

@@ -36,6 +36,7 @@ HEADERS = {
 # Browsers can send Origin: null for HTML forms under no-referrer.
 FORM_HEADERS = {**HEADERS, "Referrer-Policy": "same-origin"}
 COPY_POLICY = HEADERS["Content-Security-Policy"] + "; script-src 'self'"
+DASHBOARD_HEADERS = {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY + "; connect-src 'self'"}
 COPY_SCRIPT = """
 const copyButton = document.querySelector('#copy-link');
 copyButton.addEventListener('click', async () => {
@@ -480,8 +481,9 @@ def register_pages(mcp, world, world_error):
         token = request.cookies.get(COOKIE, "")
         if token:
             try:
-                html = await run(world().render_dashboard, token, browser=True)
-                return HTMLResponse(bind_account_forms(html, token), headers=headers_for_play(None))
+                html = await run(world().render_dashboard, token, browser=True,
+                                 passive=request.query_params.get("passive") == "1")
+                return HTMLResponse(bind_account_forms(html, token), headers=DASHBOARD_HEADERS)
             except world_error:
                 pass
         return show_form("login")
@@ -668,10 +670,11 @@ def register_pages(mcp, world, world_error):
                     return RedirectResponse("/garden?mode=solo", 303, headers=HEADERS)
                 try:
                     html = await run(world().render_dashboard, request.cookies.get(COOKIE, ""),
-                                     browser=True, private=True)
+                                     browser=True, private=True,
+                                     passive=request.query_params.get("passive") == "1")
                 except world_error:
                     return RedirectResponse("/", 303, headers=HEADERS)
-                return HTMLResponse(bind_account_forms(html, session), headers=headers_for_play(None))
+                return HTMLResponse(bind_account_forms(html, session), headers=DASHBOARD_HEADERS)
             if action == "link":
                 try:
                     token, pid = await run(world().current_mcp_link, request.cookies.get(COOKIE, ""))

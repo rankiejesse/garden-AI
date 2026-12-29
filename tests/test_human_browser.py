@@ -33,6 +33,42 @@ def live_garden(tmp_path):
             worker.join(timeout=8)
 
 
+@pytest.mark.parametrize("path", ["/", "/solo"])
+def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, path):
+    base, world = live_garden
+    session, key, recipient = world.open_browser_account("看板小机", "example-password")
+    sender = world.register("新邻居")
+    with playwright.sync_playwright() as run:
+        browser = run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session", "value":session, "url":base}])
+        page.clock.install()
+        page.goto(base+path)
+        panel = page.locator('details[data-fold="pots"]')
+        panel.locator("summary").click()
+        page.wait_for_function("""() => JSON.parse(localStorage.getItem(
+            'garden-ui-v1/' + document.querySelector('main').dataset.uiScope))?.pots === false""")
+        world.call(key, "get_garden_status")
+        with world._transaction() as (connection, _):
+            connection.execute("UPDATE world_market_activity SET seen='2020-01-01T00:00:00'")
+        world.friendship(sender["player_key"], recipient)
+        requests = []
+        page.on("request", lambda request: requests.append(request.url) if "passive=1" in request.url else None)
+        page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:true})")
+        page.clock.fast_forward(196000)
+        assert requests == []
+        page.evaluate("delete document.hidden")
+        page.clock.fast_forward(196000)
+        page.get_by_role("link", name="通知 · 1 项待处理", exact=False).wait_for()
+        assert len(requests) == 1
+        assert not panel.evaluate("(panel) => panel.open")
+        with world._transaction() as (connection, _):
+            assert connection.execute("SELECT seen FROM world_market_activity").fetchone()["seen"] == "2020-01-01T00:00:00"
+        assert not world.call(key, "get_garden_status")["pending"]["items"][0]["read"]
+        browser.close()
+
+
 def test_friend_request_badges_survive_read_until_handled(live_garden):
     base, world = live_garden
     _, _, recipient = world.open_browser_account("阳台主人", "example-password", human=True)

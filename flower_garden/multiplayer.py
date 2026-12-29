@@ -320,21 +320,22 @@ class World:
             db.init_db()
             yield path
 
-    def render_dashboard(self, token, *, browser=False, private=False):
+    def render_dashboard(self, token, *, browser=False, private=False, passive=False):
         with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
-            c.execute("BEGIN IMMEDIATE" if browser else "BEGIN")
+            c.execute("BEGIN IMMEDIATE" if browser and not passive else "BEGIN")
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
             pid = actor["id"]
             social_counts = self._social_counts(c, pid) if browser else None
             pending_count, unread = 0, False
             if browser:
-                self._record_activity(c, pid, "solo" if private else "world")
+                if not passive:
+                    self._record_activity(c, pid, "solo" if private else "world")
                 notices = self._notification_data(c, pid)
                 pending_count = notices[0]["counts"]["friend_request"]
                 unread = bool(self._unread_notices(c, pid, notices, include_pending=False) or announcements.unread(c, pid))
             if private:
                 with self._solo_snapshot(c, actor["id"], folder) as path, closing(sqlite3.connect(path)) as local:
-                    if browser and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",
+                    if browser and not passive and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",
                                                  (actor["id"],)).fetchone():
                         self._save(c, actor["id"], path, private=True)
                     clock = solo.get_game_speed()

@@ -470,8 +470,8 @@ document.querySelector('#sketch-file').addEventListener('change', async event =>
 
 GARDEN_UI_JS = """
 (() => {
-  const root = document.querySelector('[data-ui-scope]');
-  if (root) {
+  let root = document.querySelector('[data-ui-scope]');
+  function bindPreferences(root) {
     const key = 'garden-ui-v1/' + root.dataset.uiScope;
     let state = {};
     try { state = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
@@ -486,6 +486,45 @@ GARDEN_UI_JS = """
       compact.checked = state.compact === true;
       compact.addEventListener('change', () => { state.compact = compact.checked; save(); });
     }
+  }
+  if (root) bindPreferences(root);
+
+  if (root?.dataset.dashboardRefresh) {
+    let lastInteraction = performance.now();
+    for (const event of ['pointerdown','keydown','input','scroll','submit']) {
+      window.addEventListener(event, () => {lastInteraction=performance.now();}, {capture:true, passive:true});
+    }
+    const idle = () => {
+      const speed = root.querySelector('.speed-panel select');
+      return !document.hidden && performance.now()-lastInteraction>15000 &&
+        !document.activeElement?.matches('input,select,textarea,[contenteditable]') &&
+        (!speed || speed.selectedOptions[0]?.defaultSelected) &&
+        !document.querySelector('dialog[open]') && !getSelection()?.toString();
+    };
+    const url = new URL(root.dataset.dashboardRefresh, location.origin);
+    url.searchParams.set('passive','1');
+    const schedule = () => setTimeout(async () => {
+      try {
+        if (!idle()) return;
+        const previousInteraction = lastInteraction;
+        const response = await fetch(url, {cache:'no-store', redirect:'error'});
+        if (!response.ok) return;
+        const documentSnapshot = new DOMParser().parseFromString(await response.text(),'text/html');
+        const updated = documentSnapshot.querySelector('[data-dashboard-refresh]');
+        if (!updated || updated.dataset.uiScope!==root.dataset.uiScope ||
+            !idle() || previousInteraction!==lastInteraction) return;
+        const top = window.scrollY;
+        root.replaceWith(updated);
+        root = updated;
+        bindPreferences(root);
+        window.scrollTo(0,top);
+      } catch {
+        // Leave the current view in place if the session or network is unavailable.
+      } finally {
+        schedule();
+      }
+    },180000+Math.random()*15000);
+    schedule();
   }
 
   const board = document.querySelector('[data-placement]');
