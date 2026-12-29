@@ -18,6 +18,22 @@ def garden(tmp_path):
         yield world, client
 
 
+@pytest.mark.parametrize("mode", ["world", "solo"])
+def test_mcp_growth_previews_match_human_shop(garden, mode):
+    world, _ = garden
+    _, key, _ = world.open_browser_account("查花小机", "sample-password")
+    session, _, _ = world.open_browser_account("逛商店", "sample-password", human=True)
+    world.active_balcony(key, mode)
+    plants = mp.garden_call("get_species_catalog", player_key=key)["items"]
+    fungi = mp.garden_call("get_fungus_catalog", player_key=key)["species"]
+    shop = mp.garden_call("get_shop_catalog", player_key=key)["items"]
+    products = {row["item_id"]:row["growth_preview"] for row in shop if "growth_preview" in row}
+    assert products == {row["id"]:row["growth_preview"] for row in world.human_scene(session,mode)["products"]
+                        if row.get("growth_preview")}
+    assert products["seed_marigold"] == next(p["growth_preview"] for p in plants if p["species_id"] == "marigold")
+    assert products["fungus_bag_fly_agaric"] == next(p["growth_preview"] for p in fungi if p["species_id"] == "fly_agaric")
+
+
 def test_human_registers_plays_and_keeps_ai_readonly(garden):
     world, client = garden
     ai_session, link, ai = world.open_browser_account("联机小机", "sample-password")

@@ -1,5 +1,7 @@
 """Canonical Chinese usage information shared by the shop and inventory."""
 
+from . import fungi_catalog, lifecycle
+
 GROUPS = {
     "fungus_box": ("安放观赏菌菇培养箱", ("create_fungus_box","get_fungus_box","store_fungus_box","place_stored_fungus_box"), "提供独立培养环境；收纳保留菌包及设备", "占40×40厘米，空箱3公斤，菌包另计5公斤；成熟批次收纳期间继续老化", "永久箱，每处部署一个"),
     "fungus_bag": ("接种观赏菌菇", ("load_fungus_bag","get_fungus_catalog","harvest_fungi"), "同包可分三批出菇", "须有培养箱，成熟后及时采收", "每次装入一包"),
@@ -53,3 +55,11 @@ def usage(item_id, item, tools=None):
         entries.append({"action": name, "required": tool.parameters.get("required", []) if tool else []})
     return dict(purpose=purpose, use_actions=entries, effects=effects, limits=limits,
                 purchase_unit=item["unit"], consumption_unit=consumption, implemented=True)
+
+
+def product_growth(item):
+    if species_id := item.get("species_id"):
+        return lifecycle.growth_preview(species_id)
+    if fungus_id := item.get("fungus_species"):
+        return fungi_catalog.growth_preview(fungus_id)
+    return None

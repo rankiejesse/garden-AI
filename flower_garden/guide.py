@@ -48,7 +48,7 @@ TOPICS = (
           ("plant_seed",{"species_id":"marigold","pot_id":1}), items=("seed_marigold","pot_small","soil_basic"), snapshot="planting"),
     Topic("clock", "时间与环境", "花历、四季与天气", "先看环境和季节板，再选择适合该季节的花。",
           "联机时间固定，单机可调；气候及植物习性以环境和物种数据为准。",
-          "离线状态在运行养护或状态操作时补算，读指南不补算。", "季节影响开花、节庆、订单和花展。",
+          "离线状态在运行养护或状态操作时补算，读指南不补算。", "季节影响开花。get_species_catalog 的 growth_preview 提供理想条件下入盆至首次开花及各阶段的花历小时数。",
           ("get_game_speed","get_balcony_environment","get_season_board","get_species_catalog"),
           ("get_game_speed",{})),
     Topic("soil", "花盆与种植", "盆土、排水与承重", "先核对生长空间，再摆盆、混土，查看根区及盆土状态。",

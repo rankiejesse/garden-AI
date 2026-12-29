@@ -18,7 +18,7 @@ from .growth import COLORS, describe as growth_description, illustration
 from .gallery import frames as view_frames, data_url, art_content
 from . import expansion, fungi
 from .fungi_catalog import FUNGI
-from .shop_usage import usage
+from .shop_usage import product_growth, usage
 
 STYLE = """
 :root{color-scheme:light;--ink:#24392f;--muted:#54655b;--leaf:#28513d;--paper:#fffdf7;
@@ -450,11 +450,14 @@ def render_shop(*, private=False, human=False, facility=None):
             mode = "solo" if private else "world"
             buy_url = escape("/play?" + urlencode({"mode": mode, "action": "buy_item", "item_id": item_id}))
             buy = f'<a href="{buy_url}">购买</a>' if human else ""
+            growth = product_growth(item)
+            estimate = (f'<p><small>理想条件下，{growth["milestone"]}约需 {growth["total_game_hours"]:g} 花历小时</small></p>'
+                        if growth else "")
             cards.append(
                 f'<article class="shop-card"><b>{escape(item["name"])}</b><p>{escape(info["purpose"])}</p>'
                 f'<div class="shop-price"><strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div>'
                 + (f'<small>重量 {weight(item_id):g} kg</small>' if weight(item_id) else "") +
-                f'{product_details(info)}{buy}</article>'
+                f'{estimate}{product_details(info)}{buy}</article>'
             )
         sections.append(f'<div class="shop-category" data-category="{key}">'
                         f'<h2 class="shop-title" id="{key}">{label}</h2>'

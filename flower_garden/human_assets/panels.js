@@ -59,6 +59,25 @@ function productDetails(g,p){
     culture?'适温 '+range(culture.temperature)+' °C · 湿度 '+range(culture.humidity)+'% · 光照 '+range(culture.light)+' · 通风 '+range(culture.air):''
   ].filter(Boolean).join(' · '))+'</small>';
 }
+
+function growthDetails(g, preview){
+  if(!preview)return '';
+  const duration=(hours, game=true)=>{
+    const totalMinutes=Math.round(hours*60);
+    const days=Math.floor(totalMinutes/1440);
+    const remainder=Math.floor(totalMinutes/60)%24;
+    const minutes=totalMinutes%60;
+    return [days?g.num(days)+(game?' 花历日':' 天'):'',
+      remainder?g.num(remainder)+(game?' 花历小时':' 小时'):'',
+      minutes?g.num(minutes)+' 分钟':''].filter(Boolean).join(' ')||'不到 1 分钟';
+  };
+  const speed=g.state.data.speed;
+  const real=speed>0?' · 保持 '+g.num(speed)+' 倍时约现实 '+duration(preview.total_game_hours/speed,false):' · 当前时间已暂停';
+  const stages=preview.stages.map(stage=>stage.label+' '+duration(stage.game_hours)).join(' · ');
+  const window=preview.harvest_window_game_hours?' · 成熟后最佳采收窗口 '+duration(preview.harvest_window_game_hours):'';
+  return '<div><p><b>'+g.esc('理想条件下，'+preview.milestone+'约需 '+duration(preview.total_game_hours))+'</b></p>'+
+    '<small class="quiet-meta">'+g.esc(stages+window+real)+'<br>'+g.esc(preview.assumptions)+'</small></div>';
+}
 export function shop(g){
   const {data,shopGroup,shopQuery}=g.state;
   const known=new Set(groups.flatMap(row=>row[2]));
@@ -92,7 +111,7 @@ function buy(g,p){
   const max=p.remaining??1000;
   const unit=['soil','amendment'].includes(p.kind)?.5:1;
   if(!max){g.show(p.name,g.notice('这座阳台已达到购买上限。'));return;}
-  g.form('购买 '+p.name,g.notice(p.purpose)+productDetails(g,p)+'<details><summary>使用条件</summary>'+g.notice(p.rules)+'</details>'+
+  g.form('购买 '+p.name,g.notice(p.purpose)+productDetails(g,p)+growthDetails(g,p.growth_preview)+'<details><summary>使用条件</summary>'+g.notice(p.rules)+'</details>'+
     g.field('数量（'+p.unit+'）',g.number('quantity',1,unit,max,unit))+'<p aria-live="polite" data-total></p>','buy_item',
     values=>({item_id:p.id,quantity:Number(values.quantity)}),{submit:'核对购买',confirm:'确认购买',setup:form=>{
       const update=()=>{const total=Number(form.elements.quantity.value)*p.price;form.querySelector('[data-total]').textContent=

@@ -3,6 +3,8 @@
 These rules intentionally model broad garden-care patterns. They are gameplay
 approximations and must not be used as real horticultural advice.
 """
+from math import ceil
+
 from .catalog import SPECIES
 
 # Total real-time days from planting, including recovery and time holding blooms.
@@ -27,20 +29,37 @@ def lifecycle_profile(species_id):
             "rebloom_interval_days":sp.get("rebloom_interval_days", 45),
             "dormancy_days":sp.get("dormancy_days", 0), "senescence_days":0}
 
+def pre_bloom_stages(maturity):
+    return (
+        ("germination", "萌芽期", min(2.0, maturity * .10)),
+        ("seedling", "幼苗期", maturity * .25),
+        ("vegetative", "生长期", maturity * .75),
+        ("bud", "花苞期", maturity),
+    )
+
+
+def growth_preview(species_id):
+    maturity = SPECIES[species_id]["days_to_maturity"]
+    stages = []
+    start = 0
+    for stage, label, end in pre_bloom_stages(maturity):
+        hour = ceil(end * 24)
+        stages.append(dict(stage=stage, label=label, game_hours=hour-start))
+        start = hour
+    return dict(milestone="首次开花", total_game_hours=start, stages=stages,
+                assumptions="从入盆开始，假设植株存活且不经历冬季休眠。另用育苗盘育苗的时间不计入。")
+
+
 def phase_for_age(species_id, age_days):
     sp = SPECIES[species_id]
     if species_id in LIFESPANS and age_days >= LIFESPANS[species_id]:
         return "dead"
     profile = lifecycle_profile(species_id)
     maturity = float(sp["days_to_maturity"])
-    if age_days < min(2.0, maturity * .10):
-        return "germination"
-    if age_days < maturity * .25:
-        return "seedling"
-    if age_days < maturity * .75:
-        return "vegetative"
     if age_days < maturity:
-        return "bud"
+        for stage, _, boundary in pre_bloom_stages(maturity):
+            if age_days < boundary:
+                return stage
     elapsed = age_days - maturity
     if profile["kind"] == "annual":
         bloom = profile["flowering_days"]

@@ -171,6 +171,11 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         for product in ("小型塑料盆","通用营养土","万寿菊种子"):
             item=page.locator(".card").filter(has_text=product).first
             item.get_by_role("button",name="查看并购买").click()
+            if product == "万寿菊种子":
+                sheet = page.locator("dialog")
+                sheet.get_by_text("理想条件下，首次开花约需 10 花历日").wait_for()
+                sheet.get_by_text("保持 5 倍时约现实 2 天", exact=False).wait_for()
+                sheet.get_by_text("花苞期", exact=False).wait_for()
             if product=="通用营养土":
                 page.locator("dialog [name=quantity]").fill("2")
             page.get_by_role("button",name="核对购买").click()
@@ -328,6 +333,10 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         for product in ("培养箱","毒蝇伞菌包"):
             item=page.locator(".card").filter(has=page.get_by_role("heading",name=product)).first
             item.get_by_role("button",name="查看并购买").click()
+            if product == "毒蝇伞菌包":
+                sheet = page.locator("dialog")
+                sheet.get_by_text("理想条件下，首批成熟约需 1 花历日 17 花历小时").wait_for()
+                sheet.get_by_text("最佳采收窗口 20 花历小时", exact=False).wait_for()
             page.get_by_role("button",name="核对购买").click()
             page.get_by_role("button",name="确认购买").click()
             page.get_by_role("button",name="继续购物").click()

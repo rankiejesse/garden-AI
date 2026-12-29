@@ -12,7 +12,7 @@ from .growth_art import fungus_art
 from . import loads
 from .plant_health import ISSUES
 from .seasons import calendar, genes
-from .shop_usage import usage
+from .shop_usage import product_growth, usage
 
 MAX_UPLOAD = 2_000_000
 MAX_ART = 200_000
@@ -85,6 +85,7 @@ def snapshot(conn, now, status, *, mode, speed):
                              seed=item.get("species_id"), treats=item.get("treats", []),
                              weight_kg=loads.weight(key),root_space_l=round(species["root_volume_l"]*.7,2) if species else None,
                              soil_range=server.soil_requirements(item["species_id"]) if species else None,
+                             growth_preview=product_growth(item),
                              culture_needs={field:getattr(fungus,field) for field in ("temperature","humidity","light","air")} if fungus else None))
     plants = []
     pot_items = {pot["id"]:pot["item_id"] for pot in status["pots"]}

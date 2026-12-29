@@ -27,3 +27,27 @@ def test_lifecycle_profile_is_species_class_specific():
 def test_reference_maturity_is_preserved_for_balance_comparison():
     assert SPECIES["marigold"]["reference_days_to_maturity"] == 35
     assert SPECIES["rose"]["reference_days_to_maturity"] == 120
+
+
+def test_shop_timelines_follow_game_stages_and_match_species_catalogs():
+    from flower_garden import server
+    from flower_garden.fungi_catalog import FUNGI
+
+    products = {row["item_id"]: row for row in server.shop_catalog()}
+    for row in server.get_species_catalog():
+        species_id = row["species_id"]
+        preview = row["growth_preview"]
+        assert preview == products[f"seed_{species_id}"]["growth_preview"]
+        hour = 0
+        for stage in preview["stages"]:
+            assert phase_for_age(species_id, hour/24) == stage["stage"]
+            hour += stage["game_hours"]
+            assert phase_for_age(species_id, (hour-1)/24) == stage["stage"]
+        assert hour == preview["total_game_hours"]
+        assert phase_for_age(species_id, hour/24) == "flowering"
+    for species_id, spec in FUNGI.items():
+        preview = products[f"fungus_bag_{species_id}"]["growth_preview"]
+        assert preview["total_game_hours"] == sum(spec.hours)
+        assert [stage["game_hours"] for stage in preview["stages"]] == list(spec.hours)
+        assert preview["harvest_window_game_hours"] == spec.window
+    assert "growth_preview" not in products["pot_small"]

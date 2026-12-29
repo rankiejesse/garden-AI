@@ -3,7 +3,7 @@ from datetime import timedelta
 import math
 
 from .environment import balcony_settings, environment_at
-from .fungi_catalog import BOX, COVER_DAYS, DEVICES, FRESH_COVER, FRESH_HOURS, FUNGI, WIDTH_CM
+from .fungi_catalog import BOX, COVER_DAYS, DEVICES, FRESH_COVER, FRESH_HOURS, FUNGI, GROWTH_STAGES, WIDTH_CM, growth_preview
 
 
 SCHEMA = """
@@ -46,11 +46,11 @@ CREATE TABLE IF NOT EXISTS fungus_specimens (
 );
 """
 
-STAGES = {"mycelium":"菌丝扩张","primordia":"原基形成","fruiting":"快速出菇","ripe":"成熟",
+STAGES = {**GROWTH_STAGES,"ripe":"成熟",
           "spores":"散孢","decay":"衰败","rest":"复壮","spent":"养分耗尽","contaminated":"菌包报废"}
 TERMINAL = {"spent","contaminated"}
 DISPLAY = {"fruiting","ripe","spores","decay"}
-GROWTH = ("mycelium","primordia","fruiting")
+GROWTH = tuple(GROWTH_STAGES)
 STOCK_HOURS = 48
 SETTINGS = {"temperature": (5,35), "humidity": (30,98), "air": (0,1), "light": (0,1)}
 FORMS = {0:"双头菇", 1:"巨型菇", 2:"群生菇"}
@@ -415,9 +415,9 @@ def register(mcp, connect, clock, ledger):
 
     @mcp.tool()
     def get_fungus_catalog() -> dict:
-        """观赏菌菇的游戏培养条件、采收窗口和售价。"""
+        """观赏菌菇的游戏培养条件、理想生长耗时（花历小时）、采收窗口和售价。"""
         from dataclasses import asdict
-        return {"ok":True,"species":[{"species_id":key,**asdict(spec)} for key,spec in FUNGI.items()],
+        return {"ok":True,"species":[{"species_id":key,**asdict(spec),"growth_preview":growth_preview(key)} for key,spec in FUNGI.items()],
                 "storage_hours":STOCK_HOURS,"rest_hours":12,"batches_per_bag":3}
 
     @mcp.tool()

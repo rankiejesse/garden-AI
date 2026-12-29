@@ -27,6 +27,18 @@ FUNGI = {
     "violet_coral": Fungus("紫珊瑚菌","淡紫色的分枝珊瑚形","#916ca5",(14,22),(71,88),(.04,.32),(.43,.74),(33,11,7),12,(5,3,2),3.15,15,(70,93)),
 }
 
+GROWTH_STAGES = {"mycelium":"菌丝扩张", "primordia":"原基形成", "fruiting":"快速出菇"}
+
+
+def growth_preview(species_id):
+    spec = FUNGI[species_id]
+    return dict(milestone="首批成熟", total_game_hours=sum(spec.hours),
+                stages=[dict(stage=stage, label=label, game_hours=hours)
+                        for (stage, label), hours in zip(GROWTH_STAGES.items(), spec.hours)],
+                harvest_window_game_hours=spec.window,
+                assumptions="从装入菌包开始，假设环境与基质水分始终适宜，培养箱持续摆放。")
+
+
 BOX = "fungus_box"
 WIDTH_CM = 40
 BOX_KG = 8

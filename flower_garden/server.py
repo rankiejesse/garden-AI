@@ -1,5 +1,5 @@
 from . import storage as warehouse
-from .lifecycle import LIFESPANS
+from .lifecycle import LIFESPANS, growth_preview
 from . import medicines, aid, discovery, irrigation, bees
 import math
 from .growth import snapshot as growth_snapshot
@@ -425,17 +425,20 @@ def get_pot_equipment(pot_id: int) -> dict:
 
 @mcp.tool()
 def get_species_catalog() -> list[dict]:
-    """查看可种植品种及偏好参数。"""
-    return [{"species_id":k,**v} for k,v in SPECIES.items()]
+    """查看植物品种、偏好和理想条件下首次开花及各阶段耗时（花历小时）。"""
+    return [{"species_id":k,**v,"growth_preview":growth_preview(k)} for k,v in SPECIES.items()]
 
 def shop_catalog(assets=None):
     products = [{"item_id":k,**v,"weight_kg":loads.weight(k),**shop_usage.usage(k,v,mcp._tool_manager)} for k,v in ITEMS.items()]
+    for product in products:
+        if preview := shop_usage.product_growth(product):
+            product["growth_preview"] = preview
     return products + (expansion.shop_entries() if assets is None else assets)
 
 
 @mcp.tool()
 def get_shop_catalog() -> list[dict]:
-    """查看商品、永久设施的价格和本阳台解锁状态。"""
+    """查看商品价格、种植材料的理想生长耗时及本阳台永久设施解锁状态。"""
     if database_path().is_file():
         with connect() as c:
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='warehouse'").fetchone():
