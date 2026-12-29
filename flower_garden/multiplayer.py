@@ -780,14 +780,14 @@ class World:
                 inventory = dict(local.execute("SELECT item_id,quantity FROM inventory WHERE quantity>0"))
         return {"_choices": choices, "_inventory": inventory, "_layout": layout}
 
-    def human_scene(self, session, mode, *, art_id=None):
+    def human_scene(self, session, mode, *, art_id=None, passive=False):
         from . import human_game
         from contextlib import nullcontext
         require(mode in {"world", "solo"}, "阳台无效")
         with self._transaction() as (c, now), tempfile.TemporaryDirectory() as folder:
             player = self._actor(c, HumanSession(session))
             pid = player["id"]
-            if art_id is None:
+            if art_id is None and not passive:
                 self._record_activity(c, pid, mode)
             source = (self._solo_snapshot(c, pid, folder) if mode == "solo"
                       else nullcontext(self._load(c, now, pid, folder)))

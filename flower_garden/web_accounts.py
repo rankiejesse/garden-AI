@@ -303,7 +303,8 @@ def register_pages(mcp, world, world_error):
                     from .push import configure
                     return reply(await run(configure,current,session))
                 if task == "scene":
-                    return reply(await run(current.human_scene, session, mode))
+                    return reply(await run(current.human_scene, session, mode,
+                                           passive=request.query_params.get("passive") == "1"))
                 if task == "art":
                     art_id = request.query_params.get("id", "")
                     if not re.fullmatch(r"[0-9]{1,9}", art_id):

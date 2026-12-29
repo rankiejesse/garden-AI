@@ -33,6 +33,44 @@ def live_garden(tmp_path):
             worker.join(timeout=8)
 
 
+def test_passive_refresh_updates_without_closing_dialog_or_touching_presence(live_garden):
+    base, world = live_garden
+    with playwright.sync_playwright() as run:
+        browser = run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True)
+        page.set_default_timeout(9000)
+        page.clock.install()
+        page.goto(base+"/register")
+        page.locator("#name").fill("刷新园丁")
+        page.locator("#password").fill("example-password")
+        page.locator('[name="human"]').check()
+        page.get_by_role("button", name="注册并领取编号").click()
+        page.get_by_role("link", name="进入阳台").click()
+        page.get_by_role("heading", name="我的阳台").wait_for()
+        with world._transaction() as (connection, _):
+            connection.execute("UPDATE world_market_activity SET seen='2020-01-01T00:00:00'")
+        page.get_by_role("button", name="设置").click()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url) if "passive=1" in request.url else None)
+        page.clock.fast_forward(196000)
+        assert page.locator("dialog").is_visible()
+        assert requests == []
+        page.get_by_role("button", name="关闭", exact=True).click()
+        def change_snapshot(route):
+            response = route.fetch()
+            assert response.ok
+            snapshot = response.json()
+            snapshot["coins"] = 4321
+            route.fulfill(response=response, json=snapshot)
+        page.route("**/garden-api/scene?*passive=1", change_snapshot)
+        page.clock.fast_forward(196000)
+        page.get_by_text("花币 4,321", exact=True).wait_for()
+        assert len(requests) == 1
+        with world._transaction() as (connection, _):
+            assert connection.execute("SELECT seen FROM world_market_activity").fetchone()["seen"] == "2020-01-01T00:00:00"
+        browser.close()
+
+
 def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
     base, world = live_garden
     image = tmp_path/"garden.jpg"

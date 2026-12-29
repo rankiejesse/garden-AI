@@ -65,6 +65,40 @@ function show(title, html, setup) {
   setup?.(sheet);
 }
 async function refresh() {state.data=await api('scene');await render();}
+
+let activeControls = 0;
+let lastInteraction = 0;
+for (const event of ['pointerdown', 'keydown', 'input', 'scroll']) {
+  window.addEventListener(event, () => {lastInteraction=performance.now();}, {capture:true, passive:true});
+}
+function canAutoRefresh() {
+  return !document.hidden && !activeControls && !state.visit &&
+    !root.querySelector('dialog[open]') &&
+    !document.activeElement?.matches('input,select,textarea,[contenteditable]') &&
+    performance.now()-lastInteraction>15000;
+}
+function scheduleAutoRefresh() {
+  setTimeout(async () => {
+    try {
+      if(!rendering && canAutoRefresh()){
+        const previous=state.data;
+        const interaction=lastInteraction;
+        const stillIdle=()=>canAutoRefresh() && interaction===lastInteraction;
+        const snapshot=await api('scene',{passive:'1'});
+        if(!rendering && state.data===previous && stillIdle()){
+          state.data=snapshot;
+          let updated=false;
+          try {updated=await render(stillIdle);}
+          finally {if(!updated && state.data===snapshot)state.data=previous;}
+        }
+      }
+    } catch {
+      // Keep the current view if the connection is temporarily unavailable.
+    } finally {
+      scheduleAutoRefresh();
+    }
+  },180000+Math.random()*15000);
+}
 async function perform(action,args,request=nonce(),onSuccess) {
   const result=await api('act',{}, {action,args,nonce:request});
   if (action==='world_visit') {state.tab='neighbors';state.visit=result;await render();}
@@ -140,16 +174,19 @@ function clearVisitLink(){
 const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,
   go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();},
   update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
-async function render(){
+async function render(stillIdle){
   if(rendering)return;
   rendering=true;
   root.setAttribute("aria-busy","true");
-  try {await renderPage();}
+  const previousCallbacks=callbacks;
+  try {return (await renderPage(stillIdle))!==false;}
+  catch(error){callbacks=previousCallbacks;throw error;}
   finally {rendering=false;root.removeAttribute("aria-busy");}
 }
-async function renderPage(){
+async function renderPage(stillIdle){
   const d=state.data;if(!d)return;
   rememberScroll();
+  const previousCallbacks=callbacks;
   callbacks=new Map();
   const nextPage=state.visit?"visit-"+state.visit.player_id:state.tab;
   const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+'</button>').join('');
@@ -160,6 +197,13 @@ async function renderPage(){
   if(state.tab==='bag')body=bag(game);
   if(state.tab==='neighbors')body=await neighbors(game);
   if(state.tab==='collections')body=collections(game);
+  if(stillIdle && !stillIdle()){
+    callbacks=previousCallbacks;
+    return false;
+  }
+  const previousPlot=root.querySelector('.scene .plot-scroll');
+  const plotZoom=previousPlot?.querySelector('.plot').dataset.zoom;
+  const plotScroll=previousPlot?.scrollLeft;
   let sheet=document.querySelector('#sheet');
   if(sheet?.open) sheet.close();
   const socialCounts = d.social_counts ? '<small class="social-counts">全服园丁 '+num(d.social_counts.gardeners)+' 位 · 好友 '+num(d.social_counts.friends)+' 位</small>' : '';
@@ -172,6 +216,15 @@ async function renderPage(){
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
   shownPage=nextPage;
+  if(stillIdle && plotZoom){
+    const viewport=root.querySelector('.scene .plot-scroll');
+    const plot=viewport?.querySelector('.plot');
+    if(plot){
+      plot.dataset.zoom=plotZoom;
+      plot.style.width=(100*Number(plotZoom))+'%';
+      viewport.scrollLeft=plotScroll;
+    }
+  }
   for(const strip of root.querySelectorAll("[data-scroll-key]")){
     strip.scrollLeft=state.filterScroll[strip.dataset.scrollKey]||0;
   }
@@ -329,9 +382,13 @@ root.addEventListener('click',async event=>{
   if(closeButton){close();return;}
   const control=event.target.closest('[data-call]');
   if(rendering||!control||control.disabled)return;
-  try{await callbacks.get(control.dataset.call)?.(control);}catch(error){toast(error.message);}
+  activeControls++;
+  try{await callbacks.get(control.dataset.call)?.(control);}
+  catch(error){toast(error.message);}
+  finally{activeControls--;}
 });
 refresh().then(async()=>{
+  scheduleAutoRefresh();
   if(!root.dataset.visit)return;
   try {await perform("world_visit",{target_id:root.dataset.visit});}
   catch(error){toast(error.message);}
