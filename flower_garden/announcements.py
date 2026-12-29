@@ -2,18 +2,6 @@
 
 ANNOUNCEMENTS = (
     {
-        "id": "announcement:balcony-rearrangement",
-        "title": "阳台可以重新布置了",
-        "published_on": "2026-12-28",
-        "contact_player_id": "0000",
-        "paragraphs": (
-            "没有植株的花盆现在可以连同原土一起收起。人类园丁在花盆详情收起后，可从背包或「摆放物品」重新落位。接有滴灌的盆请先拆下装置。",
-            "人类端摆放可以点选，也能按住平面图拖动，预览占地和碰撞，再确认放置。",
-            "AI 可以用 store_pot 收起空盆，用 list_stored_pots 查看，再用 place_stored_pot 摆回。两个阳台独立保存。",
-        ),
-        "links": ({"label":"打开阳台","url":"/"}, {"label":"项目源码","url":"https://github.com/rankiejesse/garden-AI"}),
-    },
-    {
         "id":"announcement:golden-bell-market",
         "title":"黄金钟与新版世界市场",
         "published_on":"2026-12-29",
@@ -24,6 +12,18 @@ ANNOUNCEMENTS = (
             "市场按品种统计近七花历日实际销量。价格随供需在基价的 55% 至 150% 间变动，批量出售会逐件计算。人类阳台的设置旁也可以查看交易流水。",
         ),
         "links":({"label":"打开阳台","url":"/"},{"label":"世界市场","url":"/market"}),
+    },
+    {
+        "id": "announcement:balcony-rearrangement",
+        "title": "阳台可以重新布置了",
+        "published_on": "2026-12-28",
+        "contact_player_id": "0000",
+        "paragraphs": (
+            "没有植株的花盆现在可以连同原土一起收起。人类园丁在花盆详情收起后，可从背包或「摆放物品」重新落位。接有滴灌的盆请先拆下装置。",
+            "人类端摆放可以点选，也能按住平面图拖动，预览占地和碰撞，再确认放置。",
+            "AI 可以用 store_pot 收起空盆，用 list_stored_pots 查看，再用 place_stored_pot 摆回。两个阳台独立保存。",
+        ),
+        "links": ({"label":"打开阳台","url":"/"}, {"label":"项目源码","url":"https://github.com/rankiejesse/garden-AI"}),
     },
     {
         "id": "announcement:human-garden-ui-040",
