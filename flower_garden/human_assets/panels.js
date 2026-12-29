@@ -18,6 +18,10 @@ const seedsFor=products=>products.map(item=>[item.seed,item.name+' · 余 '+item
 const pots=g=>g.state.data.pots.map(pot=>[pot.id,'花盆 '+pot.id+' · '+pot.soil_l+' / '+pot.capacity_l+' L']);
 const metrics=(g, list)=>list.map(([label,value])=>'<div class="meter"><span>'+g.esc(label)+'</span><progress max="100" value="'+g.esc(value)+'"></progress><small>'+g.num(value)+'%</small></div>').join('');
 const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
+const noticesWithHandbook=(g,warnings=[])=>warnings.map(warning=>g.notice(warning.message+
+  (warning.status==='confirmed'?' · 严重度 '+g.num(warning.severity)+' / 100 · 建议用 '+warning.treatment_name:'')+
+  (warning.advice?'。'+warning.advice:''))+(warning.topic?g.button('查看手册',control=>g.openHandbook(control,warning.topic),
+    {style:'compact-action'}):'')).join('');
 
 async function saleQuote(g,action,args){
   return g.api('act',{}, {action,args,nonce:crypto.randomUUID().replaceAll('-','')});
@@ -225,7 +229,9 @@ function plantDetail(g,plantId){
     '<small>'+(index+1)+'/'+siblings.length+'</small>'+g.button('下一株',()=>step(1),{disabled:index===siblings.length-1})+'</div>':'';
   const nutrients=owned(g,['nutrient']);
   const treatments=owned(g,['treatment']).filter(pill=>p.problems.some(problem=>pill.treats?.includes(problem.id)));
-  const result=g.button('浇水',()=>g.form('给 '+p.name+' 浇水',g.field('水量（毫升）',g.number('amount',100,1,2000)),
+  const result=g.button('浇水',()=>g.form('给 '+p.name+' 浇水',
+    (p.warnings?.some(w=>w.id==='overwet')?g.notice('当前盆土过湿。继续浇水可能加重积水与伤根。'):'')+
+    g.field('水量（毫升）',g.number('amount',100,1,2000)),
     'water_plant',v=>({plant_id:p.id,amount_ml:Number(v.amount)}),{onSuccess:()=>plantDetail(g,p.id)}),{disabled:!p.alive,style:'primary'})+
     g.button('施液肥',()=>g.form('施肥',g.field('营养液',g.select('item',choices(nutrients)))+g.field('用量（毫升）',g.number('amount',10,1,100)),
       'apply_nutrient',v=>({plant_id:p.id,nutrient_item_id:v.item,amount_ml:Number(v.amount)})),{disabled:!p.alive||!nutrients.length})+
@@ -233,12 +239,12 @@ function plantDetail(g,plantId){
     g.button('治疗',()=>g.form('治疗 '+p.name,g.field('可用药剂',g.select('item',choices(treatments))),'treat_plant',v=>({plant_id:p.id,item_id:v.item})),{disabled:!p.alive||!treatments.length})+
     g.button('采花',()=>g.form('采收 '+p.name,g.field('数量',g.number('count',1,1,p.flower_count)),'harvest_flowers',v=>({plant_id:p.id,flower_count:Number(v.count)})),{disabled:!p.alive||!p.flower_count})+
     g.button('繁殖',()=>g.form('繁殖 '+p.name,g.field('接收花盆',g.select('destination',pots(g))),'propagate_plant',v=>({mother_plant_id:p.id,destination_pot_id:Number(v.destination)})),{disabled:!p.propagation.eligible})+
-    g.button('拔除',()=>g.simple('拔除 '+p.name,'uproot_plant',{plant_id:p.id,confirm:true},{confirm:'确认拔除',note:'拔除后不能恢复。'}),{style:'danger'});
+    g.button('拔除',()=>g.simple('拔除 '+p.name,'uproot_plant',{plant_id:p.id,confirm:true},
+      {confirm:'确认拔除',note:'拔除后无法恢复这株植物，并会损耗部分盆土。'}),{style:'danger'});
   g.show(p.name,paging+'<div class="plant-swipe">'+growthPicture(g,p,p.name+'长势',true)+g.notice(p.species+' · '+plantStage(p)+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
     g.notice(p.appearance.description+' · 可采鲜花 '+p.flower_count+' 朵')+
     metrics(g,[['水分',p.water],['健康',p.health],['根系',p.root_health],['营养',p.nutrients]])+
-    (p.warnings||[]).map(warning=>g.notice(warning.message+
-      (warning.status==='confirmed'?' · 严重度 '+g.num(warning.severity)+' / 100 · 建议用 '+warning.treatment_name:''))).join('')+
+    noticesWithHandbook(g,p.warnings)+
     g.notice(p.problems.length?p.problems.map(issue=>issue.name).join('、'):p.appearance.symptoms.join('、')||
       (p.warnings?.length?'':'没有记录的异常。'))+
     (!treatments.length&&p.problems.length?g.notice('背包中没有适用药剂。'):'')+
@@ -278,7 +284,8 @@ export function fungus(g,id){
       g.field('光照',g.number('light',b.targets?.light??.25,0,1,.05))+
       g.field('通风',g.number('air',b.targets?.air??.5,0,1,.05)),'configure_fungus_box',v=>({box_id:id,temperature:Number(v.temperature),humidity:Number(v.humidity),light:Number(v.light),air:Number(v.air)})))+
     g.button('安装设备',()=>installFungus(g,id))+g.button('采收',()=>g.simple('采收 '+b.name,'harvest_fungi',{box_id:id},{onSuccess:()=>{g.state.bagGroup='fungi';g.go('bag');}}),{disabled:!['ripe','spores'].includes(b.stage),style:'primary'})+
-    g.button('清理菌包',()=>g.simple('清理菌包','discard_fungus_bag',{box_id:id,confirm:true},{confirm:'确认清理'}),{disabled:b.stage==='empty',style:'danger'});
+    g.button('清理菌包',()=>g.simple('清理菌包','discard_fungus_bag',{box_id:id,confirm:true},
+      {confirm:'确认清理',note:'清理后该菌包、未采收菌菇及剩余批次均无法恢复。'}),{disabled:b.stage==='empty',style:'danger'});
   const devices=(b.devices||[]).map(k=>g.button('拆下 '+(products.get(k)||'设备'),()=>g.simple('拆卸设备','remove_fungus_device',{box_id:id,item_id:k},{
     confirm:'确认拆卸',note:k==='fungus_fresh_cover'?'拆下后本批保鲜结束。未到期的罩会返还库存，原有效期继续计时。':''}))).join('');
   g.show(b.name||'培养箱 '+id,growthPicture(g,b,b.stage_label,true)+g.notice(b.stage_label+(b.batch?' · 第 '+b.batch+' 批':'')+' · '+g.num(b.weight_kg)+' kg')+
@@ -290,6 +297,7 @@ export function fungus(g,id){
     (b.moisture!==undefined?metrics(g,[['基质水分',b.moisture]]):'')+
     (b.stage_progress!==undefined?metrics(g,[['本阶段进度',b.stage_progress]])+g.notice('环境会影响生长速度；后续批次 '+b.batches_left+' 批。'):'')+
     g.notice(b.quality!==undefined?'菌包品质 '+g.num(b.quality)+' · 污染 '+g.num(b.contamination):'')+
+    noticesWithHandbook(g,b.warnings)+
     '<div class="row">'+actions+devices+'</div>');
 }
 export function nursery(g){
@@ -407,7 +415,7 @@ export function equipment(g,only){
     (hive.hours_to_next_honey===null?' · 暂停采蜜':' · 条件不变时，下一罐约 '+g.num(hive.hours_to_next_honey)+' 花历小时')+
     (d.speed===0?' · 花历已暂停':'')):'';
   const bees=card(g,'蜂箱',g.notice(hive?(hive.stored?'蜂箱已收纳':hive.active?'蜂群在园':'蜂群已离开')+' · 养蜂糖还剩 '+g.num(hive.sugar_remaining_hours)+' 花历小时':'尚未安装蜂箱')+
-    honey+
+    honey+noticesWithHandbook(g,hive?.warnings)+
     '<div class="row">'+g.button('喂蜜蜂',()=>feedBees(g,()=>equipment(g)),{disabled:!hive?.active})+
     g.button(hive?.stored?'重新摆放蜂箱':'移动蜂箱',()=>g.place('move_beehive'),{disabled:!hive})+
     g.button('捕捉蜜蜂',()=>g.simple('捕捉蜜蜂','capture_bee',{}))+

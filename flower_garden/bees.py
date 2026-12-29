@@ -300,7 +300,19 @@ def status(conn,now):
             remaining=HONEY_HOURS*10-round(h["honey_hours"]*10)
             ticks=(remaining+rate-1)//rate
             eta=parse_dt(h["last_checked_at"])+timedelta(hours=ticks)
+        warnings=[]
+        if in_service and not flowers:
+            if not until or until<=now:
+                warnings.append(dict(message="蜂群有离开风险",reason="当前无花蜜，也没有有效养蜂糖",
+                                     advice="在下次结算前喂糖或确保有盛开花朵",topic="handbook_bees"))
+            else:
+                warnings.append(dict(message="当前断蜜",reason="没有盛开的花，蜂群暂靠养蜂糖维持",
+                                     advice="留意糖的到期时间和下一次开花",topic="handbook_bees"))
+        elif not h["active"] and h["departed_at"]:
+            warnings.append(dict(message="蜂群已离开",reason="上次结算时没有花蜜也没有养蜂糖",
+                                 advice="准备蜂王，并确保有花蜜或库存养蜂糖再引蜂",topic="handbook_bees"))
         hive={"active":bool(h["active"] and not h["stored"]),"stored":bool(h["stored"]),"installed_at":h["installed_at"],
+              "warnings":warnings,
               "last_checked_at":h["last_checked_at"],"departed_at":h["departed_at"],
               "sugar_until":h["sugar_until"],"sugar_remaining_hours":round(max(0,(until-now).total_seconds()/3600),2) if until else 0,
               "sugar_feed_capacity":sugar_feed_capacity(now,until) if in_service else 0,

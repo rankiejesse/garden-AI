@@ -300,6 +300,9 @@ def register_pages(mcp, world, world_error):
             return reply({"ok":False,"error":"账号已切换或会话已过期，请重新打开阳台。"}, 403)
         try:
             if request.method == "GET":
+                if task == "handbook":
+                    from . import guide
+                    return reply(guide.game_guide(mode, category=guide.HANDBOOK))
                 if task == "push":
                     from .push import configure
                     return reply(await run(configure,current,session))

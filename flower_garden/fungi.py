@@ -122,6 +122,11 @@ def suitability(spec, env, moisture):
     return max(0, 1-penalty)
 
 
+def next_contamination(current, factor, moisture, airflow):
+    infection = max(0,.57-factor)*3 + max(0,moisture-87)*.22 + max(0,.29-airflow)*7
+    return max(0,current+infection-(.12 if factor>=.85 else 0))
+
+
 def _bloom(conn, bag, spec, tick):
     roll = (bag["id"]*53+bag["batch"]*97+len(bag["species"])*19)%127
     form = FORMS.get(roll) if bag["quality"] >= 87 else None
@@ -181,8 +186,7 @@ def _hour(conn, bag, spec, tick, env, moisture, cover=None, mounted=None):
                        quality=min(100,bag["quality"]+14),contamination=max(0,bag["contamination"]-10))
         return
     factor = suitability(spec, env, moisture)
-    infection = max(0,.57-factor)*3 + max(0,moisture-87)*.22 + max(0,.29-env["air"])*7
-    bag["contamination"] = max(0,bag["contamination"]+infection-(.12 if factor>=.85 else 0))
+    bag["contamination"] = next_contamination(bag["contamination"],factor,moisture,env["air"])
     if bag["contamination"] >= 100 or tick-stamp(bag["started"]) >= timedelta(days=30):
         bag.update(stage="contaminated",yield_count=0)
         return
@@ -286,6 +290,19 @@ def boxes(conn, now, *, public=False, box_id=None, stored=False):
             row.update(weight_kg=round(loads.box_weight(conn,box["id"]),3),stored=bool(box["stored"]))
             installed = devices(conn,box["id"])
             env = environment(box,installed,now,environment_at(now,conn))
+            row["warnings"]=[]
+            if bag:
+                fit=suitability(spec,env,box["moisture"])
+                warning=None
+                if not stored and bag["stage"] in GROWTH and next_contamination(0,fit,box["moisture"],env["air"])>0:
+                    warning=("存在菌菇污染风险","当前环境或基质状态会增加污染","检查菌种适宜环境、通风及基质水分")
+                elif bag["stage"]=="contaminated":
+                    warning=("菌包已报废","菌包已达到报废条件","清理旧菌包，检查环境后再更换")
+                elif bag["stage"] in {"ripe","spores","decay"}:
+                    warning=("留意采收期限","成熟菌菇过了最佳窗口会衰败，收纳亦会继续老化","有可采数量时，在窗口内安排采收")
+                if warning:
+                    message,reason,advice=warning
+                    row["warnings"].append(dict(message=message,reason=reason,advice=advice,topic="handbook_fungi"))
             row.update(devices=installed,moisture=round(box["moisture"],1),manual_until=box["manual_until"],
                        targets={key:box[key] for key in SETTINGS})
             if box["cover_installed_at"]:
@@ -484,7 +501,7 @@ def register(mcp, connect, clock, ledger):
     def discard_fungus_bag(box_id: int, confirm: bool = False) -> dict:
         """确认后清理当前菌包，不返还菌包或未采收的菌菇。"""
         if not confirm:
-            return _error("需明确确认清理")
+            return _error("清理会永久丢弃菌包、未采收菌菇及剩余批次；确认后请传入 confirm=True")
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
             advance(c,clock())

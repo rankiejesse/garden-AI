@@ -193,7 +193,52 @@ function clearVisitLink(){
     history.replaceState(null,"",url);
   }
 }
-const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,
+let handbook;
+async function openHandbook(control,topicId){
+  control.disabled=true;
+  try {
+    handbook ||= await api('handbook');
+    if(!control.isConnected)return;
+    const topics=handbook.topics;
+    const groups=new Map();
+    for(const topic of topics){
+      if(!groups.has(topic.section))groups.set(topic.section,[]);
+      groups.get(topic.section).push(topic);
+    }
+    const notes=[...groups].map(([section,entries])=>'<details class="handbook-section"><summary>'+esc(section)+'</summary>'+
+      entries.map(topic=>'<article data-topic="'+esc(topic.topic)+'"><h3>'+esc(topic.title)+'</h3>'+
+        '<dl>'+[['先看',topic.flow],['平时怎么做',topic.requirements],['可能的损失',topic.tradeoffs],['还能怎么补救',topic.related]]
+          .map(([label,value])=>'<dt>'+label+'</dt><dd>'+esc(value)+'</dd>').join('')+'</dl></article>').join('')+'</details>').join('');
+    show('园丁手册',field('搜索手册','<input type="search" maxlength="100" placeholder="例如烂根、蜜蜂离开">')+
+      '<div class="handbook-notes" role="region" aria-label="园丁手册分类" tabindex="0">'+notes+
+      '<p data-no-results hidden>没有找到相关便签。</p></div>',sheet=>{
+        const sections=sheet.querySelectorAll('.handbook-section');
+        const records=new Map(topics.map(topic=>[topic.topic,topic]));
+        sheet.querySelector('input').addEventListener('input',event=>{
+          const query=event.target.value.trim().toLowerCase();
+          let found=false;
+          for(const section of sections){
+            const cards=[...section.querySelectorAll('article')];
+            for(const card of cards){
+              const topic=records.get(card.dataset.topic);
+              card.hidden=!!query && !(card.textContent+' '+topic.section+' '+topic.keywords).toLowerCase().includes(query);
+            }
+            section.hidden=cards.every(card=>card.hidden);
+            section.open=!!query&&!section.hidden;
+            found ||= !section.hidden;
+          }
+          sheet.querySelector('[data-no-results]').hidden=found;
+        });
+        const target=[...sheet.querySelectorAll('[data-topic]')].find(card=>card.dataset.topic===topicId);
+        if(target){
+          target.closest('details').open=true;
+          const list=sheet.querySelector('.handbook-notes');
+          list.scrollTop=target.getBoundingClientRect().top-list.getBoundingClientRect().top;
+        }
+      });
+  } finally {control.disabled=false;}
+}
+const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,openHandbook,
   go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();},
   update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
 async function render(stillIdle){
@@ -237,6 +282,7 @@ async function renderPage(stillIdle){
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+
     link('通知'+(pending?' · '+num(pending)+' 待处理':'')+(d.unread?' · '+num(d.unread)+' 未读':''),'/notifications')+
+    button('园丁手册',openHandbook,{style:'compact-action'})+
     newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<small class="quiet-meta" data-sync-status></small><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';

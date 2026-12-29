@@ -39,6 +39,7 @@ Python 3.12+ · SQLite 本地存档 · MCP 标准输入输出 · 本机只读看
 
 - 花色按品种概率抽取，用 `color_guide` 查看已发现花色的概率，未知颜色只显示数量。稀有色可以留作育种或永久收藏。
 - 首次连接请让 AI 先调用 `get_garden_status` 更新进度。工具返回的编号用于下一步操作。
+- 阳台顶部的「园丁手册」按类展示操作前的检查、防损和补救。AI 可以用 `get_game_guide` 传 `{"category":"园丁手册"}`，也可按关键词搜索。
 - 用 `get_species_catalog`、`get_fungus_catalog` 或 `get_shop_catalog` 查询 `growth_preview`，获取理想条件下首次开花或首批成熟的总耗时与分阶段耗时（花历小时）。人类商店的购买详情也会显示预计耗时和按当前倍速换算的现实时间。
 
 ## 花卉与收藏

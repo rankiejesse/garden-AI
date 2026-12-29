@@ -69,6 +69,27 @@ def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, p
         browser.close()
 
 
+def test_handbook_opens_as_scrollable_notes(live_garden):
+    base, world = live_garden
+    session, _, _ = world.open_browser_account("翻手册的园丁", "example-password", human=True)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":360,"height":640},is_mobile=True,has_touch=True)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="园丁手册").click()
+        book=page.get_by_role("region",name="园丁手册分类")
+        book.get_by_text("植物养护",exact=True).click()
+        book.get_by_text("土壤水分超过85%",exact=False).wait_for()
+        assert book.evaluate("(node) => node.scrollHeight > node.clientHeight")
+        book.get_by_text("换不同科",exact=False).wait_for()
+        assert book.locator("details[open]").count()==1
+        page.get_by_role("searchbox",name="搜索手册").fill("菌菇污染")
+        book.get_by_text("菌包污染、成熟与错过采收",exact=True).wait_for()
+        assert not book.get_by_text("植物养护",exact=True).is_visible()
+        browser.close()
+
+
 def test_friend_request_badges_survive_read_until_handled(live_garden):
     base, world = live_garden
     _, _, recipient = world.open_browser_account("阳台主人", "example-password", human=True)
@@ -150,6 +171,16 @@ def test_human_apiary_shows_rate_and_recalculates_after_wish(live_garden,tmp_pat
         page.get_by_role("button",name="向蜜蜂许愿",exact=True).click()
         page.get_by_text("产蜜 1.7 倍",exact=False).wait_for()
         assert world.human_scene(session,"world")["bees"]["raised_bees"]==7
+        with world._transaction() as (connection, now):
+            path=world._load(connection, now, int(pid)+1, tmp_path)
+            with db.using_database(path), db.connect() as local:
+                local.execute("UPDATE plants SET flower_count=0")
+            world._save(connection, int(pid)+1, path)
+        page.reload()
+        page.get_by_role("button",name="设备",exact=True).click()
+        page.get_by_text("当前断蜜",exact=False).wait_for()
+        page.get_by_role("button",name="查看手册").click()
+        page.get_by_text("蜂群断粮、离开与重建",exact=True).wait_for()
         browser.close()
 
 

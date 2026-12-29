@@ -34,6 +34,27 @@ def test_mcp_growth_previews_match_human_shop(garden, mode):
     assert products["fungus_bag_fly_agaric"] == next(p["growth_preview"] for p in fungi if p["species_id"] == "fly_agaric")
 
 
+def test_mcp_handbook_guidance_is_read_only_and_available_in_both_modes(garden):
+    world, _ = garden
+    _, key, _ = world.open_browser_account("读手册的园丁", "sample-password")
+    with patch.object(world,"guide_snapshot",side_effect=AssertionError("handbook does not need a save")):
+        for mode in ("solo","world"):
+            catalog=mp.garden_call("get_game_guide",{"mode":mode},player_key=key)
+            assert "园丁手册" in catalog["categories"]
+            args={"category":"园丁手册","mode":mode}
+            notes=mp.garden_call("get_game_guide",args,player_key=key)["topics"]
+            assert len(notes)==(10 if mode=="world" else 9)
+            assert len({note["section"] for note in notes})==7
+            for note in notes:
+                for action in note["actions"]:
+                    manager=mp.mcp._tool_manager if action.startswith("world_") else mp.solo.mcp._tool_manager
+                    assert manager.get_tool(action), action
+            found=mp.garden_call("get_game_guide",{**args,"keyword":"断粮"},player_key=key)
+            assert found["matches"][0]["topic"]=="handbook_bees"
+            detail=mp.garden_call("get_game_guide",{"topic":"handbook_bees","mode":mode},player_key=key)
+            assert "蜂群会离开" in detail["topics"][0]["tradeoffs"]
+
+
 def test_mcp_feed_bees_routes_quantity_and_default_to_selected_balcony(garden):
     world, _ = garden
     _, key, _ = world.open_browser_account("两座蜂园", "sample-password")

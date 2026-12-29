@@ -183,6 +183,18 @@ def test_devices_manual_decay_space_and_contamination(garden, monkeypatch):
     assert check(box)["stage"] == "contaminated"
 
 
+def test_contamination_warning_matches_status_without_meter_readings(garden,monkeypatch):
+    box=setup_box()
+    monkeypatch.setattr(fungi,"environment_at",lambda *_:{
+        "temperature":45,"humidity":25,"light":1,"wind_factor":0})
+    view=check(box)
+    risk,=view["warnings"]
+    assert risk["topic"]=="handbook_fungi" and risk["advice"]
+    assert "readings" not in view and "suitability" not in view
+    assert view["stage"]=="mycelium"
+    assert server.get_garden_status()["fungus_boxes"][0]["warnings"]==view["warnings"]
+
+
 def test_isolated_modes_friendly_care_and_legacy_backfill(tmp_path):
     clock = datetime(2026,4,1,tzinfo=timezone.utc)
     world = multiplayer.World(tmp_path/"world.sqlite3", lambda:clock)

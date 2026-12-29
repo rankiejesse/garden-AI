@@ -152,6 +152,7 @@ def sticky_trap_risk(conn, pot_id, timestamp, risk):
 
 
 ISSUE_RISK_THRESHOLD = 18
+OVERWET_THRESHOLD = 85
 
 
 def plant_warnings(conn, plant, now):
@@ -160,15 +161,23 @@ def plant_warnings(conn, plant, now):
     if not plant["alive"] or plant["uprooted"]:
         return []
     warnings = []
-    if plant["water"] > 85:
-        warnings.append({"id":"overwet", "message":"土壤过湿，建议暂停浇水"})
+    if plant["water"] > OVERWET_THRESHOLD:
+        warnings.append({"id":"overwet", "message":"土壤过湿，建议暂停浇水","reason":f"水分高于{OVERWET_THRESHOLD}%",
+                         "advice":"先让盆土排水，再看根系和排水状况","topic":"handbook_water"})
+    elif plant["water"] < 25:
+        warnings.append({"id":"dry","message":"水分偏低","reason":"当前水分低于养护提醒线",
+                         "advice":"对照品种需求，少量补水后复查","topic":"handbook_water"})
+    if plant["nutrients"] < 25:
+        warnings.append({"id":"low_nutrients","message":"营养偏低","reason":"当前植株营养偏低",
+                         "advice":"查盆土和肥料用量，按需少量补给","topic":"handbook_water"})
     issue = conn.execute("SELECT severity FROM plant_issues WHERE plant_id=? AND issue_id='root_rot' AND status='active'",
                          (plant["id"],)).fetchone()
     if issue:
         treatment = ISSUES["root_rot"]["treatment"]
         warnings.append({"id":"root_rot", "status":"confirmed", "message":"已患根腐病",
                          "severity":round(issue["severity"],1), "treatment_id":treatment,
-                         "treatment_name":ITEMS[treatment]["name"]})
+                         "treatment_name":ITEMS[treatment]["name"],"topic":"handbook_health",
+                         "reason":"已有活动病害记录","advice":"按诊断选药，并复查根系、排水和水分"})
         return warnings
     soil = conn.execute("""SELECT s.drainage,s.disease_load FROM pots p JOIN soil_batches s ON p.soil_batch_id=s.id
                            WHERE p.id=?""", (plant["pot_id"],)).fetchone()
@@ -178,7 +187,9 @@ def plant_warnings(conn, plant, now):
     risk = _adjusted_risk(conn,plant["id"],"root_rot",raw,context,int(plant["age_hours"]//24),
                           now.isoformat(),1-trait[0]/100 if trait else 1)
     if risk >= ISSUE_RISK_THRESHOLD:
-        warnings.append({"id":"root_rot", "status":"risk", "message":"存在根腐病风险"})
+        warnings.append({"id":"root_rot", "status":"risk", "message":"存在根腐病风险","topic":"handbook_health",
+                         "reason":"当前水分、排水及病原等因素达到风险门槛",
+                         "advice":"先排查盆土状况，通过诊断确认是否已患病"})
     return warnings
 
 

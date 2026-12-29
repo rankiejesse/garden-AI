@@ -1918,7 +1918,7 @@ def _available_actions(balcony, query="", limit=35, offset=0):
 MODE_PARAM = {"type":"string","enum":["current","world","solo"]}
 GUIDE_ACTIONS = {
     "get_game_version": ("查看当前版本、更新摘要以及账号是否已看到这版更新", {}, []),
-    "get_game_guide": ("查看游戏总览，按分类、主题或关键词探索玩法指南",
+    "get_game_guide": ("查看游戏总览、园丁手册（养护与防损），按分类、主题或关键词查询",
                        {**{key:{"type":"string"} for key in ("category","topic","keyword")}, "mode":MODE_PARAM}, []),
     "get_available_activities": ("只读列出待处理事项及当前活动、紧急养护和长期目标", {"mode":MODE_PARAM}, []),
     "list_badges": ("查看单机和联机已获得徽章、进度和佩戴状态", {}, []),
@@ -1957,7 +1957,10 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
             mode = selected if mode == "current" else mode
             if action == "get_game_guide":
                 detailed = values.get("category") or values.get("topic")
-                state = current.guide_snapshot(player_key, mode) if player_key and detailed else None
+                topic = values.get("topic")
+                handbook = values.get("category") == guide.HANDBOOK or (
+                    isinstance(topic, str) and topic.startswith("handbook_"))
+                state = current.guide_snapshot(player_key, mode) if player_key and detailed and not handbook else None
                 return guide.game_guide(mode, state=state, **values)
             return guide.activities(mode, current.guide_snapshot(player_key, mode))
         balcony = current.active_balcony(player_key)

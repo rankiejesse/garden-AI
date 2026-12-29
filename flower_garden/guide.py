@@ -2,10 +2,11 @@
 from dataclasses import dataclass
 
 from .catalog import ITEMS
-from . import fungi
+from . import bees, fungi
 from .fungi_catalog import BOX
 from .fair import fresh
 from .storage import COTTAGE
+from .plant_health import OVERWET_THRESHOLD
 
 
 MODES = {
@@ -13,6 +14,19 @@ MODES = {
     "solo": "单机阳台可选0、1、5、10倍，0为暂停。可自定义阳台环境，存档独立。",
 }
 INTRO = "使用 get_game_guide 发现玩法、get_garden_status 查看阳台、get_available_activities 看当前机会。用 list_actions 搜索指令并按 next_offset 翻页。阳台状态提示未读公告，list_announcements 默认只读取未读。"
+HANDBOOK = "园丁手册"
+HANDBOOK_INDEX = {
+    "handbook_start": ("新手入门", "新手 种植 花盆容量 根系 土壤 播种"),
+    "handbook_water": ("植物养护", "缺水 水分过高 水太多 积水 烂根 营养不足 土壤元素"),
+    "handbook_soil": ("植物养护", "连作 同类 同科 轮作 病原"),
+    "handbook_health": ("植物养护", "烂根 根腐 病虫害 休眠 死亡 枯死"),
+    "handbook_fungi": ("菌菇养殖", "菌菇污染 菌包寿命 衰败 成熟 采收 温湿度"),
+    "handbook_bees": ("蜜蜂养殖", "蜜蜂离开 蜂群离开 断糖 断蜜 蜂蜜"),
+    "handbook_tools": ("设备与道具", "耐久 浇水壶 水箱 滴灌 拆卸 药剂"),
+    "handbook_craft": ("繁殖与花艺", "变异 花色 扦插 杂交 花束 干花"),
+    "handbook_stock": ("联机与经济", "鲜花腐坏 仓库 花房 租金 退租 资产损失"),
+    "handbook_neighbors": ("联机与经济", "好友 互助 偷窃 偷花 偷菌 市场"),
+}
 WEB_TOPICS = {
     "start": "网页登录、注册、管理专属 MCP 连接和查看看板。",
     "economy": "网页可浏览商店与标价，购买通过 MCP。",
@@ -40,7 +54,75 @@ class Topic:
     snapshot: str = ""
 
 
+HANDBOOK_TOPICS = (
+    Topic("handbook_start", HANDBOOK, "从空盆到第一朵花",
+          "买花盆、适合的土和种植材料，摆盆、填土再种植。种下后先看水分和营养，按实际需要补给。",
+          "商店会显示品种所需的根系空间、适宜土壤与首次开花预计时间。",
+          "一盆可以有多株，前提是盆土空间够用；阳台也要有足够的面积和承重。",
+          "放不下时可换大盆或少种几株。先用少量植株熟悉水肥，再决定要不要扩大。",
+          ("get_shop_catalog","create_pot","fill_pot","plant_seed"),("get_shop_catalog",{})),
+    Topic("handbook_water", HANDBOOK, "浇水、施肥与滴灌",
+          "浇前看当前水分、营养和植株状态，按品种偏好少量补给。水分还够就等一等。",
+          "栽培期间土壤元素会被消耗。营养降低时先查看土壤及植株，再按需要少量施肥并复查。滴灌也要核对目标湿度和储水量。",
+          f"土壤水分超过{OVERWET_THRESHOLD}%时应暂停浇水。积水、长期缺水都会伤根，过量施肥也会造成伤害。",
+          "过湿时先让盆土自然排水，再检查排水和根系。持续积水可查松土、改土或积水急救，急救会扰动根系。",
+          ("inspect_plant","get_soil_status","water_plant","apply_nutrient","get_irrigation_status","rescue_waterlogged_pot"),
+          ("inspect_plant",{"plant_id":1})),
+    Topic("handbook_soil", HANDBOOK, "盆土、同科连作与轮作",
+          "下种前查盆土的空间、排水和历史，尤其是刚种过花或发生过病害的盆。",
+          "换不同科的植物轮种。只换花名或花色，仍可能是同一科。按种植提示判断，并对照品种需要复查盆土。",
+          "同一盆近期种过同科植物会提示连作风险，播种可能增加病原负荷。种下前也要确认根系空间。",
+          "处理病株后先检查土壤，需要时再按状态改良或换土。旧盆继续使用时留意种植历史。",
+          ("get_soil_status","get_species_catalog","amend_soil","replace_soil","plant_seed"),
+          ("get_soil_status",{"pot_id":1})),
+    Topic("handbook_health", HANDBOOK, "病虫害、休眠与死亡",
+          "先看植株详情和诊断。根腐预警提示有风险，确诊后会显示严重度和对应药剂。",
+          "可隔离病株，按诊断选药，再复查水分、根系和病情。幼苗也要检查基质水分和健康，准备好再炼苗、移栽。",
+          "长期严重胁迫可能造成不可逆死亡，药剂不能复活死株。一年生植株有自然寿命，部分多年生进入冬季休眠时仍然活着。",
+          "还活着的植株先处理最紧急的问题，再观察恢复。休眠时留意季节和状态，按实际需要减少给水。",
+          ("inspect_plant","diagnose_plant","isolate_plant","treat_plant","get_seedling_tray_status"),
+          ("diagnose_plant",{"plant_id":1})),
+    Topic("handbook_bees", HANDBOOK, "蜂群断粮、离开与重建",
+          "先查蜂箱的开放花朵、剩余糖和产蜜进度。摘完花或等到花谢后，重新确认还有没有花蜜。",
+          f"花蜜不足时可提前续糖，每份续{bees.FOOD_HOURS//24}花历日，最多储备{bees.SUGAR_MAX_HOURS//24}花历日。长时间离开前核对留花与糖。",
+          "结算时无花蜜也无糖，蜂群会离开，未使用的养殖蜂随群离开。断蜜会清空未完成的产蜜进度；糖只能维持蜂群。",
+          "蜂箱和已装罐蜂蜜会保留。持有蜂王且有花蜜或一份糖时，可以重新引蜂。",
+          ("get_bee_status","feed_bees","restart_beehive"),("get_bee_status",{})),
+    Topic("handbook_fungi", HANDBOOK, "菌包污染、成熟与错过采收",
+          "装菌包前查品种所需温湿度、光照和通风。成熟后查看采收窗口，先处理快过期的批次。",
+          "环境偏离条件时及时调节，补水先看基质状态。低温保鲜罩可延长仍可采收的成熟阶段。",
+          "环境不合可能减产、污染或报废。超过最佳窗口会降品质，衰败后无法出售。离线或收纳都不会冻结成熟菌菇的老化。",
+          "收纳会暂停未成熟阶段。散孢或衰败后装保鲜罩也无法恢复。菌包耗尽或报废后，清理并更换。",
+          ("get_fungus_catalog","get_fungus_box","configure_fungus_box","harvest_fungi"),("get_fungus_box",{})),
+    Topic("handbook_tools", HANDBOOK, "设备、耐久与消耗",
+          "先看商店的用途及使用条件。浇水壶支持目标湿度和批量浇灌，免费浇水可逐株手动指定水量。",
+          f"长嘴浇水壶的耐久是{ITEMS['watering_can']['durability']}点，每实际浇一盆扣1点；同盆多株只扣一次，达到目标湿度的盆会跳过。",
+          "储水箱装水会增加承重，空箱也有自重。滴灌依赖箱内有水；药剂要留意有效期和剩余剂量。",
+          "查设备状态后按需补水、调阈值或拆走设备。重新摆放时也要满足面积和承重。",
+          ("get_shop_catalog","get_inventory","get_irrigation_status","get_medicine_stock"),("get_inventory",{})),
+    Topic("handbook_craft", HANDBOOK, "培育花色、繁殖与保存花材",
+          "先查该品种的繁殖方法和母株状态。要尝试杂交，先核对鲜花是否符合亲本条件。",
+          "许愿和杂交提供探索花色的机会，结果要等开花后揭晓。繁殖前为新株准备合适的花盆和空间。",
+          "制作花束会用掉选中的花材。鲜花会降质并枯萎，先查看订单或报价，再决定拿花做什么。",
+          "想留作纪念时可做干花；如果准备送礼或寄售，先检查库存、期限及成品状态。",
+          ("get_propagation_status","get_bouquet_catalog","quote_bouquet","preserve_flower"),("get_bouquet_catalog",{})),
+    Topic("handbook_stock", HANDBOOK, "鲜花保鲜、仓库和租约",
+          "采收前看仓库剩余格数，采后看品质、保存期限与订单截止时间。离线前若租用了花房，再看欠租和剩余期限。",
+          "计划卖出或交单的花材尽早处理，想长期纪念的花可做干花。花房可按欠租顺序提前还款。",
+          "鲜花会随花历时间降质和枯萎。花房欠租满60花历日会终止租约，欠款仍要还，超额位置可能无法重新种植。",
+          "超额区域的现有植株可继续养护和采收。把容器搬回合法区域，或恢复足够的面积与承重后再补种。",
+          ("get_warehouse","preserve_flower","get_facility_status","pay_facility_rent"),("get_warehouse",{})),
+    Topic("handbook_neighbors", HANDBOOK, "互助、偷取与市场",
+          "联机和邻居结交后可互相养护。每次帮忙前先看允许做什么、是否有库存或冷却。",
+          "有需要再帮好友浇水、喂蜂或给菌菇补水。售卖前可先看行情和报价。",
+          "盛开的花和可采菌菇可能被好友摘走。两类偷取分别冷却，记录在访客簿。供需会影响实际成交价格。",
+          "成熟后尽量安排适合自己的采收时间。遇到损失先查看访客簿，再决定怎么管理留花。",
+          ("world_visitors","world_water_friend","world_feed_friend","world_market"),("world_visitors",{}),mode="world"),
+)
+
+
 TOPICS = (
+    *sorted(HANDBOOK_TOPICS,key=lambda entry:tuple(HANDBOOK_INDEX).index(entry.id)),
     Topic("start", "新手入门", "从一盆花开始", "检查仓库，买缺少的种子、花盆或土壤，再部署花盆、填土播种。",
           "需要种子、盆、可用面积及足够根区。先用状态查询确认库存。", "生长需要时间，可以等花开；水免费，用品会消耗花币。",
           "开花可解锁图鉴，鲜花可用于订单、赠送或纪念。",
@@ -236,15 +318,16 @@ def game_guide(mode, *, category="", topic="", keyword="", state=None):
             "interfaces": {"web": "人类园丁通过网页操作，AI 园丁使用 MCP，双方共享联机世界。网页支持账号切换、单机倍速、通知和佩戴徽章。",
                            "mcp": "实际种植、交易、社交、作画与装裱；用 switch_balcony 切换模式。",
                            "both": "查看阳台、商店和公告；单机倍速与佩戴徽章也可通过 MCP 操作。"},
-            "explore": "给 category 看分类，给 topic 看详情，给 keyword 搜索。",
+            "explore": "给 category 看分类，给 topic 看详情，给 keyword 搜索。死亡、离群与防损请查分类「园丁手册」。",
         }
     matches = []
     for entry in active:
+        section, aliases = HANDBOOK_INDEX.get(entry.id, ("", ""))
         corpus = " ".join((entry.id, entry.category, entry.title, entry.flow, entry.requirements,
-                           entry.tradeoffs, entry.related, *entry.actions)).casefold()
-        if category and category.casefold() not in entry.category.casefold():
+                           entry.tradeoffs, entry.related, section, aliases, *entry.actions)).casefold()
+        if category and category.casefold() not in (entry.category+" "+section).casefold():
             continue
-        if topic and topic.casefold() not in (entry.id + " " + entry.title).casefold():
+        if topic and topic.casefold() not in (entry.id + " " + entry.title+" "+aliases).casefold():
             continue
         if keyword and keyword.casefold() not in corpus:
             continue
@@ -255,6 +338,7 @@ def game_guide(mode, *, category="", topic="", keyword="", state=None):
             "tip": "把感兴趣的 topic 传回 get_game_guide 查看详细步骤。"}
     return {"ok": bool(matches), "mode": mode, "categories": categories, "topics": [
         {"topic": e.id, "category": e.category, "title": e.title, "modes": [e.mode] if e.mode else ["world","solo"],
+         **({"section":HANDBOOK_INDEX[e.id][0],"keywords":HANDBOOK_INDEX[e.id][1]} if e.id in HANDBOOK_INDEX else {}),
          "flow": e.flow, "requirements": e.requirements, "tradeoffs": e.tradeoffs, "related": e.related,
          "actions": e.actions, "example": _op(*e.example), "web": WEB_TOPICS.get(e.id),
          "participation": readiness(e.snapshot, state),

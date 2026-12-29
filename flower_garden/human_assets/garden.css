@@ -59,3 +59,11 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 
 .push-dot{display:inline-block;width:.5em;height:.5em;background:#bb373c;border-radius:50%;margin-left:.3em;vertical-align:top}
 .card:has(.friend-presence){position:relative}.card:has(.friend-presence)>h3{padding-inline-end:5.8rem;overflow-wrap:anywhere}.friend-presence{position:absolute;inset:.65rem .65rem auto auto;font-size:.72rem;color:var(--muted)}.friend-presence.recently-active{color:#286140}
+.handbook-notes{max-height:min(52dvh,30rem);overflow:auto;overscroll-behavior:contain;display:grid;gap:.45rem;padding:.2rem .35rem .2rem .15rem;font-size:.875rem;line-height:1.55}
+.handbook-notes details{border:1px solid #e5ddc5;border-radius:.65rem;background:#faf5e6;padding:.5rem .7rem}
+.handbook-notes summary{cursor:pointer;font-weight:650}
+.handbook-notes article{padding:.45rem 0;border-top:1px solid #e5ddc5;margin-top:.45rem}
+.handbook-notes h3{margin:0;font-size:.92rem}
+.handbook-notes dl{margin:.55rem 0 .1rem}
+.handbook-notes dt{font-weight:650;color:#4a5c43}
+.handbook-notes dd{margin:.08rem 0 .48rem}
