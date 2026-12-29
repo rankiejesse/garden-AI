@@ -19,7 +19,7 @@ WEB_TOPICS = {
     "badges": "网页和 MCP 都能佩戴徽章，园丁名录展示已佩戴的徽章。",
     "sketches": "网页可看画册和画廊并放大；上传、装裱和换画通过 MCP。",
     "neighbors": "网页名录可浏览公开画廊；实际互动使用 MCP。",
-    "inbox": "网页有通知红点和历史公告；MCP 可查访客记录、留言和公告。",
+    "inbox": "好友申请置顶，已读后仍待处理。状态和活动建议直接提供申请人及操作。",
     "solo_mode": "网页和 MCP 都能调单机倍速。",
 }
 
@@ -320,4 +320,5 @@ def activities(mode, state):
     if groups["urgent"]:
         status = "可先检查紧急事项。" + (status if state["speed"] == 0 else "")
     return {"ok": True, "mode": mode, "based_on": "上次已保存状态，未补算时间", "status": status,
+            "pending": state.get("pending", {"count": 0, "counts": {}, "items": []}),
             **groups}

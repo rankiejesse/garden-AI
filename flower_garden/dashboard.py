@@ -630,6 +630,7 @@ def render_public_gallery(showcase):
 
 VISITOR_ACTIONS = {
     "golden_bell": "黄金钟",
+    "friend_accept": "接受了你的好友申请",
     "visit": "来访", "gift": "赠送鲜花", "gift_item": "赠送礼物", "steal": "摘走鲜花", "steal_fungus": "摘走菌菇",
     "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言", "fungus_help":"帮菌包补水",
 }
@@ -728,8 +729,9 @@ def render_notifications(pending, inbox, *, unread_count=0, friend_form=None):
     requests = "".join(
         f'<li><div class="visitor-event"><b>{escape(row["name"])}</b>'
         f'<small>#{escape(row["player_id"])}</small><span>请求成为好友</span>'
+        + ("" if row["read"] else '<small class="pill">未读</small>')
         + (friend_form(row["player_id"]) if friend_form else "") + "</div></li>"
-        for row in pending
+        for row in pending["items"] if row["kind"] == "friend_request"
     )
     request_list = (
         f'<ol class="visitor-list">{requests}</ol>' + ("" if friend_form else "<p>可让 AI 在联机阳台接受好友申请。</p>")
@@ -737,8 +739,8 @@ def render_notifications(pending, inbox, *, unread_count=0, friend_form=None):
     )
     announcement = render_announcement(ANNOUNCEMENTS[0], pinned=True)
     unread = f'<p><a href="/announcements">有 {unread_count} 条未读公告</a></p>' if unread_count else ""
-    return badge_page("通知", f'{unread}{announcement}<h2>待处理的好友申请</h2>{request_list}'
-                      f'<h2>最近的赠花与留言</h2>{render_visitor_events(inbox, empty="没有收到赠花或留言。")}'
+    return badge_page("通知", f'<h2>待处理的好友申请 · {pending["counts"]["friend_request"]}</h2>{request_list}'
+                      f'{unread}{announcement}<h2>最近通知</h2>{render_visitor_events(inbox, empty="暂无新动态。")}'
                       '<p><a href="/visitors">查看全部访客活动</a></p>',
                       hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
 
@@ -816,7 +818,7 @@ def rent_line(facility):
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, player_kind=None,
            garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False,
-           social_counts=None):
+           social_counts=None, pending_friend_requests=0):
     c.row_factory = sqlite3.Row
     from . import loads
     from .server import facility_status
@@ -873,11 +875,12 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
     dot = '<span class="notice-dot" aria-hidden="true"></span>' if unread else ""
-    notice_label = ' aria-label="通知，有未读消息"' if unread else ""
-    visitor_link = f'<a href="/notifications"{notice_label}>通知{dot}</a>' if browser else ""
+    pending_label = f' · {pending_friend_requests} 项待处理' if pending_friend_requests else ""
+    notice_label = f' aria-label="通知{pending_label}，有未读消息"' if unread else ""
+    visitor_link = f'<a href="/notifications"{notice_label}>通知{pending_label}{dot}</a>' if browser else ""
     if visitor_events is not None:
         visitor_link += '<a href="#visitors">访客活动</a>'
-    profile_links = '<a href="/gardeners">园丁名录</a><a href="/badges">我的徽章</a>' if browser else ""
+    profile_links = f'<a href="/gardeners">园丁名录{pending_label}</a><a href="/badges">我的徽章</a>' if browser else ""
     if browser and private_speed is None:
         profile_links += '<a href="/market">市场行情</a><a href="/golden-bell">黄金钟</a>'
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"

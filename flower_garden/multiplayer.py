@@ -324,9 +324,14 @@ class World:
         with closing(self._connect()) as c, c, tempfile.TemporaryDirectory() as folder:
             c.execute("BEGIN IMMEDIATE" if browser else "BEGIN")
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
-            social_counts = self._social_counts(c, actor["id"]) if browser else None
+            pid = actor["id"]
+            social_counts = self._social_counts(c, pid) if browser else None
+            pending_count, unread = 0, False
             if browser:
-                self._record_activity(c, actor["id"], "solo" if private else "world")
+                self._record_activity(c, pid, "solo" if private else "world")
+                notices = self._notification_data(c, pid)
+                pending_count = notices[0]["counts"]["friend_request"]
+                unread = bool(self._unread_notices(c, pid, notices, include_pending=False) or announcements.unread(c, pid))
             if private:
                 with self._solo_snapshot(c, actor["id"], folder) as path, closing(sqlite3.connect(path)) as local:
                     if browser and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",
@@ -339,7 +344,7 @@ class World:
                         local, player_name=actor["name"], player_id=public_id(actor["id"]), browser=browser, player_kind=actor["kind"] if browser else None,
                         private_speed=clock["speed"],
                         social_counts=social_counts,
-                        unread=bool(announcements.unread(c, actor["id"])) if browser else False,
+                        unread=unread, pending_friend_requests=pending_count,
                         garden_time=datetime.fromisoformat(clock["game_time"]).astimezone(CN),
                     )
             now = self._read_clock(c)
@@ -353,8 +358,7 @@ class World:
                     social_counts=social_counts,
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                     badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
-                    unread=bool(self._unread_notices(c, actor["id"], self._notification_data(c, actor["id"]))
-                                or announcements.unread(c, actor["id"])) if browser else False,
+                    unread=unread, pending_friend_requests=pending_count,
                 )
 
     def browser_facility_status(self,token,private=False):
@@ -496,7 +500,8 @@ class World:
                     solo.settle_rent(local,now)
                 lease = local.execute("SELECT rent_due FROM facility_lease WHERE id=1").fetchone()
                 rent = lease["rent_due"] if lease else 0
-                return {**guide.facts(local, now, rent_due=rent, neighbors=neighbors), "speed": speed}
+                return {**guide.facts(local, now, rent_due=rent, neighbors=neighbors), "speed": speed,
+                        "pending": self._pending_notices(c, pid)}
 
     def _log(self,c,now,actor,target,kind,ref,detail):
         if kind in ("message","gift","gift_item"):
@@ -504,7 +509,7 @@ class World:
             push.emit(c,target,category,"阳台有新留言" if category=="message" else "你收到了一份礼物")
         c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
                   (actor,target,kind,now.astimezone(CN).date().isoformat(),ref,now.isoformat(),json_safe(detail)))
-        if kind != "message":
+        if kind not in {"message", "friend_accept"}:
             self._record_activity(c, actor, "world")
             for pid in {actor, target}:
                 self._award_achievements(c, pid, "world", achievements.social_progress(c, pid))
@@ -805,7 +810,8 @@ class World:
             result.update(profile={"id": public_id(pid), "name":player["name"]},
                           social_counts=self._social_counts(c, pid),
                           flower_date=flower_date(local_now),
-                          unread=len(self._unread_notices(c,pid,notices)) + len(announcements.unread(c,pid)))
+                          pending_friend_requests=notices[0]["counts"]["friend_request"],
+                          unread=len(self._unread_notices(c,pid,notices,include_pending=False)) + len(announcements.unread(c,pid)))
             return result
 
     def human_photo(self, session, mode, image, title, note, request_id, *, plant_id=None, fungus_box_id=None):
@@ -945,7 +951,8 @@ class World:
         if action != "get_garden_status" or not isinstance(result, dict) or result.get("ok") is False:
             return result
         payload = {**result, "game_version": release.GAME_VERSION,
-                   "announcements": announcements.summary(c, pid)}
+                   "announcements": announcements.summary(c, pid),
+                   "pending": World._pending_notices(c, pid)}
         if c.execute("INSERT OR IGNORE INTO mcp_update_reads VALUES(?,?)",
                      (pid,release.GAME_VERSION)).rowcount:
             payload["game_update"] = {"unread": True, "summary": list(release.UPDATE_SUMMARY),
@@ -1074,13 +1081,17 @@ class World:
                 elif action=='reject':
                     require(row is not None and not row["accepted"] and row["requester"] != pid, "没有可拒绝的好友申请")
                     c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
-                elif action=='remove':c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
-                else:raise WorldError('请选择 request、accept、reject 或 remove')
+                elif action in ('remove', 'withdraw'):
+                    if action == 'withdraw':
+                        require(row is not None and not row["accepted"] and row["requester"] == pid, "没有可撤回的好友申请")
+                    c.execute('DELETE FROM friendships WHERE a=? AND b=?',(a,b))
+                else:raise WorldError('请选择 request、accept、reject、withdraw 或 remove')
                 new=c.execute('SELECT * FROM friendships WHERE a=? AND b=?',(a,b)).fetchone()
                 if row is None and new and not new["accepted"]:
-                    push.emit(c,target_id,"friend_request","有园丁向你发来好友申请")
+                    push.emit(c,target_id,"friend_request",f'{actor["name"]}（#{public_id(pid)}）向你发来好友申请')
                 if row and not row["accepted"] and new and new["accepted"]:
-                    push.emit(c,row["requester"],"friend_accept","你的好友申请已通过")
+                    self._log(c,now,pid,row["requester"],"friend_accept",0,{})
+                    push.emit(c,row["requester"],"friend_accept",f'{actor["name"]}接受了你的好友申请')
                 if new and new["accepted"]:
                     for player in (a, b):
                         self._award_achievements(c, player, "world", achievements.social_progress(c, player))
@@ -1332,11 +1343,16 @@ class World:
                 return dict(ok=True,message_id=mid,target_id=public_id(target_id),flower_date=flower_date(now))
             return self._once(c,pid,request_id,json_safe(['message',target_id,body]),execute)
 
-    def _event_page(self,c,pid,limit,before_id,incoming,kinds=()):
+    def _event_page(self,c,pid,limit,before_id,incoming,kinds=(),*,notifications=False):
         limit=max(1,min(100,int(limit)))
         require(before_id is None or (type(before_id) is int and before_id>0),'历史游标无效')
         condition='l.target=?' if incoming else '(l.actor=? OR l.target=?)'
         params=[pid] if incoming else [pid,pid]
+        if not notifications:
+            condition += " AND l.kind<>'friend_accept'"
+        elif not incoming:
+            condition += " AND (l.kind<>'friend_accept' OR l.target=?)"
+            params.append(pid)
         if kinds:
             condition = f'({condition}) AND l.kind IN ({",".join("?" for _ in kinds)})'
             params.extend(kinds)
@@ -1362,9 +1378,11 @@ class World:
     def notifications(self,token,limit=30,before_id=None):
         with self._transaction() as (c,now):
             pid=self._actor(c,token)['id']
-            result=self._event_page(c,pid,limit,before_id,False)
+            result=self._event_page(c,pid,limit,before_id,False,notifications=True)
+            result["pending"]=self._pending_notices(c,pid)
             if before_id is None:
                 result["events"]=sorted(result["events"]+self._bell_notices(c,pid),key=lambda e:e["event_at"],reverse=True)
+                self._mark_notices_read(c, pid, (item["id"] for item in result["pending"]["items"] if not item["read"]))
             return result
 
     def visitors(self,token,limit=30,before_id=None):
@@ -1444,25 +1462,47 @@ class World:
                         detail={"body":body}))
         return notices
 
-    def _notification_data(self, c, pid):
+    @staticmethod
+    def _pending_notices(c, pid):
         requests = c.execute(
-            """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=f.requester
-               WHERE f.accepted=0 AND f.requester<>? AND (f.a=? OR f.b=?) ORDER BY p.id""",
-            (pid, pid, pid),
+            """SELECT p.id,p.name,n.notice IS NOT NULL AS is_read
+               FROM friendships f JOIN players p ON p.id=f.requester
+               LEFT JOIN notification_reads n ON n.player_id=? AND n.notice=printf('friend:%04d',p.id-1)
+               WHERE f.accepted=0 AND f.requester<>? AND (f.a=? OR f.b=?)
+                 AND p.account_state='active' ORDER BY p.id""",
+            (pid, pid, pid, pid),
         ).fetchall()
-        pending = [{"name": row["name"], "player_id": public_id(row["id"])} for row in requests]
-        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message"))["events"]
+        items = []
+        for row in requests:
+            target = public_id(row["id"])
+            items.append(dict(id=f"friend:{target}", kind="friend_request", priority="high",
+                              read=bool(row["is_read"]), status="pending", name=row["name"], player_id=target,
+                              mode="world", operations=[
+                                  {"action": "world_friend", "args": {"target_id": target, "action": decision}}
+                                  for decision in ("accept", "reject")
+                              ]))
+        return {"count":len(items), "counts":{"friend_request":len(items)}, "items":items}
+
+    def _notification_data(self, c, pid):
+        pending = self._pending_notices(c, pid)
+        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message", "friend_accept"),
+                                                      notifications=True)["events"]
                  if not event["detail"].get("deleted")]
         inbox.extend(self._bell_notices(c,pid))
         return pending,sorted(inbox,key=lambda event:event["event_at"],reverse=True)
 
-    def _unread_notices(self, c, pid, notifications):
+    def _unread_notices(self, c, pid, notifications, *, include_pending=True):
         pending, inbox = notifications
         keys = set()
-        keys.update(f'friend:{row["player_id"]}' for row in pending)
+        if include_pending:
+            keys.update(row["id"] for row in pending["items"])
         keys.update(f'event:{event["id"]}' for event in inbox)
         read = {row[0] for row in c.execute("SELECT notice FROM notification_reads WHERE player_id=?", (pid,))}
         return keys - read
+
+    @staticmethod
+    def _mark_notices_read(c, pid, keys):
+        c.executemany("INSERT OR IGNORE INTO notification_reads VALUES (?,?)", ((pid, key) for key in keys))
 
     def render_notifications(self, session, *, friend_form=None):
         with closing(self._connect()) as c, c:
@@ -1471,8 +1511,7 @@ class World:
             pid = actor["id"]
             pending_announcements = announcements.unread(c, pid)
             notifications = self._notification_data(c, pid)
-            c.executemany("INSERT OR IGNORE INTO notification_reads VALUES (?,?)",
-                          [(pid, key) for key in self._unread_notices(c, pid, notifications)])
+            self._mark_notices_read(c, pid, self._unread_notices(c, pid, notifications))
         return dashboard.render_notifications(*notifications, unread_count=len(pending_announcements),
                                               friend_form=friend_form if actor["kind"] == "human" else None)
 
@@ -1717,7 +1756,7 @@ def world_visit(player_key:str,target_id:str|int)->dict:
 
 @mcp.tool()
 def world_friend(player_key:str,target_id:str|int,action:str='request')->dict:
-    """好友申请、接受、拒绝、解除（request/accept/reject/remove）。互相申请自动成为好友。"""
+    """好友申请、接受、拒绝、撤回、解除（request/accept/reject/withdraw/remove）。互相申请自动成为好友。"""
     return response(world().friendship,player_key,target_id,action)
 
 @mcp.tool()
@@ -1763,7 +1802,7 @@ def world_feed_friend(player_key:str,target_id:str|int,request_id:str|None=None)
 
 @mcp.tool()
 def world_notifications(player_key:str,limit:int=30,before_id:int|None=None)->dict:
-    """自己参与的参观、赠花、偷花、浇水、喂蜂及留言记录，支持历史游标。"""
+    """查看置顶待办及通知记录。打开首页会将待办标为已读，接受或拒绝前仍待处理。普通记录支持历史游标。"""
     return response(world().notifications,player_key,limit,before_id)
 
 @mcp.tool()
@@ -1882,7 +1921,7 @@ GUIDE_ACTIONS = {
     "get_game_version": ("查看当前版本、更新摘要以及账号是否已看到这版更新", {}, []),
     "get_game_guide": ("查看游戏总览，按分类、主题或关键词探索玩法指南",
                        {**{key:{"type":"string"} for key in ("category","topic","keyword")}, "mode":MODE_PARAM}, []),
-    "get_available_activities": ("只读推荐当前可参与的活动、紧急养护及长期目标", {"mode":MODE_PARAM}, []),
+    "get_available_activities": ("只读列出待处理事项及当前活动、紧急养护和长期目标", {"mode":MODE_PARAM}, []),
     "list_badges": ("查看单机和联机已获得徽章、进度和佩戴状态", {}, []),
     "equip_badges": ("选择已获得徽章，替换当前佩戴列表，最多五枚",
                      {"badge_ids":{"type":"array","items":{"type":"string"},"maxItems":5}}, ["badge_ids"]),

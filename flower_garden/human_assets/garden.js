@@ -189,7 +189,9 @@ async function renderPage(stillIdle){
   const previousCallbacks=callbacks;
   callbacks=new Map();
   const nextPage=state.visit?"visit-"+state.visit.player_id:state.tab;
-  const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+'</button>').join('');
+  const pending=d.pending_friend_requests||0;
+  const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+
+    (key==='neighbors'&&pending?' <small>待处理 '+num(pending)+'</small>':'')+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
   if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+'</div>'+galleryStrip(game);
@@ -211,7 +213,8 @@ async function renderPage(stillIdle){
     d.facility.terminated_at ? '花房租约已结束，欠租 '+num(d.facility.rent_due)+' 花币。' : '';
   root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small>'+socialCounts+'</div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
-    link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
+    link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+
+    link('通知'+(pending?' · '+num(pending)+' 待处理':'')+(d.unread?' · '+num(d.unread)+' 未读':''),'/notifications')+
     newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';

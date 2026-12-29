@@ -41,13 +41,16 @@ def test_push_categories_dedupe_and_expired_subscription(tmp_path):
         endpoint=kwargs["subscription_info"]["endpoint"]
         if endpoint=="expired":
             raise PushError
-        sent.append((endpoint,json.loads(kwargs["data"])["title"]))
+        payload = json.loads(kwargs["data"])
+        sent.append((endpoint,payload["title"],payload["url"]))
 
     with closing(world._connect()) as c,c:
         categories=json.dumps(["friend_request","gift"])
         for endpoint in ("first","second","expired"):
             c.execute("INSERT INTO push_devices VALUES(?,2,?,?,0)",
                       (endpoint,json.dumps({"endpoint":endpoint}),categories))
+        c.execute("INSERT INTO push_devices VALUES(?,2,?,?,0)",
+                  ("gift-only",json.dumps({"endpoint":"gift-only"}),json.dumps(["gift"])))
         push.emit(c,2,"steal","不应入队")
         push.emit(c,2,"steal_fungus","不应入队")
         push.emit(c,2,"gift","收到礼物")
@@ -55,6 +58,9 @@ def test_push_categories_dedupe_and_expired_subscription(tmp_path):
     with patch.dict(sys.modules,{"pywebpush":SimpleNamespace(webpush=send,WebPushException=PushError)}):
         push.run_pass(world,"unused")
         push.run_pass(world,"unused")
-    assert sorted(sent)==sorted((device,title) for device in ("first","second") for title in ("好友申请","赠花与礼物"))
+    expected = [("gift-only", "赠花与礼物", "/garden?mode=world")]
+    for device in ("first", "second"):
+        expected.extend([(device, "好友申请", "/notifications"), (device, "赠花与礼物", "/garden?mode=world")])
+    assert sorted(sent) == sorted(expected)
     with closing(world._connect()) as c:
         assert not c.execute("SELECT 1 FROM push_devices WHERE endpoint='expired'").fetchone()

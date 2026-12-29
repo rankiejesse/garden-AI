@@ -45,7 +45,8 @@ export async function neighbors(g){
       g.button('拒绝',()=>g.simple('拒绝好友申请','world_friend',{target_id,action:'reject'},{confirm:'确认拒绝'}));
     if(status==='friends')return g.button('解除好友',()=>g.simple('解除好友','world_friend',{target_id,action:'remove'},{confirm:'确认解除'}))+
       g.button('送礼',()=>gift(g,target_id,person.name));
-    return g.button(status==='sent'?'已发送申请':'添加好友',()=>g.simple('添加 '+person.name+' 为好友','world_friend',{target_id,action:'request'}),{disabled:status==='sent'});
+    if(status==='sent')return g.button('撤回申请',()=>g.simple('撤回好友申请','world_friend',{target_id,action:'withdraw'},{confirm:'确认撤回'}));
+    return g.button('添加好友',()=>g.simple('添加 '+person.name+' 为好友','world_friend',{target_id,action:'request'}));
   };
   const people=directories.map(person=>card(g,person.name,presence(g,friendDetails.get(person.player_id))+'<small class="quiet-meta">'+g.esc('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
     ' · '+(person.player_id===d.profile.id?'自己':relationNames[relationMap.get(person.player_id)]||'非好友'))+'</small>'+
@@ -73,7 +74,7 @@ export async function neighbors(g){
   };
   return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+g.button('随机推荐',recommend)+'</div>'+
     '<details '+(incoming.length?'open':'')+'><summary>好友申请 · '+incoming.length+'</summary><div class="cards">'+
-    (incoming.map(person=>card(g,person.name,'<div class="row neighbor-actions">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
+    (incoming.map(person=>card(g,person.name,'<small>#'+g.esc(person.player_id)+'</small><div class="row neighbor-actions">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
     '<form class="row" data-live-search><input aria-label="搜索昵称或编号" placeholder="搜索昵称或编号" value="'+g.esc(g.state.neighbors.q)+'"><button>搜索</button></form>'+
     '<div class="filters neighbor-actions" data-scroll-key="friend-filters">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
       g.button(title,()=>{g.state.neighbors.relationship=key;return g.update();},{current:g.state.neighbors.relationship===key})).join('')+'</div>'+

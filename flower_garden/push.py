@@ -163,7 +163,8 @@ def run_pass(world,private):
                     c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
                     continue
             payload={"title":CATEGORIES[event["category"]],"body":event["body"],"id":event["id"],
-                     "url":"/garden?mode="+event["mode"]}
+                     "url":"/notifications" if event["category"] in {"friend_request","friend_accept"}
+                     else "/garden?mode="+event["mode"]}
             try:
                 webpush(subscription_info=json.loads(row["subscription"]),data=json.dumps(payload),
                         vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},

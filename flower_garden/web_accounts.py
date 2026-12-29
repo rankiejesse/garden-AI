@@ -589,14 +589,15 @@ def register_pages(mcp, world, world_error):
             try:
                 fields = await read_form(request, 4096)
                 target, nonce = fields.get("target", ""), fields.get("nonce", "")
-                if not re.fullmatch(r"[0-9]{4}", target) or not re.fullmatch(r"[0-9a-f]{32}", nonce) or not human_web.match(
+                action = fields.get("action", "accept")
+                if action not in {"accept", "reject"} or not re.fullmatch(r"[0-9]{4}", target) or not re.fullmatch(r"[0-9a-f]{32}", nonce) or not human_web.match(
                     session, fields.get("proof", ""), "accept-friend", target, nonce
                 ):
                     return page("账号或申请已变动", '<a href="/notifications">返回通知</a>', 403)
                 await run(world().human_action, session, "world", "world_friend",
-                          {"target_id": target, "action": "accept"}, "friend-" + nonce)
+                          {"target_id": target, "action": action}, "friend-" + nonce)
             except (world_error, ValueError) as error:
-                return page("无法接受好友申请", f'<p>{escape(str(error))}</p><a href="/notifications">返回通知</a>', 400)
+                return page("无法处理好友申请", f'<p>{escape(str(error))}</p><a href="/notifications">返回通知</a>', 400)
             return RedirectResponse("/notifications", 303, headers=HEADERS)
 
         def accept_form(target):
@@ -604,7 +605,8 @@ def register_pages(mcp, world, world_error):
             proof = human_web.sign(session, "accept-friend", target, nonce)
             return ('<form method="post" action="/notifications">'
                     + human_web.hidden(target=target, nonce=nonce, proof=proof)
-                    + '<button>接受申请</button></form>')
+                    + '<button name="action" value="accept">接受申请</button> '
+                    + '<button name="action" value="reject">拒绝申请</button></form>')
 
         try:
             html = await run(world().render_notifications, session, friend_form=accept_form)

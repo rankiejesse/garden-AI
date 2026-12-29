@@ -206,6 +206,58 @@ def test_announcement_archive_is_paginated_and_shared_per_account(garden, monkey
     assert client.post("/announcements", data={"proof": proof}).status_code == 403
     assert world.human_action(human, "world", "list_announcements", {"limit":1}, None)["unread_count"] == 13
 
+def test_friend_request_pending_across_web_mcp_and_push(garden):
+    world, client = garden
+    session, key, recipient = world.open_browser_account("收件小机", "sample-password")
+    sender_session, sender_key, sender = world.open_browser_account("申请园丁", "sample-password")
+    world.friendship(sender_key, recipient)
+    world.friendship(sender_key, recipient)
+    pending = mp.garden_call("get_garden_status", player_key=key)["pending"]
+    assert pending["count"] == pending["counts"]["friend_request"] == 1
+    item, = pending["items"]
+    assert (item["name"], item["player_id"], item["priority"], item["read"]) == ("申请园丁", sender, "high", False)
+    assert mp.garden_call("get_available_activities", {"mode": "solo"}, player_key=key)["pending"] == pending
+    assert world.notifications(key)["pending"] == pending
+    assert mp.garden_call("get_garden_status", player_key=key)["pending"]["items"][0]["read"]
+    client.cookies.set("garden_session", session)
+    first_read = client.get("/notifications").text
+    assert first_read.index("待处理的好友申请") < first_read.index("最近通知")
+    assert "申请园丁" in client.get("/notifications").text
+    item = world.notifications(key)["pending"]["items"][0]
+    assert item["read"] and item["status"] == "pending"
+    assert mp.garden_call(**item["operations"][0], player_key=key)["status"] == "friends"
+    world.friendship(key, sender, "accept")
+    assert world.notifications(key)["pending"]["count"] == 0
+    assert "申请园丁" not in client.get("/notifications").text
+    assert [event["kind"] for event in world.notifications(sender_key)["events"]] == ["friend_accept"]
+    assert "接受了你的好友申请" in world.render_notifications(sender_session)
+    assert not world.visitors(sender_key)["events"]
+    with world._transaction() as (connection, _):
+        assert [row[0] for row in connection.execute("SELECT category FROM push_events ORDER BY id")] == ["friend_request", "friend_accept"]
+
+
+def test_friend_request_reject_withdraw_and_badge_counts(garden):
+    world, client = garden
+    session, _, recipient = world.open_browser_account("网页园丁", "sample-password", human=True)
+    _, sender_key, _ = world.open_browser_account("可撤回申请", "sample-password")
+    client.cookies.set("garden_session", session)
+    world.friendship(sender_key, recipient)
+    before = world.human_scene(session, "world")
+    assert before["pending_friend_requests"] == 1
+    html = client.get("/notifications").text
+    assert "拒绝申请" in html
+    assert world.human_scene(session, "world")["unread"] == before["unread"]
+    assert world.human_scene(session, "solo")["pending_friend_requests"] == 1
+    fields = dict(re.findall(r'<input type="hidden" name="(target|nonce|proof)" value="([^"]+)">', html))
+    assert client.post("/notifications", data={**fields, "action":"reject"}).status_code == 200
+    assert world.human_scene(session, "world")["pending_friend_requests"] == 0
+    world.friendship(sender_key, recipient)
+    assert "未读</small>" in client.get("/notifications").text
+    assert world.friendship(sender_key, recipient, "withdraw")["status"] == "removed"
+    assert world.human_scene(session, "world")["pending_friend_requests"] == 0
+    assert not world.notifications(sender_key)["events"]
+
+
 def test_notification_accept_and_visual_placement(garden):
     world, client = garden
     session, _, player = world.open_browser_account("整理阳台", "sample-password", human=True)

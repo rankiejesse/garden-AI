@@ -33,6 +33,34 @@ def live_garden(tmp_path):
             worker.join(timeout=8)
 
 
+def test_friend_request_badges_survive_read_until_handled(live_garden):
+    base, world = live_garden
+    _, _, recipient = world.open_browser_account("阳台主人", "example-password", human=True)
+    sender = world.register("等候中的邻居")
+    world.friendship(sender["player_key"], recipient)
+    with playwright.sync_playwright() as run:
+        browser = run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True)
+        page.set_default_timeout(9000)
+        page.goto(base+"/")
+        page.locator("#name").fill("阳台主人")
+        page.locator("#password").fill("example-password")
+        page.get_by_role("button", name="登录", exact=True).click()
+        page.goto(base+"/garden")
+        page.get_by_role("button", name="邻居 待处理 1").wait_for()
+        page.get_by_role("link", name="通知 · 1 待处理").click()
+        page.get_by_text("等候中的邻居", exact=True).wait_for()
+        page.goto(base+"/garden")
+        page.get_by_role("button", name="邻居 待处理 1").wait_for()
+        page.get_by_role("link", name="通知 · 1 待处理").click()
+        page.get_by_role("button", name="拒绝申请").click()
+        page.get_by_text("没有待处理的好友申请。").wait_for()
+        page.goto(base+"/garden")
+        page.get_by_role("button", name="邻居", exact=True).wait_for()
+        assert "待处理" not in page.get_by_role("link", name="通知").inner_text()
+        browser.close()
+
+
 def test_passive_refresh_updates_without_closing_dialog_or_touching_presence(live_garden):
     base, world = live_garden
     with playwright.sync_playwright() as run:
@@ -220,7 +248,7 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         page.locator("#password").fill("example-password")
         page.get_by_role("button",name="登录").click()
         page.get_by_role("heading",name="我的阳台").wait_for()
-        page.get_by_role("button",name="邻居",exact=True).click()
+        page.get_by_role("button",name="邻居 待处理 1",exact=True).click()
         page.get_by_role("button",name="市场行情").click()
         page.get_by_role("button",name="菌菇",exact=True).click()
         assert page.get_by_role("dialog").get_by_role("heading",name="夜光小菇").is_visible()

@@ -8,6 +8,6 @@ self.addEventListener('push',event=>{
 self.addEventListener('notificationclick',event=>{
   event.notification.close();
   const requested=event.notification.data?.url;
-  const target=requested==='/garden?mode=solo'?requested:'/garden';
+  const target=['/garden?mode=solo','/notifications'].includes(requested)?requested:'/garden';
   event.waitUntil(self.clients.openWindow(target));
 });
