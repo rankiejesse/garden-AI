@@ -35,6 +35,21 @@ def parse(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def real_sale_time(c,due):
+    from .engine import WORLD_REAL_AT
+    target=parse(due)
+    world_real_at=WORLD_REAL_AT.get()
+    if world_real_at:
+        return world_real_at(target).isoformat()
+    has_clock=c.execute("SELECT 1 FROM sqlite_master WHERE name='garden_clock'").fetchone()
+    clock=c.execute("SELECT * FROM garden_clock WHERE id=1").fetchone() if has_clock else None
+    if clock is None:
+        return target.isoformat()
+    if not clock["speed"]:
+        return None
+    return (parse(clock["real_anchor"])+(target-parse(clock["game_anchor"]))/clock["speed"]).isoformat()
+
+
 def grade(b, when):
     days = max(0, (when-parse(b["created_at"])).days)
     return max(0, round(b["score"]-3*days, 2))
@@ -126,7 +141,8 @@ def register(mcp, clock, ledger, balance):
             for row in c.execute("""SELECT b.*,s.due FROM bouquets b LEFT JOIN consignments s
                      ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
                 bouquets.append(dict(id=row["id"],name=row["recipe_name"],status=row["status"],
-                                     score=grade(row,now),due=row["due"]))
+                                     score=grade(row,now),due=row["due"],
+                                     estimated_real_sale_at=real_sale_time(c,row["due"]) if row["due"] else None))
             gallery = [dict(k) for k in c.execute("SELECT * FROM keepsakes")]
             for k in gallery:
                 k["stems"] = [dict(r) for r in c.execute("""SELECT d.id,d.dedication,f.species_id,f.score

@@ -216,8 +216,11 @@ async function transactions(sales_only=false,before_id=null){
   const pending=(warehouse?.bouquets||[]).filter(row=>row.status==='listed'&&row.due).map(row=>{
     const hours=Math.max(0,(Date.parse(row.due)-Date.parse(warehouse.game_time))/3600000);
     const timing=hours>0?'预计 '+num(hours)+' 花历小时后成交':'已到预计成交时间';
+    const realTime=row.estimated_real_sale_at
+      ? '预计现实成交：'+new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(row.estimated_real_sale_at))
+      : '单机已暂停，恢复后会重新计算现实成交时间。';
     return '<article class="card"><span class="pill">寄售中</span>'+
-      notice(row.name+' · '+timing)+'</article>';
+      notice(row.name+' · '+timing)+notice(realTime)+'</article>';
   }).join('');
   show('交易流水','<div class="filters">'+
     button('全部',()=>transactions(),{current:!sales_only})+

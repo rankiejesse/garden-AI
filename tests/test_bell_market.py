@@ -23,6 +23,16 @@ def test_bell_restart_cooldown_and_messaging(tmp_path):
     start=datetime.fromisoformat(world.calendar()["game_time"])
     assert world.ring_bell(key,9,True,"once")["balance"]==3000
     assert world.ring_bell(key,9,True,"once")["balance"]==3000
+    with world._transaction() as (c,now):
+        local_path=world._load(c,now,1,tmp_path)
+        with db.using_database(local_path),db.connect() as local:
+            bouquet=local.execute("""INSERT INTO bouquets(created_at,score,market_price,actual_price,status)
+                VALUES(?,90,10,10,'listed')""",(start.isoformat(),)).lastrowid
+            local.execute("INSERT INTO consignments(bouquet_id,due,bonus) VALUES(?,?,0)",
+                          (bouquet,(start+timedelta(hours=113)).isoformat()))
+        world._save(c,1,local_path)
+    listed=world.call(key,"get_warehouse")["bouquets"][0]
+    assert datetime.fromisoformat(listed["estimated_real_sale_at"])==real[0]+timedelta(hours=13)
     with pytest.raises(mp.WorldError,match="冷却"):
         world.ring_bell(key,3,True)
     real[0]+=timedelta(hours=13)
