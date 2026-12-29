@@ -1911,13 +1911,16 @@ def sell_bouquet(bouquet_id: int) -> dict:
         return warehouse.consign(c,bouquet_id,now)
 
 @mcp.tool()
-def get_transactions(limit: int=20) -> list[dict]:
-    """查看最近经营流水。"""
+def get_transactions(limit: int=20, sales_only: bool=False, before_id: int | None=None) -> list[dict]:
+    """查看经营流水，可筛选已到账的出售收入，按最后一条记录的 ID 向前翻页。"""
     limit=max(1,min(100,limit))
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         warehouse.settle(c,now_utc(),ledger)
-        return [dict(x) for x in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?",(limit,))]
+        return [dict(x) for x in c.execute("""SELECT * FROM transactions
+            WHERE (? IS NULL OR id<?)
+              AND (NOT ? OR (amount>0 AND kind IN ('sale','fungus_sale','honey_sale')))
+            ORDER BY id DESC LIMIT ?""",(before_id,before_id,sales_only,limit))]
 
 
 

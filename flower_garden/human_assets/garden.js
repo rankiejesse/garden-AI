@@ -207,10 +207,17 @@ async function renderPage(){
     render();
   }));
 }
-async function transactions(){
-  const rows=await api('act',{}, {action:'get_transactions',args:{limit:30},nonce:nonce()});
-  show('交易流水',(Array.isArray(rows)?rows:rows.transactions||[]).map(row=>
-    '<article class="card">'+notice(row.description+' · '+num(row.amount)+' 花币 · 余额 '+num(row.balance_after))+'</article>').join('')||notice('暂无交易。'));
+async function transactions(sales_only=false,before_id=null){
+  const data=await api('act',{}, {action:'get_transactions',args:{limit:31,sales_only,before_id},nonce:nonce()});
+  const rows=Array.isArray(data)?data:data.transactions||[];
+  show('交易流水','<div class="filters">'+
+    button('全部',()=>transactions(),{current:!sales_only})+
+    button('出售收入',()=>transactions(true),{current:sales_only})+'</div>'+
+    notice((mode==='solo'?'单机阳台':'联机阳台')+' · 寄售成交到账后显示')+
+    (rows.slice(0,30).map(row=>'<article class="card">'+notice(row.description+' · '+
+      (row.amount>0?'+':'')+num(row.amount)+' 花币 · 余额 '+num(row.balance_after))+'</article>').join('')||
+      notice(sales_only?'这个阳台还没有已到账的出售记录。':'这个阳台还没有交易记录。'))+
+    (rows.length>30?button('更早记录',()=>transactions(sales_only,rows[29].id)):''));
 }
 async function bell(before_id=null,history_before_id=null){
   const data=await api('act',{}, {action:'world_golden_bell',args:{before_id,history_before_id},nonce:nonce()});
