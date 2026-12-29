@@ -12,7 +12,7 @@ from .facilities import FLOWERHOUSE_TIERS, GRACE_DAYS, REMINDER_DAYS, settle as 
 from . import facilities
 from .db import init_db, connect, database_path
 from .catalog import SPECIES, ITEMS
-from .plant_health import ISSUES, active_issue_effects
+from .plant_health import ISSUES, active_issue_effects, plant_warnings
 from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
 from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
@@ -115,7 +115,8 @@ def get_garden_status() -> dict:
         for box in boxes:
             box["overflow"]=box["box_id"] in capacity["overflow_boxes"]
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
-          "plants":[dict(x) for x in c.execute("SELECT * FROM plants WHERE pot_id>0 ORDER BY id")],
+          "plants":[{**dict(x),"warnings":plant_warnings(c,x,now_utc())}
+                    for x in c.execute("SELECT * FROM plants WHERE pot_id>0 ORDER BY id")],
           "pots":pots, "irrigation":irrigation.status(c,now_utc()), "bees":bees.status(c,now_utc()),
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
           "seedlings":[{"id":x["id"],"tray_id":x["tray_id"],"cell_index":x["cell_index"],
@@ -1673,6 +1674,7 @@ def inspect_plant(plant_id: int) -> dict:
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
         result["color"]=discovery.public_color(c,plant_id)
+        result["warnings"]=plant_warnings(c,result,now_utc())
         result["support"]=care.support_status(c,plant_id).get("support")
         label=c.execute("SELECT label FROM garden_labels WHERE target='plant' AND target_id=?", (plant_id,)).fetchone()
         result["label"]=label[0] if label else None
@@ -2224,8 +2226,8 @@ def diagnose_plant(plant_id: int) -> dict:
     issues=result.get("active_issues",[])
     if not issues:
         return {"ok":True,"plant_id":plant_id,"diagnosis":"未发现活动病虫害",
-                "health":result["health"],"message":"继续观察叶片正反面、嫩梢、花苞和盆土。"}
-    return {"ok":True,"plant_id":plant_id,"diagnosis":"发现病虫害","issues":issues,
+                "health":result["health"],"warnings":result["warnings"],"message":"继续观察叶片正反面、嫩梢、花苞和盆土。"}
+    return {"ok":True,"plant_id":plant_id,"diagnosis":"发现病虫害","issues":issues,"warnings":result["warnings"],
             "message":"按诊断结果选择对应药剂；先隔离患株，按商品标签使用并观察复查。"}
 
 

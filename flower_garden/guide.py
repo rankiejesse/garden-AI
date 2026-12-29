@@ -67,7 +67,7 @@ TOPICS = (
           "土壤与灌溉设备影响水肥管理。",
           ("inspect_plant","water_plant","water_with_can","apply_nutrient","apply_solid_fertilizer","inspect_soil_with_meter","purchase_soil_analysis"),
           ("water_plant",{"plant_id":1,"amount_ml":50}), items=("watering_can","soil_meter","fertilizer_slow"), snapshot="plants"),
-    Topic("health", "病虫害与治疗", "诊断、治疗和预防", "先诊断，再按病虫害选药；可隔离病株、修剪及清理残枝。",
+    Topic("health", "病虫害与治疗", "诊断、治疗和预防", "水分超过85%会提示暂停浇水。达到根腐病风险门槛会预警，确诊后才会显示严重度及治疗药剂。可在阳台状态、植株详情和诊断查看。",
           "选择相符的药剂、预防用品或防虫设备。", "预防用品只能降低新发风险，药剂有有效期和剩余次数。",
           "排水和通风也会改变病虫害风险。",
           ("diagnose_plant","treat_plant","get_medicine_stock","apply_preventive_care","isolate_plant","prune_plant","clean_pruning_debris","install_sticky_trap"),

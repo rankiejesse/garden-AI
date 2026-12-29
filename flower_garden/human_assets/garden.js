@@ -42,10 +42,10 @@ const field = (label, control) => '<label>'+esc(label)+control+'</label>';
 const text = (name,value='',max=80) => '<input name="'+esc(name)+'" value="'+esc(value)+'" maxlength="'+max+'">';
 const textarea = (name,max=500) => '<textarea name="'+esc(name)+'" maxlength="'+max+'"></textarea>';
 function nonce(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');}
-async function api(task, query={}, payload) {
+async function api(task, query={}, payload, signal) {
   const params=new URLSearchParams({mode,...query});
   const response=await fetch('/garden-api/'+task+'?'+params,{
-    method:payload?'POST':'GET',headers:{'X-Garden-Proof':proof,...(payload?{'Content-Type':'application/json'}:{})},
+    method:payload?'POST':'GET',cache:'no-store',signal,headers:{'X-Garden-Proof':proof,...(payload?{'Content-Type':'application/json'}:{})},
     body:payload?JSON.stringify(payload):undefined
   });
   const result=await response.json();
@@ -64,41 +64,63 @@ function show(title, html, setup) {
   if(!sheet.open) sheet.showModal();
   setup?.(sheet);
 }
-async function refresh() {state.data=await api('scene');await render();}
+let syncAt=null, syncError='', syncTimer, syncing=false, syncQueued=false;
+function paintSync() {
+  const label=root.querySelector('[data-sync-status]');
+  if(label)label.textContent=(syncAt?'上次同步 '+syncAt.toLocaleTimeString('zh-CN'):'尚未同步')+
+    (syncError?' · '+syncError:'');
+}
+function synced() {syncAt=new Date();syncError='';paintSync();}
+async function refresh() {state.data=await api('scene');await render();synced();}
 
 let activeControls = 0;
 let lastInteraction = 0;
 for (const event of ['pointerdown', 'keydown', 'input', 'scroll']) {
   window.addEventListener(event, () => {lastInteraction=performance.now();}, {capture:true, passive:true});
 }
-function canAutoRefresh() {
-  return !document.hidden && !activeControls && !state.visit &&
+function canAutoRefresh(resume=false) {
+  return !document.hidden && !activeControls &&
     !root.querySelector('dialog[open]') &&
     !document.activeElement?.matches('input,select,textarea,[contenteditable]') &&
-    performance.now()-lastInteraction>15000;
+    (resume||performance.now()-lastInteraction>15000);
 }
-function scheduleAutoRefresh() {
-  setTimeout(async () => {
-    try {
-      if(!rendering && canAutoRefresh()){
-        const previous=state.data;
-        const interaction=lastInteraction;
-        const stillIdle=()=>canAutoRefresh() && interaction===lastInteraction;
-        const snapshot=await api('scene',{passive:'1'});
-        if(!rendering && state.data===previous && stillIdle()){
-          state.data=snapshot;
-          let updated=false;
-          try {updated=await render(stillIdle);}
-          finally {if(!updated && state.data===snapshot)state.data=previous;}
-        }
-      }
-    } catch {
-      // Keep the current view if the connection is temporarily unavailable.
-    } finally {
-      scheduleAutoRefresh();
-    }
-  },180000+Math.random()*15000);
+function scheduleAutoRefresh(delay=180000+Math.random()*15000) {
+  clearTimeout(syncTimer);
+  if(!document.hidden)syncTimer=setTimeout(autoRefresh,delay);
 }
+async function autoRefresh(resume=false) {
+  if(document.hidden)return;
+  if(syncing){syncQueued ||= resume;return;}
+  if(rendering||!canAutoRefresh(resume)){scheduleAutoRefresh(15000);return;}
+  syncing=true;
+  let retry=false;
+  try {
+    const previous=state.data, interaction=lastInteraction;
+    const stillIdle=()=>canAutoRefresh(resume)&&interaction===lastInteraction;
+    const snapshot=await api('scene',{passive:'1'},undefined,AbortSignal.timeout?.(20000));
+    if(!rendering && state.data===previous && stillIdle()){
+      state.data=snapshot;
+      let updated=false;
+      try {updated=await render(stillIdle);}
+      finally {if(!updated && state.data===snapshot)state.data=previous;}
+      if(updated)synced();else retry=true;
+    }else retry=true;
+  }catch(error){
+    syncError='自动同步失败';
+    paintSync();
+    console.warn('阳台自动同步失败',error);
+  }finally{
+    syncing=false;
+    if(syncQueued){syncQueued=false;scheduleAutoRefresh(0);}
+    else scheduleAutoRefresh(retry?15000:undefined);
+  }
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)clearTimeout(syncTimer);
+  else autoRefresh(true);
+});
+window.addEventListener('pageshow',event=>{if(event.persisted)autoRefresh(true);});
+window.addEventListener('online',()=>autoRefresh(true));
 async function perform(action,args,request=nonce(),onSuccess) {
   const result=await api('act',{}, {action,args,nonce:request});
   if (action==='world_visit') {state.tab='neighbors';state.visit=result;await render();}
@@ -217,7 +239,8 @@ async function renderPage(stillIdle){
     link('通知'+(pending?' · '+num(pending)+' 待处理':'')+(d.unread?' · '+num(d.unread)+' 未读':''),'/notifications')+
     newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
-    '<div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
+    '<small class="quiet-meta" data-sync-status></small><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
+  paintSync();
   shownPage=nextPage;
   if(stillIdle && plotZoom){
     const viewport=root.querySelector('.scene .plot-scroll');
@@ -328,11 +351,16 @@ async function pushSettings(){
   const worker=await navigator.serviceWorker.register('/garden-worker.js');
   const registration=worker.active?worker:await navigator.serviceWorker.ready;
   const subscription=await registration.pushManager.getSubscription();
+  const delivery=subscription?await api('push',{}, {command:'status',endpoint:subscription.endpoint}):null;
   const preferences='garden-push-categories/'+profile;
   let selected=Object.keys(config.categories);
   try{selected=JSON.parse(localStorage.getItem(preferences))||selected;}catch{}
+  if(delivery?.registered)selected=delivery.categories;
   show('浏览器推送',notice(Notification.permission==='denied'?'浏览器已拒绝通知权限，可在网站权限设置中开启。':
-    subscription?'此浏览器已授权，保存即可启用当前账号的推送。':'当前浏览器尚未订阅。')+
+    delivery?.registered?'此设备已订阅当前账号。'+(selected.includes('message')?' 私人留言推送已开启。':' 私人留言推送已关闭。'):
+    subscription?'浏览器已有订阅，当前账号尚未绑定此设备。':'当前浏览器尚未订阅。')+
+    (delivery?.last_attempt?notice('最近投递 '+new Date(delivery.last_attempt).toLocaleString('zh-CN')+' · '+
+      (delivery.result==='accepted'?'推送服务已接收':delivery.result)):'')+
     notice('此账号已有 '+config.devices+' 个设备订阅。')+
     '<form class="stack"><fieldset><legend>要接收的通知</legend>'+Object.entries(config.categories).map(([key,label])=>
       '<label><input type="checkbox" name="category" value="'+esc(key)+'"'+(selected.includes(key)?' checked':'')+'> '+esc(label)+'</label>').join('')+
@@ -360,7 +388,7 @@ async function pushSettings(){
           await api('push',{}, {command:'enable',subscription:target.toJSON(),categories});
           try{localStorage.setItem(preferences,JSON.stringify(categories));}catch{}
           await pushSettings();toast('浏览器推送已保存');
-        }catch(error){feedback.textContent=error.message||'无法启用推送。';}
+        }catch(error){feedback.textContent=error.message||'无法启用推送。';console.warn('订阅推送失败',error);}
         finally{submit.disabled=false;}
       });
     });
@@ -390,9 +418,9 @@ root.addEventListener('click',async event=>{
   catch(error){toast(error.message);}
   finally{activeControls--;}
 });
+scheduleAutoRefresh();
 refresh().then(async()=>{
-  scheduleAutoRefresh();
   if(!root.dataset.visit)return;
   try {await perform("world_visit",{target_id:root.dataset.visit});}
   catch(error){toast(error.message);}
-}).catch(error=>{root.textContent=error.message;});
+}).catch(error=>{root.textContent=error.message;console.warn('首次同步失败',error);scheduleAutoRefresh(15000);});

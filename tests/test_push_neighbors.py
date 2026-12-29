@@ -64,3 +64,29 @@ def test_push_categories_dedupe_and_expired_subscription(tmp_path):
     assert sorted(sent) == sorted(expected)
     with closing(world._connect()) as c:
         assert not c.execute("SELECT 1 FROM push_devices WHERE endpoint='expired'").fetchone()
+
+
+def test_message_push_timeout_does_not_block_other_devices(tmp_path):
+    world=mp.World(tmp_path/"push.sqlite3")
+    sender=world.register("留言者")
+    session,_,recipient=world.open_browser_account("接收者","sample-password",human=True)
+    with closing(world._connect()) as c,c:
+        for index,host in enumerate(("fcm.googleapis.com","web.push.apple.com")):
+            endpoint=f"https://{host}/test-{index}"
+            c.execute("INSERT INTO push_devices VALUES(?,2,?,?,0)",
+                      (endpoint,json.dumps({"endpoint":endpoint}),json.dumps(["message"])))
+    world.leave_message(sender["player_key"],recipient,"测试留言")
+    sent=[]
+    class PushError(Exception):
+        pass
+    def send(**kwargs):
+        if "fcm" in kwargs["subscription_info"]["endpoint"]:
+            raise TimeoutError()
+        sent.append(json.loads(kwargs["data"]))
+    with patch.dict(sys.modules,{"pywebpush":SimpleNamespace(webpush=send,WebPushException=PushError)}):
+        push.run_pass(world,"unused")
+        push.run_pass(world,"unused")
+    assert len(sent)==1 and sent[0]["title"]=="私人留言" and sent[0]["url"]=="/notifications"
+    for host,index,result in (("fcm.googleapis.com",0,"TimeoutError"),("web.push.apple.com",1,"accepted")):
+        status=push.configure(world,session,{"command":"status","endpoint":f"https://{host}/test-{index}"})
+        assert status["registered"] and status["result"]==result and status["last_attempt"]

@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS push_announcements(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS push_observations(player_id INTEGER, mode TEXT, category TEXT, subjects TEXT NOT NULL,
  last_sent TEXT, PRIMARY KEY(player_id,mode,category));
 CREATE TABLE IF NOT EXISTS push_delivered(endpoint TEXT,event_id INTEGER,PRIMARY KEY(endpoint,event_id));
+CREATE TABLE IF NOT EXISTS push_device_health(endpoint TEXT PRIMARY KEY, last_attempt TEXT NOT NULL, result TEXT NOT NULL);
 """
 PROVIDERS={"fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com"}
 
@@ -80,6 +81,14 @@ def configure(world,token,data=None):
         if data.get("command")=="disable":
             c.execute("DELETE FROM push_devices WHERE endpoint=? AND player_id=?",(data.get("endpoint"),pid))
             return {"ok":True}
+        if data.get("command")=="status":
+            device=c.execute("""SELECT d.categories,h.last_attempt,h.result FROM push_devices d
+                LEFT JOIN push_device_health h ON h.endpoint=d.endpoint WHERE d.endpoint=? AND d.player_id=?""",
+                (data.get("endpoint"),pid)).fetchone()
+            return {"ok":True,"registered":bool(device),
+                    "categories":json.loads(device["categories"]) if device else [],
+                    "last_attempt":device["last_attempt"] if device else None,
+                    "result":device["result"] if device else None}
         require(data.get("command")=="enable" and private,"推送服务尚未启用")
         categories=data.get("categories")
         if not isinstance(categories,list) or any(not isinstance(k,str) or k not in CATEGORIES for k in categories):
@@ -147,7 +156,10 @@ def run_pass(world,private):
         if categories:
             cultivation.setdefault(row["player_id"],set()).update(categories)
     for pid,categories in cultivation.items():
-        scan_garden(world,pid,categories)
+        try:
+            scan_garden(world,pid,categories)
+        except Exception as error:
+            logging.getLogger(__name__).warning("Push garden scan: player=%s error=%s",pid,type(error).__name__)
     for row in subscriptions:
         endpoint=row["endpoint"]
         with closing(world._connect()) as c:
@@ -163,24 +175,30 @@ def run_pass(world,private):
                     c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
                     continue
             payload={"title":CATEGORIES[event["category"]],"body":event["body"],"id":event["id"],
-                     "url":"/notifications" if event["category"] in {"friend_request","friend_accept"}
+                     "url":"/notifications" if event["category"] in {"message","friend_request","friend_accept"}
                      else "/garden?mode="+event["mode"]}
             try:
                 webpush(subscription_info=json.loads(row["subscription"]),data=json.dumps(payload),
                         vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},
                         ttl=3600,timeout=8)
-            except WebPushException as error:
-                code=error.response.status_code if error.response is not None else None
-                if code in (404,410):
-                    with closing(world._connect()) as c,c:
+            except (WebPushException, OSError) as error:
+                response=getattr(error,"response",None)
+                code=response.status_code if response is not None else None
+                outcome=f"HTTP {code}" if code is not None else type(error).__name__
+                logging.getLogger(__name__).warning("Push delivery: provider=%s event=%s result=%s",
+                    urlsplit(endpoint).hostname,event["category"],outcome)
+                with closing(world._connect()) as c,c:
+                    c.execute("INSERT OR REPLACE INTO push_device_health VALUES(?,?,?)",(endpoint,utc().isoformat(),outcome))
+                    if code in (404,410):
                         c.execute("DELETE FROM push_devices WHERE endpoint=?",(endpoint,))
-                    break
-                continue
+                break
             with closing(world._connect()) as c,c:
                 c.execute("INSERT OR IGNORE INTO push_delivered VALUES(?,?)",(endpoint,event["id"]))
+                c.execute("INSERT OR REPLACE INTO push_device_health VALUES(?,?,?)",(endpoint,utc().isoformat(),"accepted"))
     with closing(world._connect()) as c,c:
         c.execute("DELETE FROM push_events WHERE created<?",((utc()-timedelta(days=7)).isoformat(),))
         c.execute("DELETE FROM push_delivered WHERE event_id NOT IN (SELECT id FROM push_events) OR endpoint NOT IN (SELECT endpoint FROM push_devices)")
+        c.execute("DELETE FROM push_device_health WHERE endpoint NOT IN (SELECT endpoint FROM push_devices)")
 
 
 def worker(world):
@@ -204,6 +222,6 @@ def worker(world):
         while True:
             try:
                 run_pass(world,str(key))
-            except Exception:
-                logging.getLogger(__name__).warning("Browser push delivery pass failed")
+            except Exception as error:
+                logging.getLogger(__name__).warning("Browser push delivery pass failed: %s",type(error).__name__)
             time.sleep(60)

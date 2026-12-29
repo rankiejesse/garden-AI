@@ -212,7 +212,8 @@ export function care(g,potId){
   const soil=!pot.soil_l?'空盆，先填土。':!seeds.length?'背包目前没有种子。':'';
   g.show('花盆 '+pot.id,g.notice('土量 '+g.num(pot.soil_l)+'/'+g.num(pot.capacity_l)+' L · 根系已占 '+g.num(pot.root_space_used_l)+' L · '+g.num(pot.weight_kg)+' kg')+
     (pot.overflow?g.notice('超额占用，可继续养护。移回合法区域或扩容后可重新种植。'):'')+g.notice(soil)+(drip?g.notice('请先拆下滴灌，再收起花盆。'):'')+'<div class="row">'+actions+'</div>'+
-    '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(plantStage(p))+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
+    '<div class="cards">'+plants.map(p=>card(g,p.name,growthPicture(g,p,p.name+'长势')+g.notice(plantStage(p))+
+      (p.warnings||[]).map(warning=>g.notice(warning.message)).join('')+g.button('查看植株',()=>plantDetail(g,p.id)))).join('')+'</div>');
 }
 function plantDetail(g,plantId){
   const d=g.state.data,p=d.plants.find(row=>row.id===plantId);
@@ -236,7 +237,10 @@ function plantDetail(g,plantId){
   g.show(p.name,paging+'<div class="plant-swipe">'+growthPicture(g,p,p.name+'长势',true)+g.notice(p.species+' · '+plantStage(p)+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
     g.notice(p.appearance.description+' · 可采鲜花 '+p.flower_count+' 朵')+
     metrics(g,[['水分',p.water],['健康',p.health],['根系',p.root_health],['营养',p.nutrients]])+
-    g.notice(p.problems.length?p.problems.map(issue=>issue.name).join('、'):p.appearance.symptoms.join('、')||'没有记录的异常。')+
+    (p.warnings||[]).map(warning=>g.notice(warning.message+
+      (warning.status==='confirmed'?' · 严重度 '+g.num(warning.severity)+' / 100 · 建议用 '+warning.treatment_name:''))).join('')+
+    g.notice(p.problems.length?p.problems.map(issue=>issue.name).join('、'):p.appearance.symptoms.join('、')||
+      (p.warnings?.length?'':'没有记录的异常。'))+
     (!treatments.length&&p.problems.length?g.notice('背包中没有适用药剂。'):'')+
     (p.propagation.method==='seed'?g.notice('这个品种通过播种繁殖。'):
       p.propagation.remaining?g.notice('母株仍在繁殖冷却期。'):

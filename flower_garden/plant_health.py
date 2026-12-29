@@ -151,6 +151,66 @@ def sticky_trap_risk(conn, pot_id, timestamp, risk):
     return risk*.55 if active else risk
 
 
+ISSUE_RISK_THRESHOLD = 18
+
+
+def plant_warnings(conn, plant, now):
+    from .catalog import ITEMS
+
+    if not plant["alive"] or plant["uprooted"]:
+        return []
+    warnings = []
+    if plant["water"] > 85:
+        warnings.append({"id":"overwet", "message":"土壤过湿，建议暂停浇水"})
+    issue = conn.execute("SELECT severity FROM plant_issues WHERE plant_id=? AND issue_id='root_rot' AND status='active'",
+                         (plant["id"],)).fetchone()
+    if issue:
+        treatment = ISSUES["root_rot"]["treatment"]
+        warnings.append({"id":"root_rot", "status":"confirmed", "message":"已患根腐病",
+                         "severity":round(issue["severity"],1), "treatment_id":treatment,
+                         "treatment_name":ITEMS[treatment]["name"]})
+        return warnings
+    soil = conn.execute("""SELECT s.drainage,s.disease_load FROM pots p JOIN soil_batches s ON p.soil_batch_id=s.id
+                           WHERE p.id=?""", (plant["pot_id"],)).fetchone()
+    raw = issue_risk("root_rot",{},plant["water"],.7,dict(soil) if soil else None,plant["age_hours"])
+    trait = conn.execute("SELECT resistance FROM cultivars WHERE plant_id=?", (plant["id"],)).fetchone()
+    context = {**dict(plant), "isolated":plant["is_isolated"]}
+    risk = _adjusted_risk(conn,plant["id"],"root_rot",raw,context,int(plant["age_hours"]//24),
+                          now.isoformat(),1-trait[0]/100 if trait else 1)
+    if risk >= ISSUE_RISK_THRESHOLD:
+        warnings.append({"id":"root_rot", "status":"risk", "message":"存在根腐病风险"})
+    return warnings
+
+
+def _adjusted_risk(conn, plant_id, issue_id, risk, plant, day, timestamp, resistance_factor):
+    species_id=plant["species_id"] if plant else ""
+    isolated=bool(plant["isolated"]) if plant else False
+    resilience=float(plant["resilience"]) if plant else 100.0
+    if ISSUES[issue_id]["type"]=="pest":
+        try:
+            net=conn.execute("SELECT 1 FROM pot_equipment WHERE pot_id=? AND item_id='insect_net' AND durability>0",
+                             (plant["pot_id"],)).fetchone()
+            if net:
+                risk*=.55
+        except (sqlite3.OperationalError,TypeError,KeyError):
+            pass
+    risk*=susceptibility_multiplier(species_id,issue_id)
+    risk *= resistance_factor
+    risk*=1+max(0.0,100-resilience)*.0035
+    previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
+                           (plant_id,issue_id)).fetchone()["n"]
+    risk*=1+min(.6,int(previous)*.2)
+    risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
+    risk+=_debris_pressure(conn,plant_id,issue_id,day)
+    if issue_id == "fungus_gnats" and plant:
+        risk = sticky_trap_risk(conn, plant["pot_id"], timestamp, risk)
+    protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
+    risk*=1-min(.85,protection)
+    if isolated:
+        risk*=.75
+    return min(90.0,max(0.0,risk))
+
+
 def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, ventilation, health):
     """Daily deterministic progression, recurrence, prevention and nearby transmission."""
     day=int(age_hours//24)
@@ -162,9 +222,6 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         active=conn.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()
     except (AttributeError, TypeError):
         return health
-    species_id=plant["species_id"] if plant else ""
-    isolated=bool(plant["isolated"]) if plant else False
-    resilience=float(plant["resilience"]) if plant else 100.0
     active_ids={row["issue_id"] for row in active}
     for row in active:
         definition=ISSUES[row["issue_id"]]
@@ -180,31 +237,9 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         if issue_id in active_ids:
             continue
         risk=issue_risk(issue_id,weather,water,ventilation,soil_state,age_hours)
-        if ISSUES[issue_id]["type"]=="pest":
-            try:
-                net=conn.execute("SELECT 1 FROM pot_equipment WHERE pot_id=? AND item_id='insect_net' AND durability>0",
-                                 (plant["pot_id"],)).fetchone()
-                if net:
-                    risk*=.55
-            except (sqlite3.OperationalError,TypeError,KeyError):
-                pass
-        risk*=susceptibility_multiplier(species_id,issue_id)
-        risk *= resistance_factor
-        risk*=1+max(0.0,100-resilience)*.0035
-        previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
-                               (plant_id,issue_id)).fetchone()["n"]
-        risk*=1+min(.6,int(previous)*.2)
-        risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
-        risk+=_debris_pressure(conn,plant_id,issue_id,day)
-        if issue_id == "fungus_gnats" and plant:
-            risk = sticky_trap_risk(conn, plant["pot_id"], timestamp, risk)
-        protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
-        risk*=1-min(.85,protection)
-        if isolated:
-            risk*=.75
-        risk=min(90.0,max(0.0,risk))
+        risk=_adjusted_risk(conn,plant_id,issue_id,risk,plant,day,timestamp,resistance_factor)
         roll=((plant_id*37+day*53+sum(ord(ch) for ch in issue_id)*7)%100)
-        if risk>=18 and roll<risk:
+        if risk>=ISSUE_RISK_THRESHOLD and roll<risk:
             candidates.append((risk-roll,issue_id))
     if candidates:
         _,issue_id=max(candidates)

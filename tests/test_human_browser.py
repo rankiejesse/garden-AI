@@ -183,9 +183,23 @@ def test_passive_refresh_updates_without_closing_dialog_or_touching_presence(liv
             snapshot["coins"] = 4321
             route.fulfill(response=response, json=snapshot)
         page.route("**/garden-api/scene?*passive=1", change_snapshot)
+        page.evaluate("""() => {
+            Object.defineProperty(document,'hidden',{configurable:true,value:true});
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.refreshSentinel=true;
+        }""")
         page.clock.fast_forward(196000)
+        assert requests == []
+        page.evaluate("""() => {
+            delete document.hidden;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
         page.get_by_text("花币 4,321", exact=True).wait_for()
         assert len(requests) == 1
+        assert page.evaluate("window.refreshSentinel")
+        assert "上次同步" in page.locator("[data-sync-status]").inner_text()
+        with page.expect_request(lambda request: "passive=1" in request.url):
+            page.clock.fast_forward(196000)
         with world._transaction() as (connection, _):
             assert connection.execute("SELECT seen FROM world_market_activity").fetchone()["seen"] == "2020-01-01T00:00:00"
         browser.close()
