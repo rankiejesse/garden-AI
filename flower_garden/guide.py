@@ -9,7 +9,7 @@ from .storage import COTTAGE
 
 
 MODES = {
-    "world": "联机阳台固定5倍，支持离线生长、邻居互动和共享市场。",
+    "world": "联机阳台默认5倍，黄金钟可临时调整全服倍速。支持离线生长、邻居互动和共享市场。",
     "solo": "单机阳台可选0、1、5、10倍，0为暂停。可自定义阳台环境，存档独立。",
 }
 INTRO = "使用 get_game_guide 发现玩法、get_garden_status 查看阳台、get_available_activities 看当前机会。用 list_actions 搜索指令并按 next_offset 翻页。阳台状态提示未读公告，list_announcements 默认只读取未读。"
@@ -144,7 +144,7 @@ TOPICS = (
           ("get_game_speed","set_game_speed","configure_balcony","purchase_market_report"),
           ("set_game_speed",{"speed":1}), mode="solo"),
     Topic("world_mode", "模式区别", "共享花历和交易行情", "用 switch_balcony 切到联机。查看花历和共享行情。",
-          "先绑定园丁账号。", "固定5倍，不可暂停；联机用免费世界行情。",
+          "先绑定园丁账号。", "默认5倍，不可暂停；联机用免费世界行情。黄金钟会临时调整全服时钟。",
           "互访、好友和江湖成就只适用于这个阳台。",
           ("world_calendar","world_market","world_gardens"), ("world_market",{}), mode="world"),
     Topic("extras", "额外消费与探索", "装饰、包装和隐藏成就", "先查额外消费目录，再决定是否买装饰、包装或纪念相框。",

@@ -43,7 +43,7 @@ def oldest_after_payment(lease, paid, remaining):
 
 def settle(conn, game_now, real_now=None):
     """Accrue real-time rent up to the game-clock lease cutoff."""
-    from .engine import parse_dt, WORLD_NOW
+    from .engine import parse_dt, WORLD_NOW, WORLD_REAL_AT
 
     lease = conn.execute("SELECT * FROM facility_lease WHERE id=1 AND active=1").fetchone()
     if not lease or "real_checkpoint" not in lease.keys():
@@ -69,7 +69,11 @@ def settle(conn, game_now, real_now=None):
     cutoff = debt + timedelta(days=GRACE_DAYS)
     expired = due + real_elapsed.total_seconds()/86400*rate > 0 and game_now >= cutoff
     if expired and game_elapsed:
-        real_elapsed *= min(1,max(0,(cutoff-last_game)/game_elapsed))
+        real_at=WORLD_REAL_AT.get()
+        if real_at:
+            real_elapsed=max(timedelta(),min(real_elapsed,real_at(cutoff)-last_real))
+        else:
+            real_elapsed *= min(1,max(0,(cutoff-last_game)/game_elapsed))
     growth = real_elapsed.total_seconds()/86400*rate
     total = due + growth
     cents = round(total,2)

@@ -35,7 +35,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
 from . import announcements
-from . import fungi, gallery, gifts
+from . import fungi, gallery, gifts, market as pricing
 from .fungi_catalog import FUNGI
 from . import guide, release
 from .growth import illustration as plant_illustration
@@ -70,6 +70,13 @@ CREATE INDEX IF NOT EXISTS guestbook_actor_day ON guestbook(actor,day);
 CREATE UNIQUE INDEX IF NOT EXISTS one_theft_per_day ON social_log(actor,day) WHERE kind='steal';
 CREATE UNIQUE INDEX IF NOT EXISTS one_fungus_theft_per_day ON social_log(actor,day) WHERE kind='steal_fungus';
 CREATE UNIQUE INDEX IF NOT EXISTS one_water_per_target_plant_day ON social_log(actor,target,day,ref) WHERE kind='water';
+CREATE TABLE IF NOT EXISTS world_market_activity(player_id INTEGER PRIMARY KEY REFERENCES players(id), seen TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS golden_bell(id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES players(id),
+ name TEXT NOT NULL, started TEXT NOT NULL, expires TEXT NOT NULL, cooldown TEXT NOT NULL,
+ game_start TEXT NOT NULL, speed INTEGER NOT NULL, previous INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bell_messages(id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES players(id),
+ name TEXT NOT NULL, body TEXT NOT NULL, posted TEXT NOT NULL, game_time TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS bell_message_quota ON bell_messages(player_id,posted);
 CREATE TABLE IF NOT EXISTS pending_market_sellers(seller INTEGER PRIMARY KEY REFERENCES players(id), next_due TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS world_monotonic(id INTEGER PRIMARY KEY CHECK(id=1), last_game TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS market_sales(id INTEGER PRIMARY KEY, seller INTEGER NOT NULL REFERENCES players(id), source TEXT NOT NULL, ref INTEGER NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL CHECK(qty>0), sold_at TEXT NOT NULL, UNIQUE(seller,source,ref));
@@ -127,12 +134,12 @@ def flower_date(now):
     return f'花历{local.year-EPOCH.astimezone(CN).year+1}年{local.month}月{local.day}日 {local:%H:%M}'
 
 
-def world_result(now):
+def world_result(now, speed=SPEED):
     local = now.astimezone(CN)
     return dict(ok=True, flower_year=local.year-EPOCH.astimezone(CN).year+1,
                 flower_date=flower_date(now),
-                game_time=now.isoformat(), speed=SPEED, allowed_speeds=[SPEED],
-                real_minutes_per_flower_day=24*60//SPEED, offline_progress=True)
+                game_time=now.isoformat(), speed=speed, allowed_speeds=list(range(1,11)),
+                real_minutes_per_flower_day=24*60/speed, offline_progress=True)
 
 
 def json_safe(value):
@@ -172,7 +179,7 @@ class World:
             real=self.real_clock()
             c.execute('INSERT OR IGNORE INTO world_clock(id,real_anchor,game_anchor,speed) VALUES(1,?,?,?)', (real.isoformat(), EPOCH.isoformat(), SPEED))
             row=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
-            if row['speed'] != SPEED:
+            if row['speed'] != SPEED and not c.execute('SELECT 1 FROM golden_bell LIMIT 1').fetchone():
                 elapsed=max(0,(real-datetime.fromisoformat(row['real_anchor'])).total_seconds())
                 game=datetime.fromisoformat(row['game_anchor'])+timedelta(seconds=elapsed*row['speed'])
                 last=c.execute('SELECT last_game FROM world_monotonic WHERE id=1').fetchone()
@@ -185,10 +192,14 @@ class World:
         c.execute('PRAGMA foreign_keys=ON')
         return c
 
-    def _read_clock(self, c):
+    def _read_clock(self, c, real=None):
+        real=real or self.real_clock()
         row=c.execute('SELECT * FROM world_clock WHERE id=1').fetchone()
-        elapsed=max(0,(self.real_clock()-datetime.fromisoformat(row['real_anchor'])).total_seconds())
-        game=datetime.fromisoformat(row['game_anchor'])+timedelta(seconds=elapsed*SPEED)
+        elapsed=max(0,(real-datetime.fromisoformat(row['real_anchor'])).total_seconds())
+        bell=c.execute('SELECT expires FROM golden_bell ORDER BY id DESC LIMIT 1').fetchone()
+        after=max(0,(real-engine.parse_dt(bell['expires'])).total_seconds()) if bell else 0
+        after=min(after,elapsed)
+        game=engine.parse_dt(row['game_anchor'])+timedelta(seconds=(elapsed-after)*row['speed']+after*SPEED)
         last=c.execute('SELECT last_game FROM world_monotonic WHERE id=1').fetchone()
         return max(game, datetime.fromisoformat(last[0])) if last else game
 
@@ -212,14 +223,19 @@ class World:
     def _settle_due(self,c,now):
         # Lazy shared tick: a seller need not log in for matured consignments
         # to affect every subsequent player's price. Only due saves are loaded.
-        due=c.execute('SELECT seller FROM pending_market_sellers WHERE next_due<=? ORDER BY next_due,seller',(now.isoformat(),)).fetchall()
-        if not due:return
         with tempfile.TemporaryDirectory() as folder:
-            for row in due:
-                pid=row['seller'];path=self._load(c,now,pid,folder)
-                with self._using(c,now,path):
-                    with db.connect() as local:storage.settle(local,now,solo.ledger)
-                    self._record_sales(c,now,pid)
+            while True:
+                row=c.execute("SELECT seller,next_due FROM pending_market_sellers WHERE next_due<=? ORDER BY next_due,seller LIMIT 1",
+                              (now.isoformat(),)).fetchone()
+                if not row:
+                    return
+                pid=row["seller"]
+                due=engine.parse_dt(row["next_due"])
+                path=self._load(c,due,pid,folder)
+                with self._using(c,due,path):
+                    with db.connect() as local:
+                        storage.settle(local,due,solo.ledger)
+                    self._record_sales(c,due,pid)
                 self._save(c,pid,path)
 
     def _actor(self,c,token):
@@ -261,17 +277,29 @@ class World:
     def _count(self,c,now,item):
         return c.execute("SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE seller IN (SELECT id FROM players WHERE account_state='active') AND item=? AND sold_at>? AND sold_at<=?",(item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
 
+    def _market_active(self,c):
+        real=self.real_clock()
+        return c.execute("""SELECT count(*) FROM players p LEFT JOIN world_market_activity m ON m.player_id=p.id
+            WHERE p.account_state='active' AND (m.seen>? OR (m.seen IS NULL AND EXISTS(
+            SELECT 1 FROM achievement_days a WHERE a.player_id=p.id AND a.scope='world' AND a.real_day>=?)))""",
+            ((real-timedelta(days=7)).isoformat(),(real.astimezone(CN).date()-timedelta(days=6)).isoformat())).fetchone()[0]
+
     @contextmanager
     def _using(self,c,now,path):
         n=engine.WORLD_NOW.set(now)
         real=engine.WORLD_REAL_NOW.set(self.real_clock())
+        inverse=engine.WORLD_REAL_AT.set(lambda tick:self._real_at(c,tick))
+        active=self._market_active(c)
+        d=engine.WORLD_DEMAND.set(lambda item:pricing.demand(item,active))
         m=engine.WORLD_SALES.set(lambda item:self._count(c,now,item))
         try:
             with db.using_database(path):
                 yield
         finally:
             engine.WORLD_SALES.reset(m)
+            engine.WORLD_DEMAND.reset(d)
             engine.WORLD_REAL_NOW.reset(real)
+            engine.WORLD_REAL_AT.reset(inverse)
             engine.WORLD_NOW.reset(n)
 
     def _load(self,c,now,pid,folder):
@@ -390,6 +418,9 @@ class World:
                          (pid, scope)).fetchone()[0]
 
     def _record_activity(self, c, pid, scope):
+        if scope=="world":
+            c.execute("""INSERT INTO world_market_activity VALUES(?,?) ON CONFLICT(player_id)
+                DO UPDATE SET seen=max(seen,excluded.seen)""",(pid,self.real_clock().isoformat()))
         day = self.real_clock().astimezone(CN).date().isoformat()
         inserted = c.execute("INSERT OR IGNORE INTO achievement_days VALUES(?,?,?)", (pid, scope, day))
         if inserted.rowcount:
@@ -457,7 +488,7 @@ class World:
                 neighbors = c.execute("SELECT count(*) FROM players WHERE id<>?", (pid,)).fetchone()[0]
             with snapshot as path, closing(sqlite3.connect(path)) as local:
                 local.row_factory = sqlite3.Row
-                speed = SPEED
+                speed = self._speed(c)
                 if balcony == "solo":
                     clock = solo.get_game_speed()
                     now, speed = engine.parse_dt(clock["game_time"]), clock["speed"]
@@ -544,7 +575,7 @@ class World:
             )
             self._save(c,pid,path)
             self._award_achievements(c, pid, "world", {"founder": achievements.founder_progress(c, pid)})
-            return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
+            return dict(ok=True,player_id=public_id(pid),name=name,player_key=token,starting_coins=200,calendar=world_result(now,self._speed(c)),message='钥匙只返回本次，请妥善保存，不要在公开聊天中分享。')
 
     def open_browser_account(self, name, password, *, human=False, test_account=False):
         require(8 <= len(password) <= 128, "密码须为 8 至 128 个字符。")
@@ -654,7 +685,7 @@ class World:
             return c.execute("SELECT 1 FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE a.link_hash=? AND p.kind='ai'", (digest(token),)).fetchone() is not None
 
     def calendar(self):
-        with self._transaction() as (c,now):return world_result(now)
+        with self._transaction() as (c,now):return world_result(now,self._speed(c))
 
     @staticmethod
     def _social_counts(c, pid):
@@ -690,7 +721,7 @@ class World:
                 for row in rows
             ]
             total = c.execute("SELECT count(*) FROM players" + where, params).fetchone()[0]
-            return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c)),
+            return dict(ok=True, gardens=gardens, total=total, calendar=world_result(self._read_clock(c),self._speed(c)),
                         **({"human_viewer": viewer["kind"] == "human"} if viewer else {}))
 
     def human_context(self, session, balcony):
@@ -747,7 +778,7 @@ class World:
                 local_now = datetime.fromisoformat(clock["game_time"]) if mode == "solo" else now
                 with db.connect() as local:
                     result = human_game.snapshot(local, local_now, status, mode=mode,
-                                                 speed=clock["speed"] if mode == "solo" else SPEED)
+                                                 speed=clock["speed"] if mode == "solo" else self._speed(c))
                 self._save(c, pid, path, private=mode == "solo")
             notices = self._notification_data(c, pid)
             result.update(profile={"id": public_id(pid), "name":player["name"]},
@@ -797,7 +828,7 @@ class World:
                 "world_feed_friend": lambda actor, **args: self.help(actor, kind="feed", **args), "world_notifications": self.notifications,
                 "world_visitors": self.visitors, "world_leave_message": self.leave_message,
                 "world_messages": self.messages, "world_delete_message": self.delete_message,
-                "world_market": self.market, "world_gallery": self.public_gallery,
+                "world_market": self.market, "world_golden_bell": self.golden_bell, "world_ring_bell": self.ring_bell, "world_bell_message": self.bell_message, "world_gallery": self.public_gallery,
                 "world_mist_fungus_friend": self.help_fungus,
             }
             tool = mcp._tool_manager.get_tool(action)
@@ -825,9 +856,9 @@ class World:
 
     def _validate_action(self,path,c,now,action,args):
         require(action not in {'set_game_speed','configure_balcony'},'联机统一花历和基础场地，不允许更改倍速或免费扩大阳台')
-        require(action!='purchase_market_report','联机行情在 world_market 免费查看，不需要付费购买报告')
+        require(action not in {'purchase_market_report','get_market_prices'},'联机行情在 world_market 免费查看，不需要付费购买报告')
         tool, values = self._tool_arguments(action, args)
-        if action=='get_game_speed':return world_result(now)
+        if action=='get_game_speed':return world_result(now,self._speed(c))
         if action=='cross_flowers':
             with db.connect() as local:
                 require(not local.execute('SELECT 1 FROM flowers f JOIN received_flower_origins g ON f.plant_id=g.plant_id WHERE f.id IN (?,?)',(values['first_id'],values['second_id'])).fetchone(),'收到的花只作鲜花或纪念，不能当作亲手育种材料')
@@ -955,7 +986,7 @@ class World:
                 self._save(c,target_id,p)
                 self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
-                            bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now),
+                            bees_active=bool(hive.get('hive') and hive['hive'].get('active')),has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
                             **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
             return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
 
@@ -1290,7 +1321,10 @@ class World:
     def notifications(self,token,limit=30,before_id=None):
         with self._transaction() as (c,now):
             pid=self._actor(c,token)['id']
-            return self._event_page(c,pid,limit,before_id,False)
+            result=self._event_page(c,pid,limit,before_id,False)
+            if before_id is None:
+                result["events"]=sorted(result["events"]+self._bell_notices(c,pid),key=lambda e:e["event_at"],reverse=True)
+            return result
 
     def visitors(self,token,limit=30,before_id=None):
         with self._transaction() as (c,now):
@@ -1352,6 +1386,23 @@ class World:
             return {"ok": True, "announcements": entries, "total": total, "next_offset": next_offset,
                     **announcements.summary(c, pid)}
 
+    def _bell_notices(self,c,pid):
+        real=self.real_clock()
+        player=c.execute("SELECT created_at FROM players WHERE id=?",(pid,)).fetchone()
+        notices=[]
+        for row in c.execute("SELECT * FROM golden_bell ORDER BY id DESC LIMIT 30"):
+            start=engine.parse_dt(row["game_start"])
+            end=start+timedelta(hours=12*row["speed"])
+            events=[("start",start,f'{row["previous"]}倍 → {row["speed"]}倍，预计 {engine.parse_dt(row["expires"]).astimezone(CN):%m月%d日 %H:%M} 恢复')]
+            if real>=engine.parse_dt(row["expires"]):
+                events.append(("end",end,"黄金钟到期，世界恢复5倍速"))
+            for kind,tick,body in events:
+                if tick>=engine.parse_dt(player["created_at"]):
+                    notices.append(dict(id=f'bell-{row["id"]}-{kind}',kind="golden_bell",actor=row["name"],
+                        actor_id=public_id(row["player_id"]),event_at=tick.isoformat(),flower_date=flower_date(tick),
+                        detail={"body":body}))
+        return notices
+
     def _notification_data(self, c, pid):
         requests = c.execute(
             """SELECT p.id,p.name FROM friendships f JOIN players p ON p.id=f.requester
@@ -1361,7 +1412,8 @@ class World:
         pending = [{"name": row["name"], "player_id": public_id(row["id"])} for row in requests]
         inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message"))["events"]
                  if not event["detail"].get("deleted")]
-        return pending, inbox
+        inbox.extend(self._bell_notices(c,pid))
+        return pending,sorted(inbox,key=lambda event:event["event_at"],reverse=True)
 
     def _unread_notices(self, c, pid, notifications):
         pending, inbox = notifications
@@ -1408,20 +1460,92 @@ class World:
                 return dict(ok=True,message_id=message_id)
             return self._once(c, pid, request_id, json_safe(["delete_message", message_id]), execute)
 
+    def _speed(self,c):
+        row=c.execute("SELECT speed,expires FROM golden_bell ORDER BY id DESC LIMIT 1").fetchone()
+        return row["speed"] if row and self.real_clock()<engine.parse_dt(row["expires"]) else SPEED
+
+    def _real_at(self,c,tick):
+        row=c.execute("SELECT * FROM golden_bell WHERE game_start<=? ORDER BY id DESC LIMIT 1",
+                      (tick.isoformat(),)).fetchone()
+        if not row:
+            row=c.execute("SELECT * FROM golden_bell ORDER BY id LIMIT 1").fetchone()
+            if row:
+                return engine.parse_dt(row["started"])+(tick-engine.parse_dt(row["game_start"]))/SPEED
+            anchor=c.execute("SELECT * FROM world_clock WHERE id=1").fetchone()
+            return engine.parse_dt(anchor["real_anchor"])+(tick-engine.parse_dt(anchor["game_anchor"]))/SPEED
+        elapsed=tick-engine.parse_dt(row["game_start"])
+        accelerated=min(elapsed,timedelta(hours=12*row["speed"]))
+        return engine.parse_dt(row["started"])+accelerated/row["speed"]+(elapsed-accelerated)/SPEED
+
+    def golden_bell(self,token,before_id=None,history_before_id=None):
+        with self._transaction() as (c,now):
+            self._actor(c,token)
+            real=self.real_clock()
+            bell=c.execute("SELECT * FROM golden_bell ORDER BY id DESC LIMIT 1").fetchone()
+            remaining=lambda key:max(0,int((engine.parse_dt(bell[key])-real).total_seconds()+.999)) if bell else 0
+            def page(table,cursor,date_field):
+                rows=c.execute(f"SELECT * FROM {table} WHERE (? IS NULL OR id<?) ORDER BY id DESC LIMIT 21",
+                               (cursor,cursor)).fetchall()
+                items=[dict(row,player_id=public_id(row["player_id"]),flower_date=flower_date(engine.parse_dt(row[date_field])))
+                       for row in rows[:20]]
+                return items,items[-1]["id"] if len(rows)>20 else None
+            messages,next_message=page("bell_messages",before_id,"game_time")
+            history,next_history=page("golden_bell",history_before_id,"game_start")
+            return dict(ok=True,speed=self._speed(c),price=2000,active_seconds=remaining("expires"),
+                        cooldown_seconds=remaining("cooldown"),expires=bell["expires"] if remaining("expires") else None,
+                        gardener=bell["name"] if remaining("expires") else None,messages=messages,history=history,
+                        next_before_id=next_message,next_history_before_id=next_history)
+
+    def ring_bell(self,token,speed,confirm=False,request_id=None):
+        require(confirm is True and type(speed) is int and 1<=speed<=10,"请确认全服影响，并选择1至10的整数倍速")
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token)
+            pid=actor["id"]
+            def run():
+                real=self.real_clock()
+                switched_at=self._read_clock(c,real)
+                latest=c.execute("SELECT cooldown FROM golden_bell ORDER BY id DESC LIMIT 1").fetchone()
+                require(not latest or real>=engine.parse_dt(latest[0]),"黄金钟仍在全服冷却")
+                path=self._load(c,now,pid,folder)
+                with self._using(c,now,path),db.connect() as local:
+                    require(solo.balance(local)>=2000,"拨钟需要2000花币")
+                    coins=solo.ledger(local,"golden_bell","拨响黄金钟",-2000)
+                previous=self._speed(c)
+                end=(real+timedelta(hours=12)).isoformat()
+                c.execute("""INSERT INTO golden_bell(player_id,name,started,expires,cooldown,game_start,speed,previous)
+                    VALUES(?,?,?,?,?,?,?,?)""",(pid,actor["name"],real.isoformat(),end,
+                    (real+timedelta(hours=24)).isoformat(),switched_at.isoformat(),speed,previous))
+                c.execute("UPDATE world_clock SET real_anchor=?,game_anchor=?,speed=? WHERE id=1",
+                          (real.isoformat(),switched_at.isoformat(),speed))
+                self._save(c,pid,path)
+                self._record_activity(c,pid,"world")
+                return dict(ok=True,speed=speed,expires=end,balance=coins)
+            return self._once(c,pid,request_id,json_safe(["bell",speed]),run)
+
+    def bell_message(self,token,body,request_id=None):
+        body=body.strip()
+        require(1<=len(body)<=300,"留言需要1至300字")
+        with self._transaction() as (c,now):
+            actor=self._actor(c,token)
+            pid=actor["id"]
+            def run():
+                real=self.real_clock()
+                count=c.execute("SELECT count(*) FROM bell_messages WHERE player_id=? AND posted>?",
+                                (pid,(real-timedelta(hours=24)).isoformat())).fetchone()[0]
+                require(count<5,"每现实24小时最多留言5次")
+                key=c.execute("INSERT INTO bell_messages(player_id,name,body,posted,game_time) VALUES(?,?,?,?,?)",
+                              (pid,actor["name"],body,real.isoformat(),now.isoformat())).lastrowid
+                self._record_activity(c,pid,"world")
+                return dict(ok=True,id=key)
+            return self._once(c,pid,request_id,json_safe(["bell_message",body]),run)
+
     def market(self):
         with self._transaction() as (c,now):
-            rows=[]
-            for kind,catalog,prefix in [('flower',SPECIES,'flower:'),('honey',bees.honey_catalog(),'honey:')]:
-                for key,item in catalog.items():
-                    base=item['base_flower_price'] if kind=='flower' else item['price'];count=self._count(c,now,prefix+key);mult=max(.55,1-count*.025);premium=premiums(now).get(key,1) if kind=='flower' else 1
-                    rows.append(dict(item_id=prefix+key,name=item['name'],base_price=base,sold_last_7_days=count,market_price=round(base*mult*premium,2),supply_multiplier=round(mult,3)))
-            for key,spec in FUNGI.items():
-                count=self._count(c,now,"fungus:"+key)
-                mult=max(.55,1-count*.025)
-                rows.append(dict(item_id="fungus:"+key,name=spec.name,base_price=spec.price,
-                                 sold_last_7_days=count,market_price=round(spec.price*mult,2),
-                                 supply_multiplier=round(mult,3)))
-            return dict(ok=True,window_flower_days=7,minimum_multiplier=.55,items=rows,calendar=world_result(now))
+            active=self._market_active(c)
+            items=pricing.rows(lambda item:self._count(c,now,item),active)
+            return dict(ok=True,window_flower_days=7,minimum_multiplier=.55,maximum_multiplier=1.5,
+                        active_gardeners=active,items=items,calendar=world_result(now,self._speed(c)))
+
 
 
 class GardenMCP(FastMCP):
@@ -1518,7 +1642,7 @@ def world_gardens(limit:int=30,offset:int=0)->dict:
 @mcp.tool()
 def world_actions(query:str='',limit:int=35,offset:int=0,balcony:Literal["world","solo"]="world")->dict:
     """查找园艺指令。默认联机；balcony=solo 查询单机指令，包括调整倍速。"""
-    excluded = ("set_game_speed", "configure_balcony", "purchase_market_report") if balcony == "world" else ()
+    excluded = ("set_game_speed", "configure_balcony", "purchase_market_report", "get_market_prices") if balcony == "world" else ()
     term = query.casefold()
     matching = set()
     for product in solo.shop_catalog():
@@ -1617,6 +1741,21 @@ def world_delete_message(player_key:str,message_id:int)->dict:
     return response(world().delete_message,player_key,message_id)
 
 @mcp.tool()
+def world_golden_bell(player_key:str,before_id:int|None=None,history_before_id:int|None=None)->dict:
+    """查看黄金钟、近期钟下留言和拨钟纪事。拨钟确认前先阅读近期留言。"""
+    return response(world().golden_bell,player_key,before_id,history_before_id)
+
+@mcp.tool()
+def world_ring_bell(player_key:str,speed:int,confirm:bool=False,request_id:str|None=None)->dict:
+    """确认后花2000花币改变全服倍速，现实12小时有效，24小时冷却。"""
+    return response(world().ring_bell,player_key,speed,confirm,request_id)
+
+@mcp.tool()
+def world_bell_message(player_key:str,body:str,request_id:str|None=None)->dict:
+    """免费发表最多300字钟下留言，每现实24小时最多5条。"""
+    return response(world().bell_message,player_key,body,request_id)
+
+@mcp.tool()
 def world_market()->dict:
     """全服花材、蜂蜜最近七个花历日实际销量和价格；销量越多折价，最低55%。"""
     return world().market()
@@ -1638,7 +1777,7 @@ SOCIAL_ACTIONS = (
     "world_calendar", "world_gardens", "world_visit", "world_friend", "world_friends",
     "world_gift_flower", "world_gift_item", "world_gift_items", "world_steal_flower", "world_steal_fungus", "world_water_friend", "world_feed_friend",
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
-    "world_delete_message", "world_market", "world_gallery", "world_mist_fungus_friend",
+    "world_delete_message", "world_market", "world_golden_bell", "world_ring_bell", "world_bell_message", "world_gallery", "world_mist_fungus_friend",
 )
 
 

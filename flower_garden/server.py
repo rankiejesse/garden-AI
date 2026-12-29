@@ -190,6 +190,18 @@ def get_garden_extras() -> list[dict]:
         return [dict(x) for x in c.execute("SELECT * FROM economy_assets ORDER BY id")]
 
 @mcp.tool()
+def get_market_prices() -> dict:
+    """查看单机独立行情，包括需求容量、基价与近七花历日销量。"""
+    from . import market
+    from .engine import local_sale_count
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        warehouse.settle(c,now,ledger)
+        return {"ok":True,"items":market.rows(lambda item:local_sale_count(c,item,now),1)}
+
+
+@mcp.tool()
 def purchase_market_report() -> dict:
     """购买当前全部品种市场行情，不保证未来售价。"""
     with connect() as c:
@@ -594,9 +606,20 @@ def get_honey_catalog() -> list[dict]:
     simulate_all()
     with connect() as c:
         stocks={r["honey_type"]:r["quantity"] for r in bees.honey_inventory(c)}
-        from .engine import honey_market_price
-        return [{"honey_type":kind,**item,"price":honey_market_price(kind,item["price"]),"quantity":stocks.get(kind,0)}
+        from .engine import market_quote
+        return [{"honey_type":kind,**item,"price":market_quote("honey:"+kind,item["price"],conn=c),"quantity":stocks.get(kind,0)}
                 for kind,item in bees.honey_catalog().items()]
+
+
+@mcp.tool()
+def quote_honey(honey_type:str,quantity:int=1)->dict:
+    """预估整批蜂蜜收益。确认出售时重新计算。"""
+    from .engine import market_quote
+    item=bees.honey_catalog().get(honey_type)
+    if not item or not 1<=quantity<=100000:
+        return {"ok":False,"error":"蜂蜜种类或数量无效"}
+    with connect() as c:
+        return {"ok":True,"estimated_revenue":market_quote("honey:"+honey_type,item["price"],quantity,c)}
 
 
 @mcp.tool()
@@ -615,8 +638,9 @@ def sell_honey(honey_type: str,quantity: int=1) -> dict:
         c.execute("""UPDATE received_honey SET quantity=min(quantity,
             (SELECT quantity FROM bee_honey_stock WHERE honey_type=?)) WHERE honey_type=?""",(honey_type,honey_type))
         item=catalog[honey_type]
-        from .engine import honey_market_revenue
-        revenue=honey_market_revenue(honey_type,item["price"],quantity)
+        from .engine import honey_market_revenue, record_local_sale
+        revenue=honey_market_revenue(honey_type,item["price"],quantity,c)
+        record_local_sale(c,"honey:"+honey_type,quantity,now)
         coins=ledger(c,"honey_sale",f"出售 {item['name']} × {quantity}",revenue)
         return {"ok":True,"honey_type":honey_type,"name":item["name"],"quantity":quantity,
                 "revenue":revenue,"balance":coins}
@@ -1836,9 +1860,16 @@ def _assemble(flower_ids, recipe_id, commit):
         rows = [fresh(r,now) for r in rows]
         if any(r["score"]<=0 for r in rows):
             return dict(ok=False,error="花材已枯萎")
-        prices = {key:market_price(key,c) for key in {r["species_id"] for r in rows}}
+        from .engine import market_quote
+        offsets={}
+        prices=[]
+        for row in rows:
+            key=row["species_id"]
+            count=offsets.get(key,0)
+            prices.append(market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=count))
+            offsets[key]=count+1
         colors = [genes(c,r["plant_id"])[0] for r in rows] if recipe["colors"] else []
-        quote = bouquet_quote(rows, recipe, prices, colors)
+        quote = bouquet_quote(rows, recipe, {}, colors, stem_prices=prices)
         if not quote["ok"]:
             return quote
         cost = quote["packaging_cost"]
@@ -1857,6 +1888,17 @@ def _assemble(flower_ids, recipe_id, commit):
             c.execute("UPDATE flowers SET status='in_bouquet',bouquet_id=? WHERE id=?",(bid,fid))
         quote["balance"] = ledger(c,"purchase",f"基础包装 #{bid}",-cost)
         return dict(quote, bouquet_id=bid)
+
+@mcp.tool()
+def quote_bouquet_sale(bouquet_id:int)->dict:
+    """按当前市场预估寄售收益。成交时按供需、花束鲜度和包装重新结算。"""
+    with connect() as c:
+        row=c.execute("SELECT * FROM bouquets WHERE id=? AND status='inventory'",(bouquet_id,)).fetchone()
+        if not row or not warehouse.grade(row,now_utc()):
+            return {"ok":False,"error":"没有可寄售的花束"}
+        value=warehouse.bouquet_market_value(c,row)*warehouse.grade(row,now_utc())/row["score"]
+        return {"ok":True,"estimated_revenue":round(value,2)}
+
 
 @mcp.tool()
 def sell_bouquet(bouquet_id: int) -> dict:

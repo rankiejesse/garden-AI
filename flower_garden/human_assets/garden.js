@@ -1,6 +1,6 @@
 import {renderScene, place} from './scene.js';
 import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus} from './panels.js';
-import {collections, neighbors, galleryStrip} from './collections.js';
+import {collections, neighbors, galleryStrip, market} from './collections.js';
 
 const root = document.querySelector('#garden');
 const mode = root.dataset.mode;
@@ -168,7 +168,7 @@ async function renderPage(){
   root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small>'+socialCounts+'</div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+link('通知'+(d.unread?' '+d.unread:''),'/notifications')+
-    button('设置',()=>settings())+'</div></div>'+
+    button('设置',()=>settings())+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
   shownPage=nextPage;
@@ -206,6 +206,28 @@ async function renderPage(){
     if(state.tab==='neighbors')state.neighbors.q=value;
     render();
   }));
+}
+async function transactions(){
+  const rows=await api('act',{}, {action:'get_transactions',args:{limit:30},nonce:nonce()});
+  show('交易流水',(Array.isArray(rows)?rows:rows.transactions||[]).map(row=>
+    '<article class="card">'+notice(row.description+' · '+num(row.amount)+' 花币 · 余额 '+num(row.balance_after))+'</article>').join('')||notice('暂无交易。'));
+}
+async function bell(before_id=null,history_before_id=null){
+  const data=await api('act',{}, {action:'world_golden_bell',args:{before_id,history_before_id},nonce:nonce()});
+  const minutes=value=>num(Math.ceil(value/60))+' 分钟';
+  const messages=data.messages.map(row=>notice(row.name+' #'+row.player_id+' · '+row.flower_date+'：'+row.body)).join('');
+  const status=notice('世界 '+data.speed+' 倍 · 拨钟 '+data.price+' 花币')+
+    notice('拨钟者 '+(data.gardener||'—')+' · 生效剩 '+minutes(data.active_seconds)+' · 冷却剩 '+minutes(data.cooldown_seconds));
+  show('黄金钟',status+button('拨钟',async()=>{const recent=before_id?(await api('act',{}, {action:'world_golden_bell',args:{},nonce:nonce()})).messages.map(row=>notice(row.name+'：'+row.body)).join(''):messages;return form('拨响黄金钟',status+
+    notice('这会影响全服园丁。持续现实12小时，成功后全服冷却24小时。近期留言：')+recent+
+    field('倍速',number('speed',5,1,10)),
+    'world_ring_bell',v=>({speed:Number(v.speed),confirm:true}),{confirm:'确认拨钟并支付',onSuccess:()=>bell()});},
+    {disabled:!!data.cooldown_seconds})+
+    '<h3>钟下留言</h3>'+notice('留言只供交流，每现实24小时最多5条。')+messages+
+    button('写留言',()=>form('钟下留言',field('留言',textarea('body',300)),'world_bell_message',v=>({body:v.body}),{onSuccess:()=>bell()}))+
+    (data.next_before_id?button('更早留言',()=>bell(data.next_before_id,history_before_id)):'')+
+    '<h3>拨钟纪事</h3>'+data.history.map(row=>notice(row.flower_date+' · '+row.name+' · '+row.speed+' 倍')).join('')+
+    (data.next_history_before_id?button('更早纪事',()=>bell(before_id,data.next_history_before_id)):''));
 }
 function settings(){
   let body='<div class="row">'+link('切换账号','/accounts')+link('高级操作','/play?mode='+mode)+'</div>';

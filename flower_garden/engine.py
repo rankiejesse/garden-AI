@@ -18,6 +18,8 @@ def clock_at(row, real_now):
 
 WORLD_NOW = ContextVar("garden_world_now", default=None)
 WORLD_REAL_NOW = ContextVar("garden_world_real_now", default=None)
+WORLD_REAL_AT = ContextVar("garden_world_real_at", default=None)
+WORLD_DEMAND = ContextVar("garden_world_demand", default=None)
 WORLD_SALES = ContextVar("garden_world_sales", default=None)
 
 def now_utc():
@@ -444,24 +446,33 @@ def harvest_score(species_id, health, damage=0.0, openness=85.0, form=85.0, colo
               "health": health, "damage_free": 100-damage}
     return round(sum(values[k]*weights[k] for k in weights), 2)
 
+def market_quote(item, base, quantity=1, conn=None, offset=0):
+    from . import market
+    sales=WORLD_SALES.get()
+    demand=WORLD_DEMAND.get()
+    sold=sales(item) if sales else 0
+    if not sales and conn is not None:
+        sold=local_sale_count(conn,item,now_utc())
+    return market.quote(base,sold+offset,demand(item) if demand else market.demand(item,1),quantity)
+
+
+def local_sale_count(conn,item,now):
+    return conn.execute("SELECT coalesce(sum(quantity),0) FROM local_market_sales WHERE item=? AND sold_at>? AND sold_at<=?",
+                        (item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
+
+
+def record_local_sale(conn,item,quantity,now):
+    if WORLD_SALES.get() is None:
+        conn.execute("INSERT INTO local_market_sales VALUES(?,?,?)",(item,quantity,now.isoformat()))
+
+
 def market_price(species_id, conn):
-    base = float(SPECIES[species_id]["base_flower_price"])
-    since = (now_utc()-timedelta(days=7)).isoformat()
-    shared = WORLD_SALES.get()
-    count = shared("flower:" + species_id) if shared is not None else conn.execute(
-        "SELECT COUNT(*) n FROM flowers WHERE species_id=? AND harvested_at>=?", (species_id, since)).fetchone()["n"]
-    return round(base*premiums(now_utc()).get(species_id,1)*max(.55, 1-count*.025), 2)
+    return market_quote("flower:"+species_id,SPECIES[species_id]["base_flower_price"],conn=conn)
 
 
 def honey_market_price(kind, base):
-    shared = WORLD_SALES.get()
-    return round(base * max(.55, 1-shared("honey:"+kind)*.025), 2) if shared is not None else base
+    return market_quote("honey:"+kind,base)
 
 
-def honey_market_revenue(kind, base, quantity):
-    """In multiplayer large sales also move their own price; no bulk-sale bypass."""
-    shared = WORLD_SALES.get()
-    if shared is None:return round(base*quantity,2)
-    before=shared("honey:"+kind)
-    changing=min(quantity,max(0,18-before))
-    return round(sum(round(base*max(.55,1-(before+i)*.025),2) for i in range(changing))+(quantity-changing)*round(base*.55,2),2)
+def honey_market_revenue(kind, base, quantity, conn=None):
+    return market_quote("honey:"+kind,base,quantity,conn)

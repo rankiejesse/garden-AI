@@ -149,6 +149,8 @@ def register_seasons(mcp, plant, ledger, clock):
             reward = round(SPECIES[f["species_id"]]["base_flower_price"]*f["score"]/100 + order["bonus"], 2)
             c.execute("INSERT INTO fulfilled_orders VALUES(?,?,?,?)",(order_id,flower_id,reward,now.isoformat()))
             c.execute("UPDATE flowers SET status='delivered' WHERE id=?", (flower_id,))
+            from .engine import record_local_sale
+            record_local_sale(c,"flower:"+f["species_id"],1,now)
             return {"ok":True, "reward":reward, "balance":ledger(c,"sale",order["title"],reward)}
 
     @mcp.tool()
@@ -210,6 +212,8 @@ def register_seasons(mcp, plant, ledger, clock):
             reward = round(base*sum(f["score"] for f in flowers)/100+order["bonus"],2)
             c.execute("INSERT INTO fulfilled_orders VALUES(?,?,?,?)",(order_id,flower_ids[0],reward,now.isoformat()))
             c.executemany("UPDATE flowers SET status='delivered' WHERE id=?",[(i,) for i in flower_ids])
+            from .engine import record_local_sale
+            record_local_sale(c,"flower:"+order["species_id"],len(flowers),now)
             return dict(ok=True,reward=reward,balance=ledger(c,"sale",order["title"],reward))
 
     @mcp.tool()

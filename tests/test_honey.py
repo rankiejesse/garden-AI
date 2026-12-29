@@ -81,7 +81,7 @@ def test_continuous_nectar_produces_one_jar_not_consuming_flowers(garden):
     assert honey("mini_rose")==1
     before=server.get_garden_status()["coins"]
     sold=server.sell_honey("mini_rose")
-    assert sold["ok"] and sold["revenue"]==16 and sold["balance"]==before+16
+    assert sold["ok"] and sold["revenue"]==24 and sold["balance"]==before+24
     assert not server.sell_honey("mini_rose")["ok"]
 
 
@@ -117,7 +117,7 @@ def test_mixed_honey_and_species_weighted_dominance(garden):
     garden[0]+=timedelta(days=5)
     assert honey("jasmine")==1
     assert honey("wildflower")==1
-    assert server.sell_honey("jasmine")["revenue"]==20
+    assert server.sell_honey("jasmine")["revenue"]==30
 
 
 def test_exact_threshold_continuous_progress_and_income(garden):
@@ -128,19 +128,19 @@ def test_exact_threshold_continuous_progress_and_income(garden):
         hours,mix,count=bees._advance_honey(c,dict(h,honey_hours=119,nectar_mix=json.dumps({"lavender":83.0,"jasmine":36.0})),garden[0],{"lavender":1})
         assert (hours,count)==(0,1)
     assert honey("lavender")==1
-    assert server.sell_honey("lavender")["revenue"]==16
+    assert server.sell_honey("lavender")["revenue"]==24
     assert not server.sell_honey("wildflower",0)["ok"]
     assert not server.sell_honey("fake",1)["ok"]
 
 
-def test_honey_catalog_all_flowers_and_fixed_prices(garden):
+def test_honey_catalog_all_flowers_and_shortage_prices(garden):
     from flower_garden.catalog import SPECIES
     h={x["honey_type"]:x for x in server.get_honey_catalog()}
     assert len(h)==len(SPECIES)+1
-    assert h["wildflower"]["price"]==10
-    assert h["calendula"]["price"]==h["marigold"]["price"]==12
-    assert h["lavender"]["price"]==16
-    assert h["gardenia"]["price"]==h["jasmine"]["price"]==20
+    assert h["wildflower"]["price"]==15
+    assert h["calendula"]["price"]==h["marigold"]["price"]==18
+    assert h["lavender"]["price"]==24
+    assert h["gardenia"]["price"]==h["jasmine"]["price"]==30
 
 def test_migrate_existing_hive_auto_position_and_preserve_workers(garden):
     plant()

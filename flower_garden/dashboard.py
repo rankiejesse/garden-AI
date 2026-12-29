@@ -367,7 +367,8 @@ def render_market(market,kind="",query=""):
     rows="".join(
         f'<article><b>{escape(item["name"])}</b>'
         f'<small class="social-counts" style="color:#835626">{item["market_price"]:g} 花币</small>'
-        f'<small class="social-counts">近七花历日售出 {item["sold_last_7_days"]}</small></article>'
+        f'<small class="social-counts">基础 {item["base_price"]:g} · 涨跌 {item["change_pct"]:+g}%</small>'
+        f'<small class="social-counts">近七花历日售出 {item["sold_last_7_days"]} / 需求 {item["demand_capacity"]}</small></article>'
         for item in market["items"]
         if (not kind or item["item_id"].startswith(kind+":")) and query.casefold() in item["name"].casefold()
     )
@@ -585,6 +586,7 @@ def render_public_gallery(showcase):
 
 
 VISITOR_ACTIONS = {
+    "golden_bell": "黄金钟",
     "visit": "来访", "gift": "赠送鲜花", "gift_item": "赠送礼物", "steal": "摘走鲜花", "steal_fungus": "摘走菌菇",
     "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言", "fungus_help":"帮菌包补水",
 }
@@ -595,6 +597,8 @@ def visitor_detail(event):
     kind = event["kind"]
     if kind == "message":
         return "留言已删除" if detail.get("deleted") else detail.get("body") or ""
+    if kind == "golden_bell":
+        return detail["body"]
     if kind == "gift_item":
         return " · ".join(filter(None,(f'{detail["name"]} × {detail["quantity"]}',detail.get("note"))))
     if kind in ("gift", "steal"):

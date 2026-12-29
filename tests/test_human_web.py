@@ -108,7 +108,7 @@ def test_catalogue_includes_shared_tools_and_keeps_world_restrictions(garden):
         catalog = mp.human_action_catalog(mode)
         all_tools = {tool.name for tool in mp.solo.mcp._tool_manager.list_tools()}
         if mode == "world":
-            all_tools -= {"set_game_speed", "configure_balcony", "purchase_market_report"}
+            all_tools -= {"set_game_speed", "configure_balcony", "purchase_market_report", "get_market_prices"}
             assert set(mp.SOCIAL_ACTIONS) - mp.HUMAN_NATIVE_PAGES <= set(catalog)
         all_tools -= mp.HUMAN_NATIVE_PAGES
         assert all_tools <= set(catalog)

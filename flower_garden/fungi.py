@@ -537,6 +537,20 @@ def register(mcp, connect, clock, ledger):
             return {"ok":True,"harvest_id":lot,"quantity":qty,"quality":score,"next_stage":updated["stage"]}
 
     @mcp.tool()
+    def quote_fungi(harvest_id:int, quantity:int=1)->dict:
+        """预估整批菌菇收益，考虑当前品质、鲜度及市场供需。"""
+        from .engine import market_quote
+        with connect() as c:
+            row=c.execute("SELECT * FROM fungus_harvests WHERE id=?",(harvest_id,)).fetchone()
+            if not row or not 1<=quantity<=row["quantity"]:
+                return _error("数量无效或库存不足")
+            elapsed=(clock()-stamp(row["taken"])).total_seconds()/3600
+            if elapsed>=STOCK_HOURS:
+                return _error("菌菇已过出售期限")
+            base=sale_unit(FUNGI[row["species"]],row["quality"],elapsed)
+            return {"ok":True,"estimated_revenue":market_quote("fungus:"+row["species"],base,quantity,c)}
+
+    @mcp.tool()
     def sell_fungi(harvest_id: int, quantity: int = 1) -> dict:
         """直接出售观赏菌菇。采后48游戏小时内可卖，花币计入原交易流水。"""
         with connect() as c:
@@ -548,13 +562,12 @@ def register(mcp, connect, clock, ledger):
             elapsed = (now-stamp(row["taken"])).total_seconds()/3600
             if elapsed >= STOCK_HOURS:
                 return _error("菌菇已过出售期限")
-            from .engine import WORLD_SALES
-            base = sale_unit(FUNGI[row["species"]], row["quality"], elapsed)
-            shared = WORLD_SALES.get()
-            sold = shared("fungus:"+row["species"]) if shared else 0
-            unit = round(base*max(.55,1-sold*.025),2)
-            revenue = round(sum(round(base*max(.55,1-(sold+i)*.025),2)
-                                for i in range(quantity)),2) if shared else round(unit*quantity,2)
+            from .engine import market_quote, record_local_sale
+            base = sale_unit(FUNGI[row["species"]],row["quality"],elapsed)
+            item = "fungus:"+row["species"]
+            unit = market_quote(item,base,conn=c)
+            revenue = market_quote(item,base,quantity,c)
+            record_local_sale(c,item,quantity,now)
             c.execute("UPDATE fungus_harvests SET quantity=quantity-? WHERE id=?",(quantity,harvest_id))
             balance = ledger(c,"fungus_sale",f"出售观赏{FUNGI[row['species']].name} × {quantity}",revenue)
             return {"ok":True,"unit_price":unit,"revenue":revenue,"balance":balance,

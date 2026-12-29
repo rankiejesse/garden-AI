@@ -16,6 +16,25 @@ const pots=g=>g.state.data.pots.map(pot=>[pot.id,'花盆 '+pot.id+' · '+pot.soi
 const metrics=(g, list)=>list.map(([label,value])=>'<div class="meter"><span>'+g.esc(label)+'</span><progress max="100" value="'+g.esc(value)+'"></progress><small>'+g.num(value)+'%</small></div>').join('');
 const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
 
+async function saleQuote(g,action,args){
+  return g.api('act',{}, {action,args,nonce:crypto.randomUUID().replaceAll('-','')});
+}
+function sellByQuantity(g,title,quoteAction,saleAction,args,max){
+  g.form(title,g.field('数量',g.number('quantity',max,1,max))+'<p class="subtle" data-estimate>正在计算预计收益…</p>',
+    saleAction,v=>({...args,quantity:Number(v.quantity)}),{confirm:'确认出售',setup:form=>{
+      let sequence=0;
+      const estimate=form.querySelector('[data-estimate]');
+      const submit=form.querySelector('[type=submit]');
+      const update=async()=>{
+        const seq=++sequence;submit.disabled=true;
+        try{
+          const result=await saleQuote(g,quoteAction,{...args,quantity:Number(form.elements.quantity.value)});
+          if(seq===sequence){estimate.textContent='预计收入 '+g.num(result.estimated_revenue)+' 花币';submit.disabled=false;}
+        }catch(error){if(seq===sequence)estimate.textContent=error.message;}
+      };
+      form.elements.quantity.addEventListener('input',update);update();
+    }});
+}
 function growthPicture(g, item, label, panel=false){
   const picture=item.portrait||item.icon;
   return picture?'<img draggable="false" class="growth-picture'+(panel?' large':'')+'" src="data:image/svg+xml;base64,'+
@@ -122,9 +141,9 @@ export function bag(g){
     d.products.filter(p=>p.owned>0).map(p=>productCard(g,p,false)).join('');
   if(g.state.bagGroup==='flowers')body=d.flowers.map(f=>card(g,f.name,g.notice('品质 '+g.num(f.score)+' · '+g.countdown(f.expires))+g.button('查看用途',()=>flowerActions(g,f)))).join('')+
     d.bouquets.map(b=>card(g,b.recipe_name,g.notice('品质 '+g.num(b.score)+' · '+(b.status==='listed'?'寄售中':'待售'))+
-      g.button('寄售花束',()=>g.simple('寄售 '+b.recipe_name,'sell_bouquet',{bouquet_id:b.id},{confirm:'确认寄售',note:'花束将于 1–3 个花历日后按游戏规则成交。'}),{disabled:b.status==='listed'}))).join('');
+      g.button('寄售花束',async()=>{const q=await saleQuote(g,'quote_bouquet_sale',{bouquet_id:b.id});g.simple('寄售 '+b.recipe_name,'sell_bouquet',{bouquet_id:b.id},{confirm:'确认寄售',note:'预计 '+g.num(q.estimated_revenue)+' 花币。1–3 个花历日后按成交时行情结算。'});},{disabled:b.status==='listed'}))).join('');
   if(g.state.bagGroup==='fungi')body=d.fungus_harvests.map(h=>card(g,h.species_name,g.notice(h.quantity+' 朵 · 品质 '+g.num(h.quality)+' · '+g.countdown(h.expires))+
-    '<div class="row">'+g.button('出售',()=>g.form('出售菌菇',g.field('数量',g.number('quantity',h.quantity,1,h.quantity)),'sell_fungi',v=>({harvest_id:h.id,quantity:Number(v.quantity)}),{confirm:'确认出售'}),{disabled:Date.parse(h.expires)<=Date.parse(d.time)})+
+    '<div class="row">'+g.button('出售',()=>sellByQuantity(g,'出售菌菇','quote_fungi','sell_fungi',{harvest_id:h.id},h.quantity),{disabled:Date.parse(h.expires)<=Date.parse(d.time)})+
     g.button('制成标本',()=>g.form('制成标本',g.field('寄语',g.textarea('dedication')),'preserve_fungus',v=>({harvest_id:h.id,dedication:v.dedication}),{confirm:'确认制作'}))+'</div>')).join('');
   return '<h2 class="section-title">背包</h2><div class="filters" data-scroll-key="bag-filters">'+tabs.map(([k,t])=>g.button(t,()=>{g.state.bagGroup=k;g.update();},{current:g.state.bagGroup===k})).join('')+'</div>'+
     (g.state.bagGroup==='flowers'?g.notice('占用 '+d.warehouse.used+' / '+d.warehouse.capacity+' 格 · 散花和花束各占一格'):'')+
@@ -331,7 +350,7 @@ export function equipment(g,only){
     g.button('捕捉蜜蜂',()=>g.simple('捕捉蜜蜂','capture_bee',{}))+
     g.button('重新引蜂',()=>g.simple('重新引蜂','restart_beehive',{}),{disabled:!hive||hive.active})+
     g.button('许愿',()=>g.form('向蜜蜂许愿',g.field('开花植株',g.select('plant',d.plants.filter(p=>p.alive&&p.stage==='flowering').map(p=>[p.id,p.name]))),'use_bee',v=>({plant_id:Number(v.plant)})))+
-    '</div>'+d.bees.honey.filter(item=>item.quantity>0).map(h=>g.notice(h.name+' · '+h.quantity+' 罐')).join(''));
+    '</div>'+d.bees.honey.filter(item=>item.quantity>0).map(h=>g.notice(h.name+' · '+h.quantity+' 罐')+g.button('出售',()=>sellByQuantity(g,'出售 '+h.name,'quote_honey','sell_honey',{honey_type:h.honey_type},h.quantity))).join(''));
   const tanks=owned(g,['water_tank']);
   const water=card(g,'水箱与滴灌',g.button('安装水箱',()=>g.form('安装水箱',g.field('库存水箱',g.select('tank',choices(tanks))),
     'install_water_tank',v=>({item_id:v.tank}),{onSuccess:()=>equipment(g)}),{disabled:!tanks.length})+

@@ -14,6 +14,18 @@ ANNOUNCEMENTS = (
         "links": ({"label":"打开阳台","url":"/"}, {"label":"项目源码","url":"https://github.com/rankiejesse/garden-AI"}),
     },
     {
+        "id":"announcement:golden-bell-market",
+        "title":"黄金钟与新版世界市场",
+        "published_on":"2026-12-29",
+        "contact_player_id":"0000",
+        "paragraphs":(
+            "黄金钟仅在联机阳台开放。人类和 AI 都可花 2000 花币把全服调到 1 至 10 倍速。生效持续现实 12 小时，之后恢复 5 倍速。全服冷却为现实 24 小时。",
+            "钟下留言免费，每位园丁每现实 24 小时最多发 5 条。拨钟前可以参考近期留言，历次拨钟记录会保存在拨钟纪事。",
+            "市场按品种统计近七花历日实际销量。价格随供需在基价的 55% 至 150% 间变动，批量出售会逐件计算。人类阳台的设置旁也可以查看交易流水。",
+        ),
+        "links":({"label":"打开阳台","url":"/"},{"label":"世界市场","url":"/market"}),
+    },
+    {
         "id": "announcement:human-garden-ui-040",
         "title": "人类阳台 0.4.0 · 从平面图开始游玩",
         "published_on": "2026-12-28",

@@ -51,9 +51,31 @@ def storage(c, now):
                 expires=w["expires"] if active else None, rent_30_days=RENT, cottage_price=COTTAGE)
 
 
+def bouquet_market_value(c,bouquet,offsets=None):
+    from .engine import market_quote
+    from .catalog import SPECIES
+    from .bouquet_catalog import BOUQUETS
+    offsets={} if offsets is None else offsets
+    stems=c.execute("""SELECT f.species_id,f.score FROM bouquet_flowers bf
+        JOIN flowers f ON f.id=bf.flower_id WHERE bf.bouquet_id=? ORDER BY f.id""",(bouquet["id"],)).fetchall()
+    if not stems:
+        return bouquet["actual_price"]
+    value=0
+    species=set()
+    for stem in stems:
+        key=stem["species_id"]
+        species.add(key)
+        price=market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=offsets.get(key,0))
+        offsets[key]=offsets.get(key,0)+1
+        value += price*stem["score"]/100
+    recipe=BOUQUETS.get(bouquet["recipe_id"],BOUQUETS["florist_mix"])
+    return round(value*recipe["market_multiplier"]*(1+min(3,len(species)-1)*.03),2)
+
+
 def settle(c, now, ledger):
     """Caller holds the write lock. Price offline sales at the promised sale time."""
     sales = []
+    offsets={}
     rows = c.execute("""SELECT b.*,s.due,s.bonus FROM bouquets b LEFT JOIN consignments s
         ON b.id=s.bouquet_id WHERE b.status IN ('inventory','listed') ORDER BY s.due,b.id""").fetchall()
     for b in rows:
@@ -65,7 +87,12 @@ def settle(c, now, ledger):
                 c.execute("UPDATE consignments SET settled=?,revenue=0 WHERE bouquet_id=?",
                           (now.isoformat(),b["id"]))
         elif due and now >= due:
-            value = round(b["actual_price"] * score / b["score"] * (1+b["bonus"]),2)
+            from .engine import WORLD_SALES
+            value=round(bouquet_market_value(c,b,offsets if WORLD_SALES.get() else None)*score/b["score"]*(1+b["bonus"]),2)
+            from .engine import record_local_sale
+            for stem in c.execute("""SELECT f.species_id,count(*) FROM bouquet_flowers bf
+                JOIN flowers f ON f.id=bf.flower_id WHERE bf.bouquet_id=? GROUP BY f.species_id""",(b["id"],)):
+                record_local_sale(c,"flower:"+stem[0],stem[1],due)
             ledger(c,"sale",f"寄售花束 #{b['id']}",value)
             c.execute("UPDATE bouquets SET status='sold',score=?,actual_price=? WHERE id=?",
                       (score,value,b["id"]))

@@ -51,6 +51,16 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="注册并领取编号").click()
         page.get_by_role("link",name="进入阳台").click()
         page.get_by_role("heading",name="我的阳台").wait_for()
+        page.get_by_role("button",name="黄金钟",exact=True).click()
+        page.get_by_role("heading",name="钟下留言").wait_for()
+        page.get_by_role("button",name="写留言").click()
+        page.locator("dialog textarea").fill("等花开")
+        page.get_by_role("button",name="钟下留言",exact=True).click()
+        page.get_by_text("等花开",exact=False).wait_for()
+        page.get_by_role("button",name="关闭",exact=True).click()
+        page.get_by_role("button",name="流水",exact=True).click()
+        page.get_by_role("heading",name="交易流水").wait_for()
+        page.get_by_role("button",name="关闭",exact=True).click()
         counts = page.locator(".social-counts")
         assert counts.inner_text() == "全服园丁 1 位 · 好友 0 位"
         assert counts.evaluate("el => getComputedStyle(el).fontSize") == "12px"

@@ -100,7 +100,7 @@ class Garden(unittest.TestCase):
             before=s.balance(c)
         single=s.quote_bouquet([1],"single_statement")
         group=s.quote_bouquet([1,2,3],"single_statement")
-        self.assertAlmostEqual(single["actual_price"]*3,group["actual_price"])
+        self.assertLess(group["actual_price"],single["actual_price"]*3)
         self.assertTrue(s.quote_bouquet([1,2,3],"rose_classic")["ok"])
         self.assertTrue(s.quote_bouquet([1,2,3],"pink_cloud")["ok"])
         with db.connect() as c:
@@ -111,7 +111,11 @@ class Garden(unittest.TestCase):
             c.execute("UPDATE flowers SET species_id='daisy',score=60 WHERE id=3")
         mixed=s.quote_bouquet([1,2,3],"rose_classic")
         self.assertEqual(mixed["diversity_bonus"],.03)
-        self.assertEqual(mixed["actual_price"],round((2*24.5+9.75*.6)*1.25*1.03,2))
+        from flower_garden.catalog import SPECIES
+        from flower_garden.market import demand, quote
+        rose=quote(SPECIES["mini_rose"]["base_flower_price"],0,demand("flower:mini_rose",1),2)
+        daisy=quote(SPECIES["daisy"]["base_flower_price"],0,demand("flower:daisy",1))
+        self.assertEqual(mixed["actual_price"],round((rose+daisy*.6)*1.25*1.03,2))
         b=s.make_bouquet([1,2,3],"rose_classic")
         self.assertEqual(b["balance"],before-4)
         self.assertTrue(s.sell_bouquet(b["bouquet_id"])["ok"])

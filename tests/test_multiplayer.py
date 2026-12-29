@@ -181,7 +181,7 @@ class Multiplayer(unittest.TestCase):
             self.assertFalse(invoke("garden_call", {"action": "world_gardens"})["ok"])
             invoke("switch_balcony", {"balcony": "world"})
             self.assertIn("gardens", invoke("garden_call", {"action": "world_gardens"}))
-            self.assertEqual(invoke("garden_call", {"action": "get_game_speed"})["allowed_speeds"], [5])
+            self.assertEqual(invoke("garden_call", {"action": "get_game_speed"})["allowed_speeds"], list(range(1,11)))
             self.assertIn("单机阳台", client.get("/solo").text)
             self.assertIn("单机花历", client.get("/solo").text)
             speed = client.post("/solo", data={"speed": "10"}, follow_redirects=False)

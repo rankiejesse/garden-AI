@@ -173,6 +173,8 @@ CREATE TABLE IF NOT EXISTS bouquet_flowers (
  bouquet_id INTEGER NOT NULL REFERENCES bouquets(id), flower_id INTEGER NOT NULL REFERENCES flowers(id),
  PRIMARY KEY (bouquet_id, flower_id)
 );
+CREATE TABLE IF NOT EXISTS local_market_sales (item TEXT NOT NULL, quantity INTEGER NOT NULL, sold_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS local_market_window ON local_market_sales(item,sold_at);
 CREATE TABLE IF NOT EXISTS transactions (
  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL,
  description TEXT NOT NULL, amount REAL NOT NULL, balance_after REAL NOT NULL

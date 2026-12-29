@@ -78,14 +78,17 @@ async function gift(g,target_id,name){
   };
   panel(giftKinds[0][0]);
 }
-async function market(g){
-  const info=await g.api('act',{}, {action:'world_market',args:{},nonce:id()});
+export async function market(g){
+  const solo=g.state.data.mode==='solo';
+  const info=await g.api('act',{}, {action:solo?'get_market_prices':'world_market',args:{},nonce:id()});
   const types=[['','全部'],['flower','鲜花'],['fungus','菌菇'],['honey','蜂蜜']];
-  const panel=(kind,query='')=>g.show('世界市场','<div class="filters">'+types.map(([key,title])=>
+  const panel=(kind,query='')=>g.show(solo?'单机行情':'世界市场','<div class="filters">'+types.map(([key,title])=>
     g.button(title,()=>panel(key,query),{current:kind===key})).join('')+'</div>'+
     '<form class="row market-search"><input aria-label="搜索行情" placeholder="搜索行情" value="'+g.esc(query)+'"><button>搜索</button></form>'+
     '<div class="cards">'+(info.items.filter(p=>(!kind||p.item_id.startsWith(kind+':'))&&p.name.includes(query))
-      .map(p=>card(g,p.name,'<small class="compact-price">'+g.num(p.market_price)+' 花币</small><small class="quiet-meta">近七花历日售出 '+g.num(p.sold_last_7_days)+'</small>')).join('')||g.notice('没有符合条件的商品。'))+'</div>',sheet=>{
+      .map(p=>card(g,p.name,'<small class="compact-price">'+g.num(p.market_price)+' 花币</small>'+
+        '<small class="quiet-meta">基础 '+g.num(p.base_price)+' · 涨跌 '+(p.change_pct>0?'+':'')+g.num(p.change_pct)+'%</small>'+
+        '<small class="quiet-meta">近七花历日售出 '+g.num(p.sold_last_7_days)+' · 需求 '+g.num(p.demand_capacity)+'</small>')).join('')||g.notice('没有符合条件的商品。'))+'</div>',sheet=>{
     sheet.querySelector('.market-search').addEventListener('submit',event=>{
       event.preventDefault();panel(kind,event.currentTarget.querySelector('input').value.trim());
     });
