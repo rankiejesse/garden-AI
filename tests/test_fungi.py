@@ -41,6 +41,23 @@ def install_cover(box):
     return action("install_fungus_device",box_id=box,item_id=FRESH_COVER)
 
 
+def test_festival_maturity_resolves_offline_and_stacks_with_cover(garden):
+    garden[0]=datetime.fromisoformat("2027-06-20T22:00:00+08:00")
+    box=setup_box()
+    assert install_cover(box)["ok"]
+    with db.connect() as conn:
+        conn.execute("UPDATE fungus_bags SET stage='fruiting',progress=? WHERE box_id=?",
+                     (FUNGI["fly_agaric"].hours[2],box))
+    garden[0]+=timedelta(hours=4)
+    ready=check(box)
+    assert ready["stage"]=="ripe"
+    with db.connect() as conn:
+        bag=fungi.last_bag(conn,box)
+        assert bag["festival_hours"]==12
+        ripe_at=fungi.stamp(bag["ripe_at"])
+    assert datetime.fromisoformat(ready["best_until"])-ripe_at == timedelta(hours=FUNGI["fly_agaric"].window+12+48)
+
+
 def test_fresh_cover_keeps_each_of_three_flushes_until_harvest(garden):
     box=setup_box()
     assert install_cover(box)["ok"]

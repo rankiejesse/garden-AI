@@ -70,6 +70,9 @@ def record_bloom(conn, plant_id, at, source="bloom"):
     conn.execute("""INSERT OR IGNORE INTO flower_discoveries
         VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (plant_id, p["species_id"], color, form, scent, resistance, name, origin, stamp, source))
+    if origin == "hybrid":
+        from .pro_breeding import identify_plant
+        identify_plant(conn,plant_id,stamp)
     return True
 
 
@@ -181,9 +184,18 @@ def summary(conn):
             key=lambda g:ranks.get(g,-1)),"best_score":max(r["score"] for r in entries),"entries":len(entries)})
     issues = {r["issue_id"] for r in conn.execute("SELECT issue_id FROM issue_discoveries")}
     cured = {r["issue_id"] for r in conn.execute("SELECT DISTINCT issue_id FROM plant_issues WHERE status='resolved'")}
-    hybrid_blooms = [{"name":p["cultivar_name"],"species_id":p["species_id"],
-                     "color":p["color"],"form":p["form"],"scent":p["scent"],
-                     "resistance":p["resistance"]} for p in rows if p["origin"]=="hybrid"]
+    from .breeding import provenance, seed_count
+    from .pro_breeding import plant_info
+    hybrid_blooms = []
+    for p in rows:
+        if p["origin"]!="hybrid":
+            continue
+        entry=plant_info(conn,p["plant_id"])
+        hybrid_blooms.append({
+            "name":(entry and entry["name"]) or p["cultivar_name"],"recorded_name":p["cultivar_name"],
+            "species_id":p["species_id"],"sterile":True,"breeding":provenance(conn,p["plant_id"]),
+            "color":p["color"],"form":p["form"],"scent":p["scent"],"resistance":p["resistance"],
+        })
     mushrooms = fungi.collection(conn)
     return {"flowers":progress(len(SPECIES),species_entries),
             "fungi":progress(mushrooms["total"],mushrooms["records"]),
@@ -202,5 +214,6 @@ def summary(conn):
                 "SELECT (SELECT COUNT(*) FROM seedling_history WHERE outcome='transplanted') + (SELECT COUNT(*) FROM seedlings WHERE status='transplanted')").fetchone()[0],
                 "propagations":conn.execute("SELECT COALESCE(SUM(propagation_count),0) FROM plants").fetchone()[0],
                 "hybrids_created":conn.execute("SELECT COUNT(*) FROM cultivars WHERE parent_b IS NOT NULL").fetchone()[0],
+                "hybrid_seeds_in_bag":seed_count(conn),
                 "hybrids_bloomed":len(hybrid_blooms),"hybrids":hybrid_blooms,
                 "dried_flowers":conn.execute("SELECT COUNT(*) FROM dried_flowers").fetchone()[0]}}

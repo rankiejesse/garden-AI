@@ -4,6 +4,8 @@ from .fungi_catalog import FUNGI
 
 WORLD_WINDOW_DAYS = 15
 WORLD_PREMIUM = .30
+WORLD_DEMAND_FACTOR = .25
+WORLD_MINIMUM_DEMAND = 18
 
 def demand(item, active, *, world=False):
     kind, key = item.split(":", 1)
@@ -15,14 +17,16 @@ def demand(item, active, *, world=False):
         flow = 1.8 * sqrt(sum(spec.yields) / 10) * sqrt(45 / sum(spec.hours)) / sqrt(spec.bag_price / 10)
     else:
         flow = .65 if key == "wildflower" else .35
-    capacity = max(12, round(12 + max(0, active) * flow))
-    return max(18, round(capacity * 1.5)) if world else capacity
+    raw_capacity = 12 + max(0, active) * flow
+    if world:
+        return max(WORLD_MINIMUM_DEMAND, round(WORLD_DEMAND_FACTOR * raw_capacity))
+    return max(12, round(raw_capacity))
 
 
 def multiplier(sold, capacity, *, world=False):
     ratio = max(0, sold) / capacity
     if ratio <= 1:
-        return 1 + (WORLD_PREMIUM if world else .5) * (1-ratio**2)
+        return 1 + WORLD_PREMIUM * (1-ratio) if world else 1 + .5 * (1-ratio**2)
     return .55 + .45 / (1+(ratio-1)**2)
 
 

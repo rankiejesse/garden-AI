@@ -65,10 +65,15 @@ class Garden(unittest.TestCase):
         for i in [1,2]:
             self.assertTrue(s.harvest_flowers(i,4)["ok"])
         self.assertFalse(self.tool("cross_flowers",first_id=1,second_id=2,pot_id=1,name="花")["ok"])
-        self.assertTrue(self.tool("cross_flowers",first_id=1,second_id=5,pot_id=1,name="雪柒")["ok"])
+        self.assertFalse(self.tool("cross_flowers",first_id=1,second_id=5,pot_id=1,name="雪柒")["ok"])
+        legacy=s.plant_seed("marigold",1)["plant_id"]
+        with db.connect() as c:
+            c.execute("INSERT INTO cultivars VALUES(?, '雪柒', '黄色', '单瓣', '淡香', 2, 1, 2)",(legacy,))
+            c.execute("UPDATE plants SET stage='flowering',flower_count=1 WHERE id=?",(legacy,))
         db.init_db()
         board=self.tool("get_season_board")
         self.assertEqual(len(board["cultivars"]),2)
+        self.assertTrue(next(c for c in board["cultivars"] if c["name"]=="雪柒")["sterile"])
         from flower_garden.dashboard import render
         with db.connect() as c:
             c.execute("PRAGMA query_only=ON")
@@ -76,7 +81,7 @@ class Garden(unittest.TestCase):
         order=board["orders"][1]["id"]
         self.assertTrue(self.tool("deliver_order",order_id=order,flower_id=4)["ok"])
         self.assertFalse(self.tool("deliver_order",order_id=order,flower_id=3)["ok"])
-        self.assertFalse(s.make_bouquet([1],"single_statement")["ok"])
+        self.assertFalse(s.make_bouquet([4],"single_statement")["ok"])
         b=s.make_bouquet([2],"single_statement")
         self.assertTrue(s.purchase_garden_extra("packaging","丝带",1)["ok"])
         self.assertFalse(s.purchase_garden_extra("packaging","丝带",1)["ok"])
@@ -194,7 +199,9 @@ class Garden(unittest.TestCase):
         self.now+=timedelta(days=3650)
         db.init_db()
         w=self.tool("get_warehouse")
-        self.assertEqual(w["capacity"],50)
+        self.assertEqual(w["capacity"],80)
+        self.assertTrue(self.tool("rent_warehouse",capacity=60)["ok"])
+        self.assertEqual(self.tool("get_warehouse")["capacity"],120)
         self.assertEqual(w["gallery"][0]["stems"][0]["dedication"],"小院")
         self.assertEqual(w["balance"],500)
 

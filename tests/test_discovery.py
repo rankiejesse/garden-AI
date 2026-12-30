@@ -160,16 +160,20 @@ def test_hybrid_names_known_traits_hidden_until_bloom(garden):
     second=s.plant_seed("marigold",2)["plant_id"]
     with db.connect() as c:
         c.execute("UPDATE plants SET stage='flowering',flower_count=1 WHERE id IN (?,?)",(first,second))
-    a=s.harvest_flowers(first,1)["flower_ids"][0]
-    b=s.harvest_flowers(second,1)["flower_ids"][0]
-    child=tool("cross_flowers",first_id=a,second_id=b,pot_id=2,name="春光")
-    assert child["ok"] and child["traits"] is None and child["resistance"] is None
+    assert s.buy_item("pollination_brush")["ok"]
+    pod=tool("pollinate_flowers",father_plant_id=first,mother_plant_id=second)["pod"]
+    garden[0]=datetime.fromisoformat(pod["ready_at"])
+    seeds=tool("harvest_hybrid_seeds",pollination_id=pod["id"])["seed_ids"]
+    child=tool("sow_hybrid_seed",seed_id=seeds[0],pot_id=2)
+    assert child["ok"] and child["sterile"] and not child["discovered"]
     cid=child["plant_id"]
+    assert not tool("name_hybrid",plant_id=cid,name="春光")["ok"]
     assert s.inspect_plant(cid)["color"]=="未解锁"
     assert s.get_collection()["achievements"]["hybrids_created"]==1
     assert s.get_collection()["achievements"]["hybrids_bloomed"]==0
     with db.connect() as c:
         c.execute("UPDATE plants SET stage='flowering',flower_count=2 WHERE id=?",(cid,))
+    assert tool("name_hybrid",plant_id=cid,name="春光")["ok"]
     r=s.get_collection()
     assert r["achievements"]["hybrids_bloomed"]==1
     assert r["achievements"]["hybrids"][0]["name"]=="春光"

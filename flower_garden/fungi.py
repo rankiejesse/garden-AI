@@ -130,10 +130,12 @@ def next_contamination(current, factor, moisture, airflow):
 
 
 def _bloom(conn, bag, spec, tick):
+    from . import festival
     roll = (bag["id"]*53+bag["batch"]*97+len(bag["species"])*19)%127
     form = FORMS.get(roll) if bag["quality"] >= 87 else None
     scale = (.65+bag["quality"]*.0035)*(1.18 if form=="巨型菇" else 1)
     bag.update(stage="ripe",progress=0,ripe_at=tick.isoformat(),form=form,
+               festival_hours=festival.FUNGUS_HOURS if festival.active(tick) else 0,
                cap_mm=round(spec.size_mm[0]*scale,1),stem_mm=round(spec.size_mm[1]*scale,1),
                glow=round(bag["quality"]*.75) if bag["species"]=="glow_mycena" else 0,
                yield_count=max(1,round(spec.yields[bag["batch"]-1]*bag["quality"]/100)))
@@ -154,8 +156,12 @@ def finish_batch(bag):
         bag.update(stage="rest",progress=0,yield_count=0,ripe_at=None)
 
 
+def normal_deadline(bag,spec):
+    return stamp(bag["ripe_at"])+timedelta(hours=spec.window+bag["festival_hours"])
+
+
 def freshness_deadline(bag,spec,installed_at=None,mounted_at=None):
-    normal=stamp(bag["ripe_at"])+timedelta(hours=spec.window)
+    normal=normal_deadline(bag,spec)
     if bag["fresh_until"]:
         return stamp(bag["fresh_until"])
     if installed_at and bag["stage"]=="ripe":
@@ -169,7 +175,7 @@ def freshness_deadline(bag,spec,installed_at=None,mounted_at=None):
 def _hour(conn, bag, spec, tick, env, moisture, cover=None, mounted=None):
     stage = bag["stage"]
     if stage in {"ripe","spores","decay"}:
-        normal=stamp(bag["ripe_at"])+timedelta(hours=spec.window)
+        normal=normal_deadline(bag,spec)
         deadline=freshness_deadline(bag,spec,cover,mounted)
         if tick>=normal and deadline>normal:
             bag["fresh_until"]=deadline.isoformat()
@@ -235,7 +241,7 @@ def advance(conn, now):
         conn.execute("""UPDATE fungus_bags SET batch=:batch,stage=:stage,progress=:progress,
           contamination=:contamination,quality=:quality,last_tick=:last_tick,ripe_at=:ripe_at,
           yield_count=:yield_count,picked=:picked,cap_mm=:cap_mm,stem_mm=:stem_mm,form=:form,glow=:glow,
-          fresh_until=:fresh_until WHERE id=:id""",bag)
+          fresh_until=:fresh_until,festival_hours=:festival_hours WHERE id=:id""",bag)
         conn.execute("UPDATE fungus_boxes SET moisture=? WHERE id=?",(moisture,bag["box_id"]))
 
 
@@ -284,7 +290,7 @@ def boxes(conn, now, *, public=False, box_id=None, stored=False, friend_care=Fal
                 row.update(quality=round(bag["quality"],2),contamination=round(bag["contamination"],2),
                            yield_count=bag["yield_count"],last_tick=bag["last_tick"])
                 if bag["ripe_at"] and bag["stage"] in {"ripe","spores","decay"}:
-                    normal=stamp(bag["ripe_at"])+timedelta(hours=spec.window)
+                    normal=normal_deadline(bag,spec)
                     deadline=freshness_deadline(bag,spec,box["cover_installed_at"],box["cover_mounted_at"])
                     row.update(best_until=deadline.isoformat(),
                                harvest_until=(deadline+timedelta(hours=12)).isoformat(),

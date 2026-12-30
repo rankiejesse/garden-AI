@@ -124,6 +124,21 @@ CREATE TABLE IF NOT EXISTS plant_debris (
  issue_id TEXT NOT NULL, severity REAL NOT NULL, created_at TEXT NOT NULL, cleaned_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_plant_debris_active ON plant_debris(issue_id,cleaned_at);
+CREATE TABLE IF NOT EXISTS pollinated_flowers (
+ id INTEGER PRIMARY KEY, species_id TEXT NOT NULL,
+ mother_id INTEGER NOT NULL REFERENCES plants(id), father_id INTEGER NOT NULL REFERENCES plants(id),
+ pollinated_at TEXT NOT NULL, ready_at TEXT NOT NULL, parent_traits TEXT NOT NULL,
+ seed_count INTEGER NOT NULL, failed INTEGER NOT NULL DEFAULT 0, harvested_at TEXT
+);
+CREATE INDEX IF NOT EXISTS pollinated_flowers_mother ON pollinated_flowers(mother_id, ready_at);
+CREATE TABLE IF NOT EXISTS hybrid_seeds (
+ id INTEGER PRIMARY KEY, pollination_id INTEGER REFERENCES pollinated_flowers(id),
+ traits TEXT NOT NULL, plant_id INTEGER UNIQUE REFERENCES plants(id),
+ origin TEXT, cultivar_id INTEGER, listing_id INTEGER, transferred INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS plant_registry (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id), cultivar_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cultivars (
  plant_id INTEGER PRIMARY KEY REFERENCES plants(id), name TEXT NOT NULL,
  color TEXT NOT NULL, form TEXT NOT NULL, scent TEXT NOT NULL,
@@ -146,7 +161,8 @@ CREATE TABLE IF NOT EXISTS fulfilled_orders (
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
- freshness REAL NOT NULL DEFAULT 100, status TEXT NOT NULL DEFAULT 'inventory', bouquet_id INTEGER
+ freshness REAL NOT NULL DEFAULT 100, status TEXT NOT NULL DEFAULT 'inventory', bouquet_id INTEGER,
+ breeding_multiplier REAL
 );
 CREATE TABLE IF NOT EXISTS received_flower_origins (
  plant_id INTEGER PRIMARY KEY REFERENCES plants(id),
@@ -259,7 +275,25 @@ def init_db():
         from .aid import SCHEMA as aid_schema
         from .discovery import backfill, backfill_legacy_issues
         from .expansion import SCHEMA as expansion_schema
-        conn.executescript(SCHEMA + storage_schema + aid_schema + expansion_schema)
+        from .pro_breeding import REGISTRY_SCHEMA
+        conn.executescript(SCHEMA + storage_schema + aid_schema + expansion_schema + REGISTRY_SCHEMA)
+        seed_columns={row["name"] for row in conn.execute("PRAGMA table_info(hybrid_seeds)")}
+        if "origin" not in seed_columns:
+            conn.executescript("""BEGIN IMMEDIATE;
+                ALTER TABLE hybrid_seeds RENAME TO hybrid_seeds_before_inspection;
+                CREATE TABLE hybrid_seeds (
+                    id INTEGER PRIMARY KEY, pollination_id INTEGER REFERENCES pollinated_flowers(id),
+                    traits TEXT NOT NULL, plant_id INTEGER UNIQUE REFERENCES plants(id),
+                    origin TEXT, cultivar_id INTEGER, listing_id INTEGER, transferred INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO hybrid_seeds(id,pollination_id,traits,plant_id)
+                    SELECT id,pollination_id,traits,plant_id FROM hybrid_seeds_before_inspection;
+                DROP TABLE hybrid_seeds_before_inspection;
+                COMMIT;""")
+        if "breeding_multiplier" not in {row["name"] for row in conn.execute("PRAGMA table_info(flowers)")}:
+            conn.execute("ALTER TABLE flowers ADD COLUMN breeding_multiplier REAL")
+        if "festival_hours" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_bags)")}:
+            conn.execute("ALTER TABLE fungus_bags ADD COLUMN festival_hours INTEGER NOT NULL DEFAULT 0")
         if "stored" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_boxes)")}:
             conn.execute("ALTER TABLE fungus_boxes ADD COLUMN stored INTEGER NOT NULL DEFAULT 0")
         for table in ("irrigation_tanks","seedling_trays","bee_hive"):
@@ -361,4 +395,6 @@ def init_db():
         from .bees import migrate as migrate_bees
         migrate_bees(conn)
         backfill(conn)
+        from .pro_breeding import backfill as backfill_cultivars
+        backfill_cultivars(conn)
         backfill_legacy_issues(conn)

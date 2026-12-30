@@ -5,6 +5,7 @@ import math
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
 from .seasons import CLASSIC_SHOW_FEE, CLASSIC_SHOW_THRESHOLDS, register_seasons, WRAPS, genes
+from . import breeding, festival, pro_breeding
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
 import sqlite3
@@ -114,8 +115,12 @@ def get_garden_status() -> dict:
         boxes=fungi.boxes(c,now_utc())
         for box in boxes:
             box["overflow"]=box["box_id"] in capacity["overflow_boxes"]
+        breeding_view=breeding.status(c,now_utc())
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
-          "plants":[{**dict(x),"warnings":plant_warnings(c,x,now_utc())}
+          "festival":festival.status(now_utc()),
+          "breeding":{"has_brush":breeding_view["has_brush"],"pods":breeding_view["pods"],
+                      "seeds_in_bag":len(breeding_view["seeds"]),"first_discoveries":breeding_view["first_discoveries"]},
+          "plants":[{**dict(x),"warnings":plant_warnings(c,x,now_utc()),"sterile":breeding.sterile(c,x["id"])}
                     for x in c.execute("SELECT * FROM plants WHERE pot_id>0 ORDER BY id")],
           "pots":pots, "irrigation":irrigation.status(c,now_utc()), "bees":bees.status(c,now_utc()),
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
@@ -138,7 +143,7 @@ def get_collection() -> dict:
 
 @mcp.tool()
 def claim_gardener_aid() -> dict:
-    """查询并领取园丁低保：游戏日期每月5/15/25号，余额<3时40%概率得1花币。离线补算，每日一次。"""
+    """查询园丁低保。花历每月5/10/15/20/25/30日，余额严格低于10时有50%机会获得1花币，每个判定日仅一次。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         return {"ok": True, **aid.settle(c, now_utc())}
@@ -154,18 +159,20 @@ def _economy_table(c):
 @mcp.tool()
 def get_extra_spending_catalog() -> dict:
     """查看额外消费项目；原有免费养护和干花保存仍可使用。"""
-    return {"packaging_bonus":WRAPS,"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
-            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},
-            "memorial":{"干花相框":15,"纪念画框":25},
-            "market_report":8,"exhibition":20}
+    now=now_utc()
+    prices={"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
+            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},"memorial":{"干花相框":15,"纪念画框":25}}
+    discounts={group:{label:festival.price(amount,festival.PACKAGING_FACTOR if group=="packaging"
+                                           else festival.SHOP_FACTOR,now) for label,amount in items.items()}
+               for group,items in prices.items()}
+    return {"packaging_bonus":WRAPS,**discounts,"market_report":8,
+            "exhibition":festival.price(CLASSIC_SHOW_FEE,festival.SHOW_FACTOR,now)}
 
 @mcp.tool()
 def purchase_garden_extra(kind: str, name: str, target_id: int=0) -> dict:
     """购买装饰、花束包装或干花相框，永久保存购买记录。"""
-    prices={"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
-            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},
-            "memorial":{"干花相框":15,"纪念画框":25}}
-    cost=prices.get(kind,{}).get(name)
+    prices=get_extra_spending_catalog()
+    cost=prices.get(kind,{}).get(name) if kind in {"decoration","packaging","memorial"} else None
     if cost is None: return {"ok":False,"error":"未知商品"}
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -223,7 +230,7 @@ def enter_flower_exhibition(flower_id: int) -> dict:
         if c.execute("SELECT 1 FROM economy_assets WHERE kind='exhibition' AND target_id=?",(flower_id,)).fetchone():
             return {"ok":False,"error":"已参展"}
         f=fresh(f,now_utc())
-        fee=CLASSIC_SHOW_FEE
+        fee=festival.price(CLASSIC_SHOW_FEE,festival.SHOW_FACTOR,now_utc())
         if balance(c)<fee: return {"ok":False,"error":"花币不足"}
         grade=["金奖","银奖","铜奖","参展纪念"][sum(f["score"]<line for line in CLASSIC_SHOW_THRESHOLDS)]
         c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,?,?)",(grade,flower_id,fee,now_utc().isoformat()))
@@ -432,14 +439,18 @@ def get_species_catalog() -> list[dict]:
     """查看植物品种、偏好和理想条件下首次开花及各阶段耗时（花历小时）。"""
     return [{"species_id":k,**v,"growth_preview":growth_preview(k)} for k,v in SPECIES.items()]
 
-def shop_catalog(assets=None):
+def shop_catalog(assets=None, *, now=None):
     products = [{"item_id":k,**v,"weight_kg":loads.weight(k),**shop_usage.usage(k,v,mcp._tool_manager)} for k,v in ITEMS.items()]
     for product in products:
         if preview := shop_usage.product_growth(product):
             product["growth_preview"] = preview
         if species_id := product.get("species_id"):
             product["lifecycle"] = shop_lifecycle(species_id)
-    return products + (expansion.shop_entries() if assets is None else assets)
+    entries=products + (expansion.shop_entries() if assets is None else assets)
+    if now is None:
+        return entries
+    return [{**item,"base_price":item["price"],"price":festival.price(item["price"],festival.SHOP_FACTOR,now)}
+            for item in entries]
 
 
 @mcp.tool()
@@ -448,13 +459,13 @@ def get_shop_catalog(lifecycle: str = "all") -> list[dict] | dict:
     if lifecycle not in {"all","annual","perennial"}:
         return {"ok":False,"error":"生命周期筛选须为 all、annual 或 perennial"}
     if lifecycle!="all":
-        return [item for item in shop_catalog([]) if item.get("lifecycle",{}).get("type")==lifecycle]
+        return [item for item in shop_catalog([],now=now_utc()) if item.get("lifecycle",{}).get("type")==lifecycle]
     if database_path().is_file():
         with connect() as c:
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='warehouse'").fetchone():
                 owned = warehouse.storage(c,now_utc())["cottage"]
-                return shop_catalog(expansion.shop_entries(expansion.status(c)["tiers"], cottage_owned=owned))
-    return shop_catalog()
+                return shop_catalog(expansion.shop_entries(expansion.status(c)["tiers"], cottage_owned=owned),now=now_utc())
+    return shop_catalog(now=now_utc())
 
 
 @mcp.tool()
@@ -465,6 +476,10 @@ def get_inventory() -> list[dict]:
         owned, mounted = c.execute("SELECT count(*),count(sketch_id) FROM sketch_frames").fetchone()
         if owned:
             items.append({"item_id":"sketch_frame","quantity":owned,"mounted":mounted,"available":owned-mounted})
+        seeds = breeding.seed_count(c)
+        if seeds:
+            items.append({"item_id":"hybrid_seed","name":"杂交种子（F1，不可育）","quantity":seeds,
+                          "unit":"颗","usage":"get_breeding_status 查询种子，sow_hybrid_seed 播种"})
         for item in items:
             definition = ITEMS.get(item["item_id"])
             if definition:
@@ -491,7 +506,7 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         return {"ok":False,"error":"水箱、滴灌、蜂箱、蜂王与养蜂糖须按整件购买"}
     if item["kind"] not in ("soil", "amendment") and quantity != int(quantity):
         return {"ok":False,"error":"此商品须按整件购买"}
-    cost=round(float(item["price"])*quantity,2)
+    cost=festival.price(float(item["price"])*quantity,festival.SHOP_FACTOR,now_utc())
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         if item_id == "sketch_frame":
@@ -676,7 +691,7 @@ def feed_bees(quantity: int = 1) -> dict:
 
 @mcp.tool()
 def capture_bee() -> dict:
-    """有实际开放花朵时免费捕捉：成功概率30%；一旦尝试，无论成败冷却5个游戏日。"""
+    """有开放花朵时免费捕捉，通常成功率30%，园丁节50%。尝试后冷却5花历日。"""
     from .engine import parse_dt
     now=now_utc()
     with connect() as c:
@@ -691,7 +706,8 @@ def capture_bee() -> dict:
         if not bees.has_nectar(c):
             return {"ok":False,"error":"需要至少一株仍有开放鲜花的存活植物"}
         attempt=stock["capture_attempts"]+1
-        caught=bees.capture_roll(c,attempt)
+        caught=(bees.capture_roll(c,attempt,festival.CAPTURE_CHANCE) if festival.active(now)
+                else bees.capture_roll(c,attempt))
         queen=caught and bees.capture_queen_roll(c,attempt)
         c.execute("""UPDATE bee_stock SET capture_attempts=?,last_capture_at=?,wild_bees=wild_bees+?
             WHERE id=1""",(attempt,now.isoformat(),int(caught and not queen)))
@@ -738,9 +754,10 @@ def _wish_options(c,plant_id):
     if bees.wish_status(c,plant_id):
         return {"ok":False,"error":"本株已经许愿，不可叠加或更换代号"}
     n=len(bees.ranked_palette(p["species_id"]))
+    bonus=festival.WISH_BONUS if festival.active(now_utc()) else bees.WISH_BONUS
     return {"ok":True,"plant_id":plant_id,"color_codes":list(range(1,n+1)),
-            "rule":f"此品种普通自然花色共{n}种。代号1最常见，{n}最稀有；同概率按固定顺序编号。不显示具体花色与原始概率；选择一个代号，其概率增加2个百分点，其他颜色按比例减少；开花后自然揭晓。",
-            "bonus_percentage_points":bees.WISH_BONUS}
+            "rule":f"此品种普通自然花色共{n}种。代号1最常见，{n}最稀有；同概率按固定顺序编号。所选代号增加{bonus:g}个百分点，开花后揭晓。",
+            "bonus_percentage_points":bonus}
 
 
 @mcp.tool()
@@ -755,7 +772,7 @@ def get_bee_wish_options(plant_id: int) -> dict:
 
 @mcp.tool()
 def use_bee(plant_id: int, color_code: int | None = None) -> dict:
-    """首次开花前，每株消耗一只蜜蜂，指定颜色代号增加2个百分点；省略代号仅查看规则。"""
+    """首次开花前每株可许愿一次。通常增加2个百分点，园丁节增加4；省略代号查看规则。"""
     now=now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -771,6 +788,8 @@ def use_bee(plant_id: int, color_code: int | None = None) -> dict:
         species=c.execute("SELECT species_id FROM plants WHERE id=?",(plant_id,)).fetchone()[0]
         target=bees.ranked_palette(species)[color_code-1]
         c.execute("INSERT INTO bee_wishes VALUES(?,?,?,?,?)",(plant_id,color_code,target,now.isoformat(),source))
+        if festival.active(now):
+            c.execute("INSERT INTO bee_festival_wishes VALUES(?,?)",(plant_id,festival.WISH_BONUS))
         column="raised_bees" if source=="raised" else "wild_bees"
         c.execute(f"UPDATE bee_stock SET {column}={column}-1 WHERE id=1")
         return {**options,"color_code":color_code,"source":source,
@@ -1469,9 +1488,10 @@ def get_propagation_status(plant_id: int) -> dict:
         score=mother_plant_score(p)
         remaining=cooldown_remaining(p["last_propagated_at"])
         method=sp["propagation"]
-        supported=method in ("cutting","bulb","corm","tuber")
+        sterile=breeding.sterile(c,plant_id)
+        supported=not sterile and method in ("cutting","bulb","corm","tuber")
         return {"ok":True,"plant_id":plant_id,"species":sp["name"],"propagation_method":method,
-                "mother_score":score,"required_score":MIN_MOTHER_SCORE,
+                "mother_score":score,"required_score":MIN_MOTHER_SCORE,"sterile":sterile,
                 "eligible":bool(p["alive"] and supported and score>=MIN_MOTHER_SCORE and remaining==0),
                 "cooldown_days":PROPAGATION_COOLDOWN_DAYS,
                 "cooldown_remaining_seconds":remaining,
@@ -1481,9 +1501,12 @@ def get_propagation_status(plant_id: int) -> dict:
 def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
     """用高品质母株繁殖一株同品种后代。母株评分至少95分，成功后进入90天冷却。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
         if not mother:
             return {"ok":False,"error":"母株不存在"}
+        if breeding.sterile(c,mother_plant_id):
+            return {"ok":False,"error":"杂交 F1 不可育，不能通过扦插、分株等方式繁殖"}
         simulate_plant(c,mother)
         mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
         if not mother["alive"]:
@@ -1685,6 +1708,10 @@ def inspect_plant(plant_id: int) -> dict:
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
         result["color"]=discovery.public_color(c,plant_id)
+        result["sterile"]=breeding.sterile(c,plant_id)
+        result["registered_cultivar"]=pro_breeding.plant_info(c,plant_id) if result["sterile"] and discovery.has_bloom(c,plant_id) else None
+        result["breeding"]=breeding.provenance(c,plant_id)
+        result["seed_pods"]=breeding.status(c,now_utc(),plant_id)["pods"]
         result["warnings"]=plant_warnings(c,result,now_utc())
         result["support"]=care.support_status(c,plant_id).get("support")
         label=c.execute("SELECT label FROM garden_labels WHERE target='plant' AND target_id=?", (plant_id,)).fetchone()
@@ -1813,6 +1840,7 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
 def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
     """清理死亡植株，或使用 confirm=True 主动拔除存活植株；操作不可逆，损耗部分土壤，保留同盆其他植株。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p:
             return {"ok":False,"error":"植物不存在"}
@@ -1827,6 +1855,7 @@ def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
         c.execute("UPDATE plants SET uprooted=1, alive=0 WHERE id=?",(plant_id,))
+        breeding.mother_lost(c,plant_id,now_utc())
         other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0 ORDER BY id LIMIT 1",
                          (p["pot_id"],plant_id)).fetchone()
         c.execute("UPDATE pots SET occupied_by=?,soil_l=? WHERE id=?",
@@ -1844,9 +1873,50 @@ def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
                 "pot_released":other is None,"remaining_plants":int(c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0",(p["pot_id"],plant_id)).fetchone()["n"]),"history_preserved":True,"was_alive":was_alive}
 
 @mcp.tool()
+def get_gardener_festival() -> dict:
+    """查看园丁节的花历日期、剩余时间与优惠。每月18日零点开始，21日零点结束。"""
+    return {"ok":True,**festival.status(now_utc())}
+
+@mcp.tool()
 def get_bouquet_catalog() -> list[dict]:
     """查看可制作的花束款式、花材要求和描述。"""
-    return [{"recipe_id": key, **value} for key, value in BOUQUETS.items()]
+    now=now_utc()
+    return [{"recipe_id":key, **value, "base_packaging_cost":value["packaging_cost"],
+             "packaging_cost":festival.price(value["packaging_cost"],festival.PACKAGING_FACTOR,now)}
+            for key,value in BOUQUETS.items()]
+
+@mcp.tool()
+def quote_fresh_flower(flower_id: int) -> dict:
+    """查看单枝鲜花当前出售报价，包含鲜度、原物种行情及杂交溢价。"""
+    with connect() as c:
+        return _fresh_flower_quote(c,flower_id,now_utc())
+
+def _fresh_flower_quote(c,flower_id,now):
+    row=c.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'",(flower_id,)).fetchone()
+    if not row or (flower:=fresh(row,now))["score"]<=0:
+        return {"ok":False,"error":"鲜花不存在、已被使用或已经枯萎"}
+    species=row["species_id"]
+    multiplier=breeding.flower_multiplier(c,row)
+    value=round(market_price(species,c)*flower["score"]/100*multiplier,2)
+    return {"ok":True,"flower_id":flower_id,"species_id":species,
+            "breeding_multiplier":multiplier,"estimated_revenue":value}
+
+@mcp.tool()
+def sell_fresh_flower(flower_id: int) -> dict:
+    """出售背包中的单枝鲜花，按其原物种记录销量；杂交溢价仅计算一次。"""
+    from .engine import record_local_sale
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        quote=_fresh_flower_quote(c,flower_id,now)
+        if not quote["ok"]:
+            return quote
+        c.execute("UPDATE flowers SET status='sold' WHERE id=?",(flower_id,))
+        record_local_sale(c,"flower:"+quote["species_id"],1,now)
+        amount=quote["estimated_revenue"]
+        new_balance=ledger(c,"sale",f"出售鲜花 #{flower_id}",amount)
+        return {**quote,"revenue":amount,"balance":new_balance,"receipt":{
+            "title":"鲜花已售出","coins_delta":amount,"balance":new_balance,"flowers_delta":-1}}
 
 @mcp.tool()
 def make_bouquet(flower_ids: list[int], recipe_id: str = "florist_mix") -> dict:
@@ -1884,13 +1954,15 @@ def _assemble(flower_ids, recipe_id, commit):
         for row in rows:
             key=row["species_id"]
             count=offsets.get(key,0)
-            prices.append(market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=count))
+            prices.append(market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=count)
+                          * breeding.flower_multiplier(c,row))
             offsets[key]=count+1
         colors = [genes(c,r["plant_id"])[0] for r in rows] if recipe["colors"] else []
         quote = bouquet_quote(rows, recipe, {}, colors, stem_prices=prices)
         if not quote["ok"]:
             return quote
-        cost = quote["packaging_cost"]
+        cost = festival.price(quote["packaging_cost"],festival.PACKAGING_FACTOR,now)
+        quote.update(packaging_cost=cost,after_packaging=round(quote["actual_price"]-cost,2))
         quote.update(recipe_id=recipe_id, recipe_name=recipe["name"], flower_count=len(rows),
                      affordable=balance(c)>=cost)
         if not commit:
@@ -1929,16 +2001,20 @@ def sell_bouquet(bouquet_id: int) -> dict:
         return warehouse.consign(c,bouquet_id,now)
 
 @mcp.tool()
-def get_transactions(limit: int=20, sales_only: bool=False, before_id: int | None=None) -> list[dict]:
-    """查看经营流水，可筛选已到账的出售收入，按最后一条记录的 ID 向前翻页。"""
+def get_transactions(limit: int=20, sales_only: bool=False, before_id: int | None=None,
+                     direction: str="all") -> list[dict] | dict:
+    """查看所有资金变动。direction 可选 all、income、expense 或 sales，按记录 ID 向前翻页。"""
+    if direction not in {"all","income","expense","sales"}:
+        return {"ok":False,"error":"请选择全部、收入、支出或出售"}
     limit=max(1,min(100,limit))
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         warehouse.settle(c,now_utc(),ledger)
         return [dict(x) for x in c.execute("""SELECT * FROM transactions
             WHERE (? IS NULL OR id<?)
-              AND (NOT ? OR (amount>0 AND kind IN ('sale','fungus_sale','honey_sale')))
-            ORDER BY id DESC LIMIT ?""",(before_id,before_id,sales_only,limit))]
+              AND (?<>'income' OR amount>0) AND (?<>'expense' OR amount<0)
+              AND (NOT ? OR (amount>0 AND kind IN ('sale','fungus_sale','honey_sale','seed_sale')))
+            ORDER BY id DESC LIMIT ?""",(before_id,before_id,direction,direction,sales_only or direction=="sales",limit))]
 
 
 
@@ -1967,10 +2043,10 @@ def buy_balcony_expansion(tier: int) -> dict:
             return {"ok":False, "error":"已购买这一层扩容"}
         if selected["state"] == "locked":
             return {"ok":False, "error":"请先购买阳台外围第一层"}
-        price = selected["price"]
+        now = now_utc()
+        price = festival.price(selected["price"],festival.SHOP_FACTOR,now)
         if balance(c) < price:
             return {"ok":False, "error":"花币不足", "required":price, "balance":balance(c)}
-        now = now_utc()
         # Complete elapsed cultivation using the previous layout before changing the boundary.
         fungi.advance(c, now)
         c.execute("INSERT INTO balcony_expansions VALUES (?,?)", (tier, now.isoformat()))
@@ -2489,6 +2565,7 @@ care.register(mcp)
 fungi.register(mcp, connect, lambda: now_utc(), lambda c, kind, description, amount: ledger(c, kind, description, amount))
 warehouse.register(mcp, lambda: now_utc(), ledger, balance)
 register_seasons(mcp, _plant, ledger, lambda: now_utc())
+breeding.register(mcp, _plant, lambda: now_utc())
 
 if __name__ == "__main__":
     main()

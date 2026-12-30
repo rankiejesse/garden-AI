@@ -55,6 +55,31 @@ def test_market_scale(active):
     assert market.quote(2,capacity*100,capacity)==1.1
 
 
+@pytest.mark.parametrize("item,flow",[
+    ("flower:marigold", 1.6 * market.sqrt(14/market.SPECIES["marigold"]["days_to_maturity"])
+     / market.sqrt(market.SPECIES["marigold"]["base_seed_price"]/5)),
+    ("fungus:fly_agaric", 1.8 * market.sqrt(sum(market.FUNGI["fly_agaric"].yields)/10)
+     * market.sqrt(45/sum(market.FUNGI["fly_agaric"].hours))
+     / market.sqrt(market.FUNGI["fly_agaric"].bag_price/10)),
+    ("honey:wildflower", .65),
+    ("honey:marigold", .35),
+])
+def test_world_demand_scales_before_rounding(item,flow):
+    for active in (0,1,40,121,137,200,601):
+        raw=12+active*flow
+        assert market.demand(item,active,world=True)==max(18,round(.25*raw))
+        assert market.demand(item,active)==round(raw)
+
+
+def test_world_linear_price_bands_leave_solo_unchanged():
+    for sold,factor in [(0,1.30),(9,1.15),(18,1),(36,.775)]:
+        assert market.multiplier(sold,18,world=True)==pytest.approx(factor)
+    assert market.multiplier(180000,18,world=True)==pytest.approx(.55)
+    assert market.multiplier(0,18)==1.5
+    assert market.multiplier(9,18)==1.375
+    assert market.multiplier(36,18)==.775
+
+
 def test_simultaneous_human_and_ai_ring_only_debits_one(tmp_path):
     world=mp.World(tmp_path/"race.sqlite3",lambda:datetime(2026,7,1,tzinfo=timezone.utc))
     ai=world.register("AI园丁")["player_key"]
@@ -114,13 +139,14 @@ def test_world_market_uses_old_sales_and_new_curve(tmp_path):
     rows=world.market()
     entry=next(row for row in rows["items"] if row["item_id"]==item)
     assert rows["window_flower_days"]==15 and rows["maximum_multiplier"]==1.3
+    assert rows["demand_factor"]==.25 and rows["minimum_demand_capacity"]==18
     assert (entry["sold_last_7_days"],entry["sold_last_15_days"])==(2,9)
     demand=market.demand(item,1,world=True)
-    assert demand==round(1.5*market.demand(item,1))
+    assert demand==18
     assert market.demand(item,0,world=True)==18
     assert market.multiplier(0,demand,world=True)==1.3
     assert market.multiplier(demand,demand,world=True)==1
-    assert .55<market.multiplier(demand*2,demand,world=True)<1
+    assert market.multiplier(demand*2,demand,world=True)==.775
     estimate=world.call(key,"quote_honey",{"honey_type":"wildflower","quantity":20})
     sale=world.call(key,"sell_honey",{"honey_type":"wildflower","quantity":20})
     assert estimate["estimated_revenue"]==sale["revenue"]==market.quote(10,9,demand,20,world=True)

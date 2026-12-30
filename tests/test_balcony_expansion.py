@@ -52,7 +52,7 @@ def test_permanent_tiers_debit_and_extend_existing_placement(tmp_path, monkeypat
         assert tuple(row) == (20,10)
         assert balcony_settings(c)["floor_area_m2"] == 10
         assert c.execute("SELECT count(*) FROM transactions WHERE description LIKE '购买阳台外围%'").fetchone()[0] == 2
-    assert server.get_garden_status()["warehouse"]["capacity"] == 50
+    assert server.get_garden_status()["warehouse"]["capacity"] == 80
     assert [tier["state"] for tier in server.get_balcony_expansion()["tiers"]] == ["owned","owned"]
 
 

@@ -104,6 +104,8 @@ export function shop(g){
   const permanent=(!shopGroup||shopGroup==="permanent")?data.permanent_shop.filter(matches):[];
   const lease=!shopGroup&&!query?'<section>'+leaseCard(g)+'</section>':'';
   return '<div class="row spread"><h2 class="section-title">园艺商店</h2><form class="row" data-live-search><input aria-label="搜索商品" placeholder="搜索种子、花盆…" value="'+g.esc(shopQuery)+'"><button>搜索</button></form></div>'+
+    (data.festival.active?g.notice('园丁节 · 系统商店九五折，所示为当前折后价。'):'')+
+    (data.mode==='world'?g.button('玩家种子市场',()=>seedMarket(g)):'')+
     '<div class="filters" data-scroll-key="shop-filters">'+[['','全部'],['permanent','永久设施'],...groupsWithOther].map(([key,title])=>g.button(title,()=>{g.state.shopGroup=key;g.update();},{current:shopGroup===key})).join('')+'</div>'+
     (shopGroup==='seeds'?'<div class="filters" aria-label="生命周期筛选">'+[['all','全部'],['annual','一年生'],['perennial','多年生']]
       .map(([key,title])=>g.button(title,()=>{g.state.shopLifecycle=key;g.update();},{current:shopLifecycle===key})).join('')+'</div>':'')+
@@ -130,7 +132,8 @@ function buy(g,p){
   g.form('购买 '+p.name,g.notice(p.purpose)+productDetails(g,p)+growthDetails(g,p.growth_preview)+'<details><summary>使用条件</summary>'+g.notice(p.rules)+'</details>'+
     g.field('数量（'+p.unit+'）',g.number('quantity',1,unit,max,unit))+'<p aria-live="polite" data-total></p>','buy_item',
     values=>({item_id:p.id,quantity:Number(values.quantity)}),{submit:'核对购买',confirm:'确认购买',setup:form=>{
-      const update=()=>{const total=Number(form.elements.quantity.value)*p.price;form.querySelector('[data-total]').textContent=
+      const update=()=>{const factor=g.state.data.festival.active?g.state.data.festival.shop_factor:1;
+        const total=Math.round(Number(form.elements.quantity.value)*p.base_price*factor*100)/100;form.querySelector('[data-total]').textContent=
         '总价 '+g.num(total)+' 花币 · '+(total>g.state.data.coins?'花币不足':'购买后 '+g.num(g.state.data.coins-total)+' 花币');};
       form.addEventListener('input',update);update();
     },onSuccess:()=>g.show('已放进背包','<div class="row">'+g.button('继续购物',g.close)+
@@ -142,6 +145,8 @@ export function useProduct(g,p){
   if(p.kind==='pot')return g.place('create_pot',p);
   if(p.kind==='fungus_box')return g.place('create_fungus_box',p);
   if(p.kind==='beehive')return g.place('install_beehive',p);
+  if(p.id==='pollination_brush')return breedingPanel(g);
+  if(['seed_trait_analyzer','seed_trait_reagent'].includes(p.id))return seedWallet(g);
   if(['seed','cutting','bulb'].includes(p.kind)){
     const species=p.seed||p.id.replace(/^(seed|cutting|bulb)_/,'');
     const targets=d.pots.filter(pot=>!pot.overflow&&pot.root_space_remaining_l+1e-6>=p.root_space_l).map(pot=>[pot.id,'花盆 '+pot.id+' · '+pot.soil_l+' L 土']);
@@ -170,13 +175,14 @@ export function useProduct(g,p){
 }
 export function bag(g){
   const d=g.state.data;
-  const tabs=[['goods','普通库存'],['flowers','鲜花仓库'],['fungi','菌菇收成']];
+  const tabs=[['goods','普通库存'],['hybrids','杂交种子'],['flowers','鲜花仓库'],['fungi','菌菇收成']];
   let body='';
   if(g.state.bagGroup==='goods')body=(d.stored_pots||[]).map(p=>card(g,p.label||p.name,
     g.notice('已收起 · 原土 '+g.num(p.soil_l)+' L')+g.button('重新摆放',()=>g.place('place_stored_pot',p)))).join('')+
     (d.stored_fungus_boxes||[]).map(b=>card(g,b.name||'空培养箱',
       g.notice('已收起 · '+b.stage_label+' · '+g.num(b.weight_kg)+' kg')+g.button('重新摆放',()=>g.place('place_stored_fungus_box',b)))).join('')+
     d.products.filter(p=>p.owned>0).map(p=>productCard(g,p,false)).join('');
+  if(g.state.bagGroup==='hybrids')body=d.breeding.seeds.map(seed=>seedCard(g,seed)).join('');
   if(g.state.bagGroup==='flowers')body=d.flowers.map(f=>card(g,f.name,g.notice('品质 '+g.num(f.score)+' · '+g.countdown(f.expires))+g.button('查看用途',()=>flowerActions(g,f)))).join('')+
     d.bouquets.map(b=>card(g,b.recipe_name,g.notice('品质 '+g.num(b.score)+' · '+(b.status==='listed'?'寄售中':'待售'))+
       g.button('寄售花束',async()=>{const q=await saleQuote(g,'quote_bouquet_sale',{bouquet_id:b.id});g.simple('寄售 '+b.recipe_name,'sell_bouquet',{bouquet_id:b.id},{confirm:'确认寄售',note:'预计 '+g.num(q.estimated_revenue)+' 花币。1–3 个花历日后按成交时行情结算。'});},{disabled:b.status==='listed'}))).join('');
@@ -188,7 +194,13 @@ export function bag(g){
     (body?'<div class="cards">'+body+'</div>':g.notice('这个收纳区还是空的。'));
 }
 function flowerActions(g,f){
-  g.show(f.name,g.notice('品质 '+g.num(f.score)+' · '+g.countdown(f.expires))+'<div class="row">'+
+  g.show(f.name,g.notice('品质 '+g.num(f.score)+' · '+g.countdown(f.expires))+
+    (f.breeding_multiplier>1?g.notice('杂交鲜花 · 售价溢价 '+Math.round((f.breeding_multiplier-1)*100)+'%'):'')+'<div class="row">'+
+    g.button('出售鲜花',async()=>{
+      const quote=await saleQuote(g,'quote_fresh_flower',{flower_id:f.id});
+      g.simple('出售 '+f.name,'sell_fresh_flower',{flower_id:f.id},
+        {confirm:'确认出售',note:'预计收入 '+g.num(quote.estimated_revenue)+' 花币'});
+    },{disabled:f.score<=0})+
     g.button('加入花束',()=>bouquet(g,f.id))+g.button('保存为干花',()=>g.form('保存干花',g.field('寄语',g.textarea('dedication')),'preserve_flower',v=>({flower_id:f.id,dedication:v.dedication}),{confirm:'确认保存'}))+
     (g.state.data.mode==='world'?g.button('赠送好友',async()=>{
       const result=await g.api('act',{}, {action:'world_friends',args:{},nonce:crypto.randomUUID().replaceAll('-','')});
@@ -251,8 +263,14 @@ function plantDetail(g,plantId){
     g.button('治疗',()=>g.form('治疗 '+p.name,g.field('可用药剂',g.select('item',choices(treatments))),'treat_plant',v=>({plant_id:p.id,item_id:v.item})),{disabled:!p.alive||!treatments.length})+
     g.button('采花',()=>g.form('采收 '+p.name,g.field('数量',g.number('count',1,1,p.flower_count)),'harvest_flowers',v=>({plant_id:p.id,flower_count:Number(v.count)})),{disabled:!p.alive||!p.flower_count})+
     g.button('繁殖',()=>g.form('繁殖 '+p.name,g.field('接收花盆',g.select('destination',pots(g))),'propagate_plant',v=>({mother_plant_id:p.id,destination_pot_id:Number(v.destination)})),{disabled:!p.propagation.eligible})+
+    (!p.sterile&&p.alive&&p.stage==='flowering'&&p.flower_count?
+      g.button('给这株授粉',()=>pollination(g,p)):'')+
+    (p.can_name_hybrid?g.button('命名杂交品种',()=>g.form('命名杂交品种',
+      g.field('品种名',g.text('name')),'name_hybrid',v=>({plant_id:p.id,name:v.name}),
+      {onSuccess:()=>plantDetail(g,p.id)})):'')+
     g.button('拔除',()=>g.simple('拔除 '+p.name,'uproot_plant',{plant_id:p.id,confirm:true},
-      {confirm:'确认拔除',note:'拔除后无法恢复这株植物，并会损耗部分盆土。'}),{style:'danger'});
+      {confirm:'确认拔除',note:'拔除后无法恢复这株植物，会损耗部分盆土，尚未成熟的种荚也会失效。'}),{style:'danger'});
+  const pods=d.breeding.pods.filter(pod=>pod.mother_id===p.id);
   g.show(p.name,paging+'<div class="plant-swipe">'+growthPicture(g,p,p.name+'长势',true)+g.notice(p.species+' · '+plantStage(p)+' · '+p.color+' · 株高 '+g.num(p.height_cm)+' cm')+
     g.notice(p.appearance.description+' · 可采鲜花 '+p.flower_count+' 朵')+
     metrics(g,[['水分',p.water],['健康',p.health],['根系',p.root_health],['营养',p.nutrients]])+
@@ -260,9 +278,13 @@ function plantDetail(g,plantId){
     g.notice(p.problems.length?p.problems.map(issue=>issue.name).join('、'):p.appearance.symptoms.join('、')||
       (p.warnings?.length?'':'没有记录的异常。'))+
     (!treatments.length&&p.problems.length?g.notice('背包中没有适用药剂。'):'')+
-    (p.propagation.method==='seed'?g.notice('这个品种通过播种繁殖。'):
+    (p.sterile?g.notice('杂交 F1 · 不可再次授粉、结籽或无性繁殖。')+
+      (p.legacy_cultivar_name?g.notice('原有品种名 '+p.legacy_cultivar_name):'')+
+      (p.breeding?g.notice('亲本记录 · 父株 '+p.breeding.father_id+' · 母株 '+p.breeding.mother_id):''):
+      p.propagation.method==='seed'?g.notice('这个品种通过播种繁殖。'):
       p.propagation.remaining?g.notice('母株仍在繁殖冷却期。'):
-      !p.propagation.eligible?g.notice('母株繁殖评分 '+g.num(p.propagation.score)+' / '+p.propagation.minimum):'')+'</div><div class="row">'+result+'</div>',sheet=>{
+      !p.propagation.eligible?g.notice('母株繁殖评分 '+g.num(p.propagation.score)+' / '+p.propagation.minimum):'')+
+    pods.map(pod=>podCard(g,pod,()=>plantDetail(g,p.id))).join('')+'</div><div class="row">'+result+'</div>',sheet=>{
     const swipe=sheet.querySelector('.plant-swipe');
     let start;
     swipe.addEventListener('pointerdown',event=>{start=[event.clientX,event.clientY];swipe.setPointerCapture(event.pointerId);});
@@ -354,22 +376,128 @@ function bouquet(g,initial){
         (_,form)=>({recipe_id:recipe.recipe_id,flower_ids:chosenFlowers(form)}),{confirm:'确认制作'}),{disabled:eligible.length<recipe.min_flowers}));
   }).join('')+'</div>');
 }
+function sowHybrid(g,seed){
+  const d=g.state.data;
+  const required=d.products.find(product=>product.seed===seed.species_id)?.root_space_l||0;
+  const options=d.pots.filter(pot=>!pot.overflow&&pot.soil_l&&pot.root_space_remaining_l+1e-6>=required);
+  if(!options.length)return g.show('播种杂交种子',g.notice('请先准备有足够根系空间的花盆。'));
+  g.form('播种 '+seed.species+' 杂交种子',
+    g.notice('F1 不可育 · 首次开花才能查看性状。')+
+    g.field('选择花盆',g.select('pot',options.map(p=>[p.id,'花盆 '+p.id+' · 剩余 '+p.root_space_remaining_l+' L']))),
+    'sow_hybrid_seed',v=>({seed_id:seed.id,pot_id:Number(v.pot)}),
+    {onSuccess:result=>plantDetail(g,result.plant_id)});
+}
+function podCard(g,pod,reopen){
+  return card(g,pod.species+' · '+pod.status_label,
+    (pod.status==='growing'?g.notice(pod.progress_percent+'% · '+g.countdown(pod.ready_at)+' · 请继续养护母株'):'')+
+    (pod.status==='ripe'?g.button('采收杂交种子',
+      ()=>g.simple('采收种子','harvest_hybrid_seeds',{pollination_id:pod.id},
+        {onSuccess:result=>g.show('种子已装入背包',g.notice('获得 '+result.seeds_harvested+' 颗不可育 F1 种子。')+
+          g.button('返回育种',reopen)+g.button('打开背包',()=>{g.close();g.state.bagGroup='hybrids';g.go('bag');}))})):''));
+}
+function pollination(g,mother){
+  const d=g.state.data;
+  const open=d.plants.filter(p=>!p.sterile&&p.alive&&p.stage==='flowering'&&p.flower_count>0);
+  const label=p=>p.name+' · 花盆 '+p.pot_id+' · 第 '+(d.plants.filter(other=>other.pot_id===p.pot_id).findIndex(other=>other.id===p.id)+1)+' 株';
+  const mothers=open.filter(p=>open.some(f=>f.id!==p.id&&f.species_id===p.species_id));
+  if(!d.breeding.has_brush)return g.show('人工授粉',g.notice('先到商店购买授粉笔。授粉笔可以永久使用。')+
+    g.button('去商店',()=>{g.close();g.go('shop');}));
+  if(!mother)return g.show('选择母本',mothers.length?'<div class="cards">'+mothers.map(p=>card(g,label(p),
+    g.button('选为母本',()=>pollination(g,p)))).join('')+'</div>':
+    g.notice('需要两株同种、正在开花的普通植株，同盆也可以。'));
+  const fathers=open.filter(p=>p.id!==mother.id&&p.species_id===mother.species_id);
+  if(!fathers.length)return g.show('选择父本',g.notice('这株花目前没有可用的同种父本。'));
+  g.form('给 '+label(mother)+' 授粉',
+    g.notice('母本的一朵花将开始结籽，不能再采花，也不再提供花蜜。请继续养护母株。父花保留。')+
+    g.field('选择父本',g.select('father',fathers.map(p=>[p.id,label(p)]))),
+    'pollinate_flowers',v=>({father_plant_id:Number(v.father),mother_plant_id:mother.id}),
+    {confirm:'确认授粉',onSuccess:()=>breedingPanel(g)});
+}
+export function breedingPanel(g){
+  const b=g.state.data.breeding;
+  g.show('杂交育种','<div class="row">'+g.button('人工授粉',()=>pollination(g),{style:'primary'})+
+    g.button('杂交种子',()=>seedWallet(g))+g.button('品种登记册',()=>registry(g))+
+    (g.state.data.mode==='world'?g.button('玩家种子市场',()=>seedMarket(g)):'')+'</div>'+
+    g.notice('背包 '+b.seeds.length+' 颗杂交种子 · 首育发现 '+b.first_discoveries+' 个 · F1 不可育')+
+    '<div class="cards">'+b.pods.map(pod=>podCard(g,pod,()=>breedingPanel(g))).join('')+'</div>');
+}
+function seedWallet(g){
+  g.show('杂交种子',g.notice('未检测种子也可以播种。检测消耗一份试剂，已经检测的种子可免费查看。')+
+    '<div class="cards">'+g.state.data.breeding.seeds.map(seed=>seedCard(g,seed)).join('')+'</div>');
+}
+function seedCard(g,seed){
+  const d=g.state.data;
+  return card(g,seed.cultivar?.name||seed.species+' · 杂交种子',
+    g.notice('F1 不可育 · '+(seed.listing_id?'已上架':seed.inspected?'已检测':'未检测'))+
+    (seed.traits?g.notice([seed.traits.color,seed.traits.form,seed.traits.scent,'抗性 '+seed.traits.resistance+'%'].join(' · ')):'')+
+    (seed.origin?.breeder?g.notice('育种者 '+seed.origin.breeder.name):'')+'<div class="row">'+
+    g.button('选盆播种',()=>sowHybrid(g,seed),{disabled:!!seed.listing_id})+
+    (!seed.inspected?g.button('检测性状',()=>g.simple('检测性状','inspect_hybrid_seed',{seed_id:seed.id},
+      {note:'消耗1份检测试剂。持有 '+(d.stock.seed_trait_reagent||0)+' 份。',onSuccess:()=>seedWallet(g)}),
+      {disabled:!d.stock.seed_trait_analyzer||!d.stock.seed_trait_reagent}):'')+
+    (seed.cultivar?.can_name?g.button('登记名称',()=>nameEntry(g,seed.cultivar,()=>seedWallet(g))):'')+
+    (d.mode==='world'&&seed.inspected&&!seed.listing_id?g.button('上架',()=>g.form('上架杂交种子',
+      g.notice('成交后扣售价的5%作为手续费。未成交可以免费撤回。')+
+      g.field('售价',g.number('price',10,.01,Number.MAX_SAFE_INTEGER/100,.01)),'world_seed_market',
+      v=>({command:'list',seed_id:seed.id,price:Number(v.price)}),{confirm:'确认上架',onSuccess:()=>seedMarket(g,{command:'mine'})})):'')+'</div>');
+}
+async function readAction(g,action,args){
+  return g.api('act',{}, {action,args,nonce:crypto.randomUUID().replaceAll('-','')});
+}
+function nameEntry(g,entry,onSuccess){
+  g.form('登记品种名称',g.field('唯一品种名',g.text('name','','24')),'name_registered_cultivar',
+    v=>({cultivar_id:entry.id,name:v.name}),{onSuccess});
+}
+async function registry(g,offset=0){
+  const data=await readAction(g,'get_cultivar_registry',{offset});
+  g.show('品种登记册',g.notice(g.state.data.mode==='solo'?'单机阳台登记册':'全服登记册')+
+    '<div class="cards">'+data.entries.map(entry=>card(g,entry.name||'待命名品种',
+      g.notice([g.state.data.species.find(s=>s.id===entry.species_id)?.name,entry.color,entry.form,entry.scent].join(' · '))+
+      (entry.discoverer?g.notice('首育 '+entry.discoverer.name+' · '+entry.discoverer.player_id):'')+
+      (entry.can_name?g.button('登记名称',()=>nameEntry(g,entry,()=>registry(g,offset))):''))).join('')+'</div>'+
+    (offset?g.button('上一页',()=>registry(g,Math.max(0,offset-20))):'')+
+    (data.next_offset!==null?g.button('下一页',()=>registry(g,data.next_offset)):''));
+}
+async function seedMarket(g,filters={}){
+  const args={command:'browse',offset:0,...filters};
+  const result=await readAction(g,'world_seed_market',args);
+  const kinds=[['browse','所有种子'],['mine','我的上架'],['history','成交记录']];
+  const controls='<form class="row">'+
+    g.field('物种',g.select('species_id',[['all','全部物种'],...g.state.data.species.map(s=>[s.id,s.name])],args.species_id||'all'))+
+    g.field('花色',g.text('color',args.color||''))+g.field('花型',g.text('form',args.form||''))+
+    g.field('香气',g.text('scent',args.scent||''))+
+    g.field('排序',g.select('sort',[['newest','最新'],['price_asc','价格从低到高'],['price_desc','价格从高到低']],args.sort||'newest'))+
+    '<button type="submit">筛选</button></form>';
+  g.show('玩家种子市场','<div class="filters">'+kinds.map(([key,label])=>
+    g.button(label,()=>seedMarket(g,{...args,command:key,offset:0}),{current:args.command===key})).join('')+'</div>'+controls+
+    '<div class="cards">'+result.items.map(item=>card(g,item.cultivar.name||item.species+' · 待命名',
+      g.notice(item.species+' · F1 不可育 · '+g.num(item.price)+' 花币')+
+      g.notice([item.traits.color,item.traits.form,item.traits.scent,'抗性 '+item.traits.resistance+'%'].join(' · '))+
+      g.notice('生长 '+item.lifespan.growth_game_days+' 花历日 · 寿命 '+(item.lifespan.lifespan_game_days??'—')+
+        ' 花历日 · 首育 '+(item.cultivar.discoverer?.name||'—')+
+        ' · 育种 '+(item.origin.breeder?.name||'—'))+
+      g.notice('参考价 '+item.reference_price.join('～')+' 花币')+
+      (item.status==='sold'?g.notice('已成交 · 手续费 '+g.num(item.fee)+' 花币'):
+        item.mine?g.button('撤回',()=>g.simple('撤回上架','world_seed_market',{command:'withdraw',listing_id:item.id},
+          {onSuccess:()=>seedMarket(g,args)})):
+          g.button('购买种子',()=>g.simple('购买种子','world_seed_market',{command:'buy',listing_id:item.id},
+            {confirm:'确认购买',note:'将支付 '+g.num(item.price)+' 花币。',onSuccess:()=>seedMarket(g,args)}))))).join('')+'</div>'+
+    (!result.items.length?g.notice('没有符合条件的种子。'):'')+
+    (args.offset?g.button('上一页',()=>seedMarket(g,{...args,offset:Math.max(0,args.offset-20)})):'')+
+    (result.next_offset!==null?g.button('下一页',()=>seedMarket(g,{...args,offset:result.next_offset})):''),
+    sheet=>sheet.querySelector('form').addEventListener('submit',event=>{
+      event.preventDefault();
+      const values=Object.fromEntries(new FormData(event.currentTarget));
+      seedMarket(g,{...args,...values,species_id:values.species_id==='all'?'':values.species_id,offset:0});
+    }));
+}
 export function workshop(g){
   const d=g.state.data,b=d.board;
-  const parents=d.flowers.filter(f=>f.score>0 && d.flowers.some(other=>other.score>0 &&
-    f.plant_id!==other.plant_id && f.species_id===other.species_id));
-  const parentChoices=parents.map(f=>[f.id,f.name+' · '+f.color+' · 母株 '+f.plant_id]);
   const orders=[...b.orders.map(o=>[o,'deliver_order']),...b.rush_orders.map(o=>[o,'fulfill_rush_order']),...b.shows.map(o=>[o,'enter_weekly_show'])];
   const classic=b.classic_show;
   const classicChoices=d.flowers.filter(f=>!classic.entries.some(entry=>entry.flower_id===f.id));
   g.show('花艺、订单与花展','<div class="row">'+g.button('制作花束',()=>bouquet(g))+
-    g.button('杂交育种',()=>g.form('选择亲本',g.notice('选择同品种但来自不同植株的两朵鲜花。')+g.field('亲本一',g.select('first',parentChoices))+g.field('亲本二',g.select('second',parentChoices))+
-      g.field('育种花盆',g.select('pot',pots(g)))+g.field('新品种昵称',g.text('name')),
-      'cross_flowers',v=>{
-        const first=parents.find(f=>f.id===Number(v.first)),second=parents.find(f=>f.id===Number(v.second));
-        if(first?.species_id!==second?.species_id||first?.plant_id===second?.plant_id)throw Error('请选择同品种、不同植株的两朵鲜花。');
-        return {first_id:Number(v.first),second_id:Number(v.second),pot_id:Number(v.pot),name:v.name};
-      }),{disabled:parents.length<2})+'</div>'+
+    g.button('杂交育种',()=>breedingPanel(g))+'</div>'+
     '<div class="cards">'+card(g,classic.title,g.notice('长期开放 · 单枝鲜花 · 报名费 '+classic.fee+' 花币')+
       g.notice('金／银／铜奖分数线 '+classic.thresholds.join(' / ')+'，赛后鲜花仍在库存。')+
       g.button('报名纪念评定',()=>g.form(classic.title,g.field('参展鲜花',g.select('flower',classicChoices
@@ -462,7 +590,7 @@ export function equipment(g,only){
 }
 export function assets(g){
   const d=g.state.data,w=d.warehouse;
-  g.show('场地与仓库',g.notice('鲜花仓库 '+w.used+' / '+w.capacity+' 格')+
+  g.show('场地与仓库',g.notice('鲜花仓库 '+w.used+' / '+w.capacity+' 格'+(w.cottage?' · 永久小屋加 '+w.cottage_added_slots+' 格':''))+
     '<div class="row">'+Object.entries(d.storage_plans).map(([cap,price])=>g.button('租 '+cap+' 格 · '+price+' 花币',()=>g.simple('扩充仓库','rent_warehouse',{capacity:Number(cap)},{confirm:'确认租赁',note:'租期 30 个花历日。'}))).join('')+
     '</div><div class="cards">'+d.permanent_shop.map(item=>permanentCard(g,item)).join('')+'</div>'+
     leaseCard(g));

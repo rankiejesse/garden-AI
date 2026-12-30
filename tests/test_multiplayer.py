@@ -223,7 +223,8 @@ class Multiplayer(unittest.TestCase):
             self.assertIn('<details class="announcement">', inbox)
             self.assertIn('<a class="hero-link" href="/announcements">历史公告</a>', inbox)
             self.assertIn('置顶公告</small> 黄金钟与新版世界市场', inbox)
-            self.assertIn('近十五花历日实际销量', inbox)
+            self.assertIn('近十五花历日的实际成交量', inbox)
+            self.assertIn('每种最低18件', inbox)
             archive = client.get("/announcements")
             self.assertEqual(archive.status_code, 200)
             self.assertIn("近期更新与问题反馈", archive.text)
@@ -383,8 +384,9 @@ class Multiplayer(unittest.TestCase):
                 before = conn.execute("SELECT save FROM players WHERE id=4").fetchone()[0]
                 clock_before = conn.execute("SELECT * FROM world_monotonic").fetchall()
             bee = mp.garden_call("get_game_guide", {"topic":"bees"}, player_key=key)
-            self.assertIn("sell_honey", bee["topics"][0]["actions"])
-            self.assertIn("get_bee_wish_options", bee["topics"][0]["actions"])
+            bee_actions = {action for topic in bee["topics"] for action in topic["actions"]}
+            self.assertIn("sell_honey", bee_actions)
+            self.assertIn("get_bee_wish_options", bee_actions)
             solo = mp.garden_call("get_game_guide", {"mode":"solo","keyword":"倍速"}, player_key=key)
             self.assertTrue(any(hit["topic"] == "solo_mode" for hit in solo["matches"]))
             result = mp.garden_call("get_available_activities", player_key=key)
@@ -520,7 +522,7 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual((old["earned"],old["slot"],old["unlocked"]),(True,1,1))
 
     def test_new_achievements_are_scoped_and_hidden_until_earned(self):
-        self.assertEqual(len(achievements.ACHIEVEMENTS), 41)
+        self.assertEqual(len(achievements.ACHIEVEMENTS), 42)
         session, key, number = self.w.open_browser_account("徽章园丁", "sample-password")
         pid = int(number) + 1
         before = self.w.manage_badges(session)
@@ -623,6 +625,27 @@ class Multiplayer(unittest.TestCase):
         self.raw(1,lambda c,n:c.executemany('INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,80)',[(p1,'marigold',n.isoformat())]*20))
         with self.assertRaisesRegex(mp.WorldError,'仓库空间不足'):self.w.transfer_flower(self.keys[1],3,'steal',plant_id=p3)
         self.assertEqual(self.w.visit(self.keys[1],3)['plants'][-1]['flower_count'],2)
+
+    def test_pollinated_mother_flower_cannot_be_stolen(self):
+        father=self.plant(1,1)
+        self.assertTrue(self.call(1,"buy_item",item_id="pot_small")["ok"])
+        pot=self.call(1,"create_pot",item_id="pot_small",x_cm=40,y_cm=0)["pot_id"]
+        self.assertTrue(self.call(1,"fill_pot",pot_id=pot,soil_l=2)["ok"])
+        mother=self.call(1,"plant_seed",species_id="marigold",pot_id=pot)["plant_id"]
+        self.raw(1,lambda c,n:c.execute(
+            "UPDATE plants SET stage='flowering',flower_count=1 WHERE id=?",(mother,)))
+        self.befriend(1,2)
+        self.assertTrue(self.call(1,"buy_item",item_id="pollination_brush")["ok"])
+        result=self.w.call(self.keys[1],"pollinate_flowers",
+                           {"father_plant_id":father,"mother_plant_id":mother},request_id="pollinate")
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.w.call(self.keys[1],"pollinate_flowers",
+                         {"father_plant_id":father,"mother_plant_id":mother},request_id="pollinate"),result)
+        self.assertEqual(len(self.call(1,"get_breeding_status")["pods"]),1)
+        self.assertEqual(self.w.solo_call(self.keys[1],"get_breeding_status",{})["pods"],[])
+        with self.assertRaisesRegex(mp.WorldError,"没有可摘"):
+            self.w.transfer_flower(self.keys[2],1,"steal",plant_id=mother)
+        self.assertTrue(self.w.transfer_flower(self.keys[2],1,"steal",plant_id=father)["ok"])
     def test_help_and_market(self):
         p=self.plant(2,3);self.befriend(1,2);self.assertTrue(self.w.help(self.keys[1],2,'water',p)['ok'])
         with self.assertRaises(mp.WorldError):self.w.help(self.keys[1],2,'water',p)

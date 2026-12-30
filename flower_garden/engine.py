@@ -395,6 +395,9 @@ def _simulate_plant(conn, plant, now=None, weather=None):
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
        season_state, dormancy_hours, winter_damage, last_season_year, reason, plant["id"]))
     if reason:
+        if isinstance(conn, sqlite3.Connection):
+            from .breeding import mother_lost
+            mother_lost(conn, plant["id"], instant)
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "death", reason))
     elif health < 35:

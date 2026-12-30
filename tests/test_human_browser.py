@@ -133,6 +133,126 @@ def test_collection_tab_does_not_expand_mobile_viewport(live_garden):
         browser.close()
 
 
+def test_mobile_pollination_harvest_and_sowing(live_garden, tmp_path):
+    from flower_garden import db
+
+    base, world = live_garden
+    session, _, pid = world.open_browser_account("育种园丁", "example-password", human=True)
+    owner = int(pid)+1
+    def action(name, **args):
+        result = world.human_action(session, "world", name, args, uuid4().hex)
+        assert result["ok"], result
+        return result
+
+    action("buy_item", item_id="pot_medium")
+    pot = action("create_pot", item_id="pot_medium", x_cm=40, y_cm=40)["pot_id"]
+    action("buy_item", item_id="soil_basic", quantity=8)
+    action("fill_pot", pot_id=pot, soil_l=8)
+    action("buy_item", item_id="seed_marigold", quantity=2)
+    for _ in range(2):
+        action("plant_seed", species_id="marigold", pot_id=pot)
+    action("buy_item", item_id="pollination_brush")
+    with world._transaction() as (conn, now):
+        path = world._load(conn, now, owner, tmp_path)
+        with db.using_database(path), db.connect() as local:
+            local.execute("UPDATE plants SET stage='flowering', flower_count=1")
+        world._save(conn, owner, path)
+    with playwright.sync_playwright() as run:
+        browser = run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session", "value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="杂交育种",exact=True).tap()
+        page.get_by_role("button",name="人工授粉",exact=True).tap()
+        page.get_by_role("button",name="选为母本",exact=True).last.tap()
+        page.get_by_label("选择父本").select_option(index=1)
+        page.locator("dialog button[type=submit]").tap()
+        page.get_by_role("button",name="确认授粉",exact=True).tap()
+        page.get_by_text("结籽中",exact=False).wait_for()
+        saved = world.human_scene(session,"world")["breeding"]["pods"][0]
+        assert saved["mother_id"] != saved["father_id"]
+        clock = world.real_clock
+        world.real_clock = lambda: clock()+timedelta(days=2)
+        page.reload()
+        page.get_by_role("button",name="杂交育种",exact=True).tap()
+        page.get_by_role("button",name="采收杂交种子",exact=True).tap()
+        page.locator("dialog button[type=submit]").tap()
+        page.get_by_role("button",name="打开背包",exact=True).tap()
+        page.get_by_role("button",name="选盆播种",exact=True).first.tap()
+        page.get_by_label("选择花盆").select_option(index=1)
+        page.locator("dialog button[type=submit]").tap()
+        page.get_by_text("不可再次授粉、结籽或无性繁殖",exact=False).wait_for()
+        browser.close()
+
+
+def test_mobile_funds_statement_shows_sales_and_expenses(live_garden):
+    base,world=live_garden
+    session,_,_=world.open_browser_account("查账园丁","example-password",human=True)
+    def action(name,**args):
+        result=world.human_action(session,"world",name,args,uuid4().hex)
+        assert result["ok"],result
+        return result
+    action("buy_item",item_id="pot_small")
+    with world._transaction() as (conn,now):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from flower_garden import db, server
+        with TemporaryDirectory() as folder:
+            path=world._load(conn,now,1,Path(folder))
+            with world._using(conn,now,path),db.connect() as local:
+                server.ledger(local,"fungus_sale","出售观赏菌菇 · 回归测试",7.5)
+            world._save(conn,1,path)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="流水",exact=True).tap()
+        page.get_by_text("出售观赏菌菇 · 回归测试",exact=False).wait_for()
+        page.get_by_role("button",name="出售收入",exact=True).tap()
+        page.locator('dialog button[aria-current="page"]').filter(has_text="出售收入").wait_for()
+        page.get_by_text("出售观赏菌菇 · 回归测试",exact=False).wait_for()
+        page.get_by_role("button",name="支出",exact=True).tap()
+        page.locator('dialog button[aria-current="page"]').filter(has_text="支出").wait_for()
+        page.get_by_text("购买 小型塑料盆",exact=False).wait_for()
+        assert page.get_by_text("出售观赏菌菇 · 回归测试",exact=False).count()==0
+        browser.close()
+
+
+def test_mobile_player_seed_market_buys_into_hybrid_bag(live_garden,tmp_path):
+    from test_professional_breeding import seed
+
+    base,world=live_garden
+    seller=world.register("育种卖家")["player_key"]
+    session,_,_=world.open_browser_account("买种园丁","example-password",human=True)
+    identifier=seed(world,1,tmp_path)
+    inspected=world.call(seller,"inspect_hybrid_seed",{"seed_id":identifier})
+    entry=inspected["seed"]["cultivar"]["id"]
+    assert world.call(seller,"name_registered_cultivar",{"cultivar_id":entry,"name":"金秋小径"})["ok"]
+    assert world.seed_market(seller,"list",seed_id=identifier,price=20)["ok"]
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+        page.set_default_timeout(9000)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="商店",exact=True).tap()
+        page.get_by_role("button",name="玩家种子市场",exact=True).tap()
+        page.get_by_role("heading",name="金秋小径",exact=True).wait_for()
+        page.get_by_role("button",name="购买种子",exact=True).tap()
+        page.locator("dialog button[type=submit]").tap()
+        page.get_by_role("button",name="确认购买",exact=True).tap()
+        page.get_by_text("没有符合条件的种子。",exact=True).wait_for()
+        page.get_by_role("button",name="关闭",exact=True).tap()
+        page.get_by_role("button",name="背包",exact=True).tap()
+        page.get_by_role("button",name="杂交种子",exact=True).tap()
+        page.get_by_role("heading",name="金秋小径",exact=True).wait_for()
+        assert page.get_by_text("F1 不可育 · 已检测",exact=True).is_visible()
+        browser.close()
+
+
 def test_handbook_opens_as_scrollable_notes(live_garden):
     base, world = live_garden
     session, _, _ = world.open_browser_account("翻手册的园丁", "example-password", human=True)

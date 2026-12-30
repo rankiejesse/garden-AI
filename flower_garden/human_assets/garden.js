@@ -1,5 +1,5 @@
 import {renderScene, place} from './scene.js';
-import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus} from './panels.js';
+import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus, breedingPanel} from './panels.js';
 import {collections, neighbors, galleryStrip, market, messageBoard, messageSettings} from './collections.js';
 
 const root = document.querySelector('#garden');
@@ -286,7 +286,7 @@ async function renderPage(stillIdle){
     (key==='neighbors'&&pending?' <small>待处理 '+num(pending)+'</small>':'')+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
-  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+
+  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('杂交育种',()=>breedingPanel(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+
     (mode==='world'?button('留言板',()=>messageBoard(game)):'')+'</div>'+galleryStrip(game);
   if(state.tab==='shop')body=shop(game);
   if(state.tab==='bag')body=bag(game);
@@ -309,6 +309,7 @@ async function renderPage(stillIdle){
     link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+
     link('通知'+(pending?' · '+num(pending)+' 待处理':'')+(d.unread?' · '+num(d.unread)+' 未读':''),'/notifications')+
     button('园丁手册',openHandbook,{style:'compact-action'})+
+    button(d.festival.active?'园丁节进行中':'园丁节',festivalDetails,{style:'compact-action'})+
     newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<small class="quiet-meta" data-sync-status></small><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
@@ -358,12 +359,18 @@ async function renderPage(stillIdle){
     render();
   }));
 }
-async function transactions(sales_only=false,before_id=null){
-  const warehouse=before_id===null
-    ? await api('act',{}, {action:'get_warehouse',args:{},nonce:nonce()})
-    : null;
-  const data=await api('act',{}, {action:'get_transactions',args:{limit:31,sales_only,before_id},nonce:nonce()});
-  const rows=Array.isArray(data)?data:data.transactions||[];
+function festivalDetails(){
+  const f=state.data.festival;
+  show('园丁节',notice('每花历月18日00:00至21日00:00，免费参加。')+
+    notice((f.active?'距结束':'距下次开始')+' '+num(f.remaining_hours)+' 花历小时')+
+    notice('包装费五折 · 花展报名费七折 · 系统商店九五折')+
+    notice('捕蜂成功率50%，许愿花色增加4个百分点。')+
+    notice('节内首次成熟的菌菇额外获得12花历小时的正常采收窗口，可叠加保鲜罩。'));
+}
+async function transactions(direction='all',before_id=null){
+  const data=await api('act',{}, {action:'get_transactions',args:{limit:31,direction,before_id},nonce:nonce()});
+  const rows=Array.isArray(data)?data:data.items||data.transactions||[];
+  const warehouse=before_id===null ? await api('act',{}, {action:'get_warehouse',args:{},nonce:nonce()}).catch(()=>null) : null;
   const pending=(warehouse?.bouquets||[]).filter(row=>row.status==='listed'&&row.due).map(row=>{
     const hours=Math.max(0,(Date.parse(row.due)-Date.parse(warehouse.game_time))/3600000);
     const timing=hours>0?'预计 '+num(hours)+' 花历小时后成交':'已到预计成交时间';
@@ -374,14 +381,18 @@ async function transactions(sales_only=false,before_id=null){
       notice(row.name+' · '+timing)+notice(realTime)+'</article>';
   }).join('');
   show('交易流水','<div class="filters">'+
-    button('全部',()=>transactions(),{current:!sales_only})+
-    button('出售收入',()=>transactions(true),{current:sales_only})+'</div>'+
-    notice(mode==='solo'?'单机阳台':'联机阳台')+
+    [['all','全部'],['income','收入'],['expense','支出'],['sales','出售收入']]
+      .map(([key,label])=>button(label,()=>transactions(key),{current:direction===key})).join('')+'</div>'+
+    notice((mode==='solo'?'单机阳台':'联机阳台')+' · 当前余额 '+num(warehouse?.balance??state.data.coins)+' 花币')+
+    (before_id===null?notice('园丁低保 · 每月5、10、15、20、25、30日，余额低于10花币有50%机会获得1花币。'):'')+
     (pending?'<h3>待成交花束</h3>'+pending:'')+
     (rows.slice(0,30).map(row=>'<article class="card">'+notice(row.description+' · '+
-      (row.amount>0?'+':'')+num(row.amount)+' 花币 · 余额 '+num(row.balance_after))+'</article>').join('')||
-      notice(sales_only?'这个阳台还没有已到账的出售记录。':'这个阳台还没有交易记录。'))+
-    (rows.length>30?button('更早记录',()=>transactions(sales_only,rows[29].id)):''));
+      (row.amount>0?'+':'')+num(row.amount)+' 花币 · 余额 '+num(row.balance_after))+
+      notice('花历 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',
+        hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(row.created_at)))+'</article>').join('')||
+      notice('这页没有符合条件的资金变动。'))+
+    (before_id!==null?button('回到最新',()=>transactions(direction)):'')+
+    (rows.length>30?button('更早记录',()=>transactions(direction,rows[29].id)):''));
 }
 async function bell(before_id=null,history_before_id=null){
   const data=await api('act',{}, {action:'world_golden_bell',args:{before_id,history_before_id},nonce:nonce()});

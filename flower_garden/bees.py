@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS bee_wishes (
  used_at TEXT NOT NULL,
  source TEXT NOT NULL CHECK(source IN ('wild','raised'))
 );
+CREATE TABLE IF NOT EXISTS bee_festival_wishes (
+ plant_id INTEGER PRIMARY KEY REFERENCES bee_wishes(plant_id),
+ bonus REAL NOT NULL
+);
 """
 
 def available(conn):
@@ -236,10 +240,10 @@ def next_tick(conn):
     h=active_hive(conn)
     return parse_dt(h["last_checked_at"])+timedelta(hours=1) if h else None
 
-def capture_roll(conn, attempts):
+def capture_roll(conn, attempts, chance=CAPTURE_CHANCE):
     """One draw for each persisted attempt; reloading does not reroll it."""
     created=conn.execute("SELECT created_at FROM account WHERE id=1").fetchone()[0]
-    return Random(f"bee-capture:{created}:{attempts}").random()<CAPTURE_CHANCE
+    return Random(f"bee-capture:{created}:{attempts}").random()<chance
 
 def capture_queen_roll(conn,attempts):
     created=conn.execute("SELECT created_at FROM account WHERE id=1").fetchone()[0]
@@ -251,14 +255,14 @@ def ranked_palette(species_id):
     # Stable ties use original, fixed catalog order. Never expose this mapping in MCP.
     return sorted(PALETTES[species_id],key=lambda color:-PALETTES[species_id][color])
 
-def wish_weights(species_id, target):
+def wish_weights(species_id, target, bonus_points=WISH_BONUS):
     """Exactly +2 percentage points, proportionally removed from other colors."""
     from .fair import PALETTES
     palette=PALETTES[species_id]
     total=sum(palette.values())
     weights={c:100.0*p/total for c,p in palette.items()}
     chance=weights[target]
-    bonus=min(WISH_BONUS,100-chance)
+    bonus=min(bonus_points,100-chance)
     scale=(100-chance-bonus)/(100-chance) if chance<100 else 0
     return {c:(chance+bonus if c==target else p*scale) for c,p in weights.items()}
 
@@ -269,7 +273,8 @@ def draw_wished_color(conn,plant_id,species_id,rng):
     wish=conn.execute("SELECT target_color FROM bee_wishes WHERE plant_id=?",(plant_id,)).fetchone()
     if not wish:
         return draw_color(species_id,rng)
-    weights=wish_weights(species_id,wish["target_color"])
+    festival=conn.execute("SELECT bonus FROM bee_festival_wishes WHERE plant_id=?",(plant_id,)).fetchone()
+    weights=wish_weights(species_id,wish["target_color"],festival["bonus"] if festival else WISH_BONUS)
     # Draw once with the same RNG and palette ordering as the ordinary color draw.
     return rng.choices(list(weights),weights=list(weights.values()))[0]
 

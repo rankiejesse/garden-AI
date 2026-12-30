@@ -34,11 +34,11 @@ def status(conn):
 
 
 def shop_entries(tiers=TIERS, *, cottage_owned=None):
-    from .storage import COTTAGE
+    from .storage import COTTAGE, COTTAGE_SLOTS
 
     entries = [{
         "item_id":"permanent_cottage", "name":"永久花园小屋", "price":COTTAGE,
-        "purpose":"永久增加 30 格鲜花仓库容量，解锁干花束陈列。",
+        "purpose":f"永久增加 {COTTAGE_SLOTS} 格鲜花／花束共用仓位，解锁干花束陈列。",
         "limits":"每座阳台限购一座，购买后永久保留。",
         "state":("owned" if cottage_owned else "available") if cottage_owned is not None else None,
         "action":"buy_cottage", "args":{},

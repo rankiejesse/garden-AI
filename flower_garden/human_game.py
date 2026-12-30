@@ -3,7 +3,7 @@ from base64 import b64encode
 from datetime import datetime, timedelta
 from io import BytesIO
 
-from . import bees, discovery, expansion, fungi, gallery, growth, server, storage
+from . import bees, breeding, discovery, expansion, festival, fungi, gallery, growth, pro_breeding, server, storage
 from .catalog import ITEMS, SPECIES
 from .environment import balcony_settings, base_balcony_settings
 from .fair import fresh
@@ -80,7 +80,8 @@ def snapshot(conn, now, status, *, mode, speed):
         fungus = FUNGI.get(item.get("fungus_species"))
         products.append(dict(id=key, name=item["name"], kind=item["kind"],
                              group_kind={"seedling_tray":"seedling_tray","plant_labels":"seedling_label",
-                                         "soil_seedling":"nursery_soil"}.get(key,item["kind"]), price=item["price"], unit=item["unit"],
+                                         "soil_seedling":"nursery_soil"}.get(key,item["kind"]),
+                             price=festival.price(item["price"],festival.SHOP_FACTOR,now), base_price=item["price"], unit=item["unit"],
                              purpose=info["purpose"], rules=info["limits"], owned=stock.get(key, 0),
                              limit=cap, remaining=remaining, width=item.get("footprint_cm2", 0) ** .5,
                              seed=item.get("species_id"), treats=item.get("treats", []),
@@ -105,13 +106,20 @@ def snapshot(conn, now, status, *, mode, speed):
         method = SPECIES[plant["species_id"]]["propagation"]
         mother_score = server.mother_plant_score(plant)
         remaining = server.cooldown_remaining(plant["last_propagated_at"], now)
-        propagation = {"eligible": bool(plant["alive"] and method != "seed" and
+        sterile = plant["sterile"]
+        cultivar = pro_breeding.plant_info(conn,plant_id) if sterile and discovery.has_bloom(conn,plant_id) else None
+        propagation = {"eligible": bool(plant["alive"] and not sterile and method != "seed" and
                                          mother_score >= server.MIN_MOTHER_SCORE and not remaining),
                        "score": mother_score, "minimum": server.MIN_MOTHER_SCORE,
                        "remaining": remaining, "method": method}
         plants.append({**plant, "species":SPECIES[plant["species_id"]]["name"],
-                       "name":variant[0] if variant and color != "未解锁" else SPECIES[plant["species_id"]]["name"],
+                       "name":(cultivar and cultivar["name"]) or
+                              (variant[0] if variant and color != "未解锁" else SPECIES[plant["species_id"]]["name"]),
                        "appearance":view, "propagation":propagation, "color":color, "problems":problems,
+                       "sterile":sterile, "can_name_hybrid":bool(cultivar and cultivar["can_name"]),
+                       "legacy_cultivar_name":variant[0] if cultivar and cultivar["name"] and variant and
+                           variant[0] not in {"未命名杂交品种",cultivar["name"]} else None,
+                       "breeding":breeding.provenance(conn,plant_id),
                        "portrait":b64encode(growth.illustration(
                            plant,color,pot_item=pot_items.get(plant["pot_id"],"pot_medium")).encode()).decode("ascii"),
                        "icon":b64encode(growth.illustration(plant, color, include_pot=False).encode()).decode("ascii")})
@@ -120,7 +128,8 @@ def snapshot(conn, now, status, *, mode, speed):
         item = fresh(row,now)
         cut = datetime.fromisoformat(row["harvested_at"])
         expires = cut + timedelta(days=int(-(-row["score"] // 3)))
-        flowers.append({**item,"name":SPECIES[item["species_id"]]["name"],"expires":expires.isoformat(), "color":genes(conn,item["plant_id"])[0]})
+        flowers.append({**item,"name":SPECIES[item["species_id"]]["name"],"expires":expires.isoformat(),
+                        "breeding_multiplier":breeding.flower_multiplier(conn,item), "color":genes(conn,item["plant_id"])[0]})
     cultures = status["fungus_boxes"]
     for box in cultures:
         box["icon"] = fungus_art(box, now)
@@ -138,11 +147,13 @@ def snapshot(conn, now, status, *, mode, speed):
     cultivars = [{"id":key,"name":item["name"]} for key,item in SPECIES.items()]
     environment = base_balcony_settings(conn)
     permanent = status["balcony_expansion"]
-    permanent_shop = expansion.shop_entries(permanent["tiers"], cottage_owned=status["warehouse"]["cottage"])
+    permanent_shop = [{**item,"base_price":item["price"],"price":festival.price(item["price"],festival.SHOP_FACTOR,now)}
+                      for item in expansion.shop_entries(permanent["tiers"],cottage_owned=status["warehouse"]["cottage"])]
     return {"mode":mode, "speed":speed, "time":now.isoformat(), "season":dates["name"], "layout":layout(conn),
             "environment":environment, "coins":status["coins"], "permanent_shop":permanent_shop,
             "balcony_expansion":server.expansion_overview(conn), "pots":status["pots"], "stored_pots":status["stored_pots"], "plants":plants, "stock":stock,
             "products":products, "warehouse":status["warehouse"], "flowers":flowers,
+            "breeding":breeding.status(conn,now), "festival":status["festival"],"gardener_aid":status["gardener_aid"],
             "bouquets":[dict(row) for row in conn.execute(
                 "SELECT id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],
             "recipes":server.get_bouquet_catalog(), "fungi":status["fungus_boxes"],

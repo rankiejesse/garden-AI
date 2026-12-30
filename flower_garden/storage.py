@@ -9,6 +9,7 @@ from .seasons import WRAPS
 RENT = {60: 20, 150: 45, 400: 100}
 FREE = 20
 COTTAGE = 3000
+COTTAGE_SLOTS = 60
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS warehouse (
  id INTEGER PRIMARY KEY CHECK(id=1), capacity INTEGER NOT NULL DEFAULT 20,
@@ -58,20 +59,22 @@ def grade(b, when):
 def storage(c, now):
     w = c.execute("SELECT * FROM warehouse").fetchone()
     active = bool(w["expires"] and parse(w["expires"]) > now)
-    cap = (w["capacity"] if active else FREE) + 30*w["cottage"]
+    cap = (w["capacity"] if active else FREE) + COTTAGE_SLOTS*w["cottage"]
     flowers, bouquets = c.execute("""SELECT (SELECT COUNT(*) FROM flowers WHERE status='inventory'),
         (SELECT COUNT(*) FROM bouquets WHERE status IN ('inventory','listed'))""").fetchone()
     used = flowers + bouquets
     return dict(capacity=cap, used=used, fresh_flower_slots=flowers, bouquet_slots=bouquets, available=max(0,cap-used), cottage=bool(w["cottage"]),
-                expires=w["expires"] if active else None, rent_30_days=RENT, cottage_price=COTTAGE)
+                expires=w["expires"] if active else None, rent_30_days=RENT, cottage_price=COTTAGE,
+                cottage_added_slots=COTTAGE_SLOTS)
 
 
 def bouquet_market_value(c,bouquet,offsets=None):
     from .engine import market_quote
     from .catalog import SPECIES
     from .bouquet_catalog import BOUQUETS
+    from .breeding import flower_multiplier
     offsets={} if offsets is None else offsets
-    stems=c.execute("""SELECT f.species_id,f.score FROM bouquet_flowers bf
+    stems=c.execute("""SELECT f.* FROM bouquet_flowers bf
         JOIN flowers f ON f.id=bf.flower_id WHERE bf.bouquet_id=? ORDER BY f.id""",(bouquet["id"],)).fetchall()
     if not stems:
         return bouquet["actual_price"]
@@ -82,7 +85,7 @@ def bouquet_market_value(c,bouquet,offsets=None):
         species.add(key)
         price=market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=offsets.get(key,0))
         offsets[key]=offsets.get(key,0)+1
-        value += price*stem["score"]/100
+        value += price*stem["score"]/100*flower_multiplier(c,stem)
     recipe=BOUQUETS.get(bouquet["recipe_id"],BOUQUETS["florist_mix"])
     return round(value*recipe["market_multiplier"]*(1+min(3,len(species)-1)*.03),2)
 
@@ -177,15 +180,17 @@ def register(mcp, clock, ledger, balance):
 
     @mcp.tool()
     def buy_cottage() -> dict:
-        """一次支付3000花币购买永久小屋，增加30格并解锁干花束陈列。"""
+        """购买永久小屋，基础售价3000花币，增加60格并解锁干花束陈列。"""
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
             if storage(c,clock())["cottage"]:
                 return dict(ok=False,error="已拥有小屋")
-            if balance(c)<COTTAGE:
-                return dict(ok=False,error="花币不足",required=COTTAGE)
+            from . import festival
+            cost=festival.price(COTTAGE,festival.SHOP_FACTOR,clock())
+            if balance(c)<cost:
+                return dict(ok=False,error="花币不足",required=cost)
             c.execute("UPDATE warehouse SET cottage=1")
-            return dict(ok=True,balance=ledger(c,"purchase","花园小屋",-COTTAGE))
+            return dict(ok=True,balance=ledger(c,"purchase","花园小屋",-cost),cost=cost)
 
     @mcp.tool()
     def make_dried_bouquet(dried_ids: list[int], name: str) -> dict:

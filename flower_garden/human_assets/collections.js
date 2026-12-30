@@ -155,7 +155,8 @@ export async function market(g){
   const types=[['','全部'],['flower','鲜花'],['fungus','菌菇'],['honey','蜂蜜']];
   const panel=(kind,query='')=>g.show(solo?'单机行情':'世界市场','<div class="filters">'+types.map(([key,title])=>
     g.button(title,()=>panel(key,query),{current:kind===key})).join('')+'</div>'+
-    (solo?'':g.notice('联机价格范围为基价的55%至130%。'))+
+    (solo?'':g.notice('近7现实日活跃园丁 '+g.num(info.active_gardeners)+' 位 · 每种需求至少 '+
+      g.num(info.minimum_demand_capacity)+' 件。价格为基价的55%至130%，售出半数需求时为115%。'))+
     '<form class="row market-search"><input aria-label="搜索行情" placeholder="搜索行情" value="'+g.esc(query)+'"><button>搜索</button></form>'+
     '<div class="cards">'+(info.items.filter(p=>(!kind||p.item_id.startsWith(kind+':'))&&p.name.includes(query))
       .map(p=>card(g,p.name,'<small class="compact-price">'+g.num(p.market_price)+' 花币</small>'+
@@ -354,6 +355,11 @@ export function collections(g){
         artTile(g,work.title,(index+1)+'/'+works.length+(mounted.has(work.id)?' · 已装裱':''),'data-art="'+work.id+'"',()=>artwork(g,work))
       ).join('')+'</div></div>';
     }).join('')+'</section>';
+  const hybrids=d.collection.achievements.hybrids;
+  const hybridBook='<details class="panel"><summary>杂交图鉴 · '+hybrids.length+' 株已开花</summary><div class="cards">'+
+    hybrids.map(item=>card(g,item.name,g.notice([item.color,item.form,item.scent,'F1 不可育'].join(' · '))+
+      (item.breeding?g.notice('父株 '+item.breeding.father_id+' · 母株 '+item.breeding.mother_id):''))).join('')+
+    (hybrids.length?'':g.notice('杂交后代首次开花时会在这里解锁。'))+'</div></details>';
   const books=Object.entries(collectionNames).map(([key,title])=>{
     const book=d.collection[key];if(!book)return '';
     return '<details class="panel"><summary>'+g.esc(title)+' · '+book.unlocked+' / '+book.total+'</summary><div class="cards">'+
@@ -367,5 +373,5 @@ export function collections(g){
       (d.warehouse.cottage?g.button(s.displayed?'撤下陈列':'在小屋陈列',()=>g.simple('干花束陈列',
         'display_keepsake',{keepsake_id:s.id,displayed:!s.displayed})):'')
     )).join('')+'</div></details>';
-  return '<div class="row spread"><h2 class="section-title">收藏</h2>'+g.button('成就与徽章',()=>badges(g))+'</div>'+art+kept+books;
+  return '<div class="row spread"><h2 class="section-title">收藏</h2>'+g.button('成就与徽章',()=>badges(g))+'</div>'+art+kept+hybridBook+books;
 }

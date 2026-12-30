@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import discovery, fungi
+from . import breeding, discovery, fungi
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,8 @@ ACHIEVEMENTS = {
     "drip": Achievement("技术", "滴水不漏", "首次建成滴灌系统", "bronze", 1),
     "honey_first": Achievement("技术", "养蜂人", "首次成功收获蜂蜜", "bronze", 1),
     "honey_100": Achievement("技术", "蜜蜂大户", "累计收获 100 份蜂蜜", "gold", 100),
-    "hybrid": Achievement("技术", "生命奇迹", "首次成功杂交育种", "silver", 1),
+    "hybrid": Achievement("技术", "生命奇迹", "首次采收杂交种子", "silver", 1),
+    "first_cultivar": Achievement("技术", "首育园丁", "首次在全服登记册确认一个新品种", "gold", 1, True),
     "clone": Achievement("技术", "克隆大师", "累计成功繁殖 100 株植物", "gold", 100),
     "water_100": Achievement("社交", "好邻居", "为好友浇水 100 次", "silver", 100, True),
     "feed_100": Achievement("社交", "蜂群保姆", "帮好友喂蜂 30 次", "gold", 30, True),
@@ -158,7 +159,7 @@ def garden_progress(db, now):
         "revive_first": revivals, "revive_10": revivals,
         "drip": db.execute("SELECT count(*) FROM pot_drips").fetchone()[0],
         "honey_first": honey, "honey_100": honey,
-        "hybrid": db.execute("SELECT count(*) FROM cultivars WHERE parent_b IS NOT NULL").fetchone()[0],
+        "hybrid": breeding.successful_breedings(db),
         "clone": propagations, "four_seasons": int(now >= anniversary(start, 1)),
         "dead_100": deaths, "bankrupt": int(coins == 0 or trough == 0),
         "frugal": max(0, frugal),

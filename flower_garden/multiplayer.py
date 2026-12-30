@@ -37,7 +37,7 @@ from . import achievements, dashboard, db, discovery, engine, server as solo, st
 from . import announcements, push
 from . import fungi, gallery, gifts, market as pricing
 from .fungi_catalog import FUNGI
-from . import guide, release
+from . import aid, guide, pro_breeding, release
 from .growth import illustration as plant_illustration
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
@@ -162,7 +162,7 @@ class World:
         self.registration_key = registration_key
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as c:
-            c.executescript(SCHEMA+push.SCHEMA)
+            c.executescript(SCHEMA+push.SCHEMA+pro_breeding.REGISTRY_SCHEMA+pro_breeding.MARKET_SCHEMA+aid.ACCOUNT_SCHEMA)
             c.execute('BEGIN IMMEDIATE')
             c.execute("""UPDATE guestbook_board SET pinned=0 WHERE pinned=1 AND message_id NOT IN (
                 SELECT MAX(b.message_id) FROM guestbook_board b JOIN guestbook g ON g.id=b.message_id
@@ -191,6 +191,8 @@ class World:
                 last=c.execute('SELECT last_game FROM world_monotonic WHERE id=1').fetchone()
                 if last:game=max(game,datetime.fromisoformat(last[0]))
                 c.execute('UPDATE world_clock SET real_anchor=?,game_anchor=?,speed=? WHERE id=1',(real.isoformat(),game.isoformat(),SPEED))
+            c.execute("INSERT OR IGNORE INTO world_aid_policy VALUES(1,?,?)",
+                      (real.isoformat(),self._read_clock(c,real).isoformat()))
 
     def _connect(self):
         c=sqlite3.connect(self.path, timeout=30)
@@ -302,7 +304,8 @@ class World:
         d=engine.WORLD_DEMAND.set(lambda item:pricing.demand(item,active,world=True))
         m=engine.WORLD_SALES.set(lambda item:self._count(c,now,item))
         try:
-            with db.using_database(path):
+            player=int(path.stem) if path.stem.isdecimal() else 0
+            with db.using_database(path),pro_breeding.using_world(c,player),aid.using_account(c,player):
                 yield
         finally:
             engine.WORLD_SALES.reset(m)
@@ -317,6 +320,9 @@ class World:
         path.write_bytes(zlib.decompress(data))
         with self._using(c,now,path):
             db.init_db() # additive migrations; foreign flowers excluded from discovery backfill
+            cutoff=c.execute("SELECT game_at FROM world_aid_policy WHERE id=1").fetchone()[0]
+            with db.connect() as local:
+                aid.mark_upgrade(local,engine.parse_dt(cutoff))
         return path
 
     @contextmanager
@@ -325,8 +331,13 @@ class World:
         path = Path(folder) / "solo.sqlite3"
         if row:
             path.write_bytes(zlib.decompress(row["save"]))
-        with db.using_database(path):
+        with db.using_database(path),aid.using_account(c,pid):
             db.init_db()
+            cutoff=engine.parse_dt(c.execute("SELECT real_at FROM world_aid_policy WHERE id=1").fetchone()[0])
+            with db.connect() as local:
+                clock=(local.execute("SELECT * FROM garden_clock WHERE id=1").fetchone()
+                       if local.execute("SELECT 1 FROM sqlite_master WHERE name='garden_clock'").fetchone() else None)
+                aid.mark_upgrade(local,engine.clock_at(clock,cutoff))
             yield path
 
     def render_dashboard(self, token, *, browser=False, private=False, passive=False):
@@ -393,7 +404,10 @@ class World:
             out.row_factory = sqlite3.Row
             scope = "solo" if private else "world"
             now = engine.now_utc() if private else self._read_clock(c)
-            self._award_achievements(c, pid, scope, achievements.garden_progress(out, now))
+            progress=achievements.garden_progress(out,now)
+            if not private:
+                progress["first_cultivar"]=pro_breeding.discovery_count(c,pid)
+            self._award_achievements(c,pid,scope,progress)
             self._award_badges(c, pid, discovery.summary(out), private=private)
             if private:
                 c.execute("INSERT INTO solo_balconies VALUES(?,?) ON CONFLICT(player_id) "
@@ -466,6 +480,7 @@ class World:
                 book = discovery.summary(local)
                 world_progress = achievements.garden_progress(local, world_now)
             world_progress.update(achievements.social_progress(c, pid))
+            world_progress["first_cultivar"]=pro_breeding.discovery_count(c,pid)
             world_progress["login_365"] = self._activity_days(c, pid, "world")
             with self._solo_snapshot(c, pid, folder) as solo_path, closing(sqlite3.connect(solo_path)) as local:
                 local.row_factory = sqlite3.Row
@@ -555,6 +570,9 @@ class World:
                 ref=local.execute("SELECT max(id) FROM transactions WHERE kind='fungus_sale'").fetchone()[0]
                 c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
                           (pid,'fungus',ref,'fungus:'+result['species_id'],result['quantity'],now.isoformat()))
+            if tool_name=='sell_fresh_flower' and isinstance(result,dict) and result.get('ok'):
+                c.execute('INSERT OR IGNORE INTO market_sales(seller,source,ref,item,qty,sold_at) VALUES(?,?,?,?,?,?)',
+                          (pid,'flower',result['flower_id'],'flower:'+result['species_id'],1,now.isoformat()))
 
     def register(self,name,registration_key=None):
         if self.registration_key is not None:
@@ -869,6 +887,7 @@ class World:
                 "world_pin_message": self.pin_message, "world_set_message_visibility": self.set_message_visibility,
                 "world_market": self.market, "world_golden_bell": self.golden_bell, "world_ring_bell": self.ring_bell, "world_bell_message": self.bell_message, "world_gallery": self.public_gallery,
                 "world_mist_fungus_friend": self.help_fungus,
+                "world_seed_market": self.seed_market,
             }
             tool = mcp._tool_manager.get_tool(action)
             fields = tool.fn_metadata.arg_model.model_fields
@@ -898,9 +917,6 @@ class World:
         require(action not in {'purchase_market_report','get_market_prices'},'联机行情在 world_market 免费查看，不需要付费购买报告')
         tool, values = self._tool_arguments(action, args)
         if action=='get_game_speed':return world_result(now,self._speed(c))
-        if action=='cross_flowers':
-            with db.connect() as local:
-                require(not local.execute('SELECT 1 FROM flowers f JOIN received_flower_origins g ON f.plant_id=g.plant_id WHERE f.id IN (?,?)',(values['first_id'],values['second_id'])).fetchone(),'收到的花只作鲜花或纪念，不能当作亲手育种材料')
         return tool.fn(**values)
 
     def _tool_arguments(self, action, args):
@@ -1140,7 +1156,7 @@ class World:
                 friends.append(item)
             return dict(ok=True,friends=friends)
 
-    def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id,*,status="inventory"):
+    def _receive(self,local,now,flower,traits,source_name,sender_name,kind,source_id,*,status="inventory",multiplier=1.0):
         # A dead, uprooted archival parent retains exact traits for ordinary flower
         # tools. It is not a growable plant, visible pot, or discovered cultivar.
         if status == "inventory":
@@ -1149,9 +1165,91 @@ class World:
         pid=local.execute("INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,alive,uprooted,stage) VALUES(?,?,?,?,0,1,'dead')",(flower['species_id'],HIDDEN_POT,flower['harvested_at'],now.isoformat())).lastrowid
         local.execute('INSERT INTO cultivars VALUES(?,?,?,?,?,?,NULL,NULL)',(pid,SPECIES[flower['species_id']]['name'],*traits))
         local.execute('INSERT INTO received_flower_origins VALUES(?,?,?,?,?,?)',(pid,source_name,source_id,kind,sender_name,now.isoformat()))
-        fid=local.execute('INSERT INTO flowers(plant_id,species_id,harvested_at,score,freshness,status) VALUES(?,?,?,?,?,?)',
-                          (pid,flower['species_id'],flower['harvested_at'],flower['score'],flower['freshness'],status)).lastrowid
+        fid=local.execute('INSERT INTO flowers(plant_id,species_id,harvested_at,score,freshness,status,breeding_multiplier) VALUES(?,?,?,?,?,?,?)',
+                          (pid,flower['species_id'],flower['harvested_at'],flower['score'],flower['freshness'],status,multiplier)).lastrowid
         return dict(flower_id=fid,species_id=flower['species_id'],color=traits[0],score=fresh(flower,now)['score'],source_garden=source_name,from_garden=sender_name,discovery_unlocked=False)
+
+    def seed_market(self, token, command="browse", *, seed_id=None, listing_id=None, price=None,
+                    species_id="", color="", form="", scent="", sort="newest", offset=0, limit=20,
+                    request_id=None):
+        require(command in {"browse","mine","history","list","withdraw","buy"},"未知的种子市场操作")
+        require(sort in {"newest","price_asc","price_desc"},"未知的价格排序方式")
+        limit,offset=max(1,min(100,limit)),max(0,offset)
+        with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
+            actor=self._actor(c,token)["id"]
+            if command in {"browse","mine","history"}:
+                ordering={"newest":"m.id DESC","price_asc":"m.price ASC,m.id DESC",
+                          "price_desc":"m.price DESC,m.id DESC"}[sort]
+                rows=c.execute(f"""SELECT m.* FROM hybrid_seed_market m
+                    JOIN cultivar_registry r ON r.id=m.cultivar_id JOIN players p ON p.id=m.seller
+                    WHERE ((?='browse' AND m.status='listed' AND p.account_state='active')
+                        OR (?='mine' AND m.seller=? AND m.status='listed')
+                        OR (?='history' AND m.status='sold' AND (m.seller=? OR m.buyer=?)))
+                    AND (?='' OR r.species_id=?) AND (?='' OR r.color=?)
+                    AND (?='' OR r.form=?) AND (?='' OR r.scent=?)
+                    ORDER BY {ordering} LIMIT ? OFFSET ?""",
+                    (command,command,actor,command,actor,actor,species_id,species_id,
+                     color,color,form,form,scent,scent,limit+1,offset)).fetchall()
+                return {"ok":True,"items":[pro_breeding.market_entry(c,row,actor) for row in rows[:limit]],
+                        "next_offset":offset+limit if len(rows)>limit else None}
+
+            def transact():
+                if command=="list":
+                    require(price is not None and math.isfinite(price) and round(price,2)>0
+                            and price*100<2**53,"请填写可按分结算的正数价格")
+                    path=self._load(c,now,actor,folder)
+                    with self._using(c,now,path),db.connect() as local:
+                        row=local.execute("""SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL
+                            AND transferred=0 AND listing_id IS NULL AND cultivar_id IS NOT NULL""",(seed_id,)).fetchone()
+                        require(row is not None,"仅可上架已经检测、尚未播种且未上架的杂交种子")
+                        origin=pro_breeding.seed_origin(local,row)
+                        key=c.execute("""INSERT INTO hybrid_seed_market(seller,seed_id,cultivar_id,
+                            price,traits,origin,listed_at) VALUES(?,?,?,?,?,?,?)""",
+                            (actor,seed_id,row["cultivar_id"],round(price,2),row["traits"],json_safe(origin),now.isoformat())).lastrowid
+                        local.execute("UPDATE hybrid_seeds SET listing_id=? WHERE id=?",(key,seed_id))
+                    self._save(c,actor,path)
+                    return {"ok":True,"listing_id":key}
+                row=c.execute("SELECT * FROM hybrid_seed_market WHERE id=? AND status='listed'",(listing_id,)).fetchone()
+                require(row is not None,"上架记录不存在或已结束")
+                seller=row["seller"]
+                if command=="withdraw":
+                    require(seller==actor,"只有卖家可以撤回")
+                    path=self._load(c,now,seller,folder)
+                    with self._using(c,now,path),db.connect() as local:
+                        local.execute("UPDATE hybrid_seeds SET listing_id=NULL WHERE id=? AND listing_id=?",
+                                      (row["seed_id"],listing_id))
+                    self._save(c,seller,path)
+                    c.execute("UPDATE hybrid_seed_market SET status='withdrawn',closed_at=? WHERE id=?",
+                              (now.isoformat(),listing_id))
+                    return {"ok":True,"listing_id":listing_id}
+                require(seller!=actor,"不能购买自己上架的种子")
+                self._target(c,seller,actor)
+                destination=self._load(c,now,actor,folder)
+                source=self._load(c,now,seller,folder)
+                fee=round(row["price"]*.05,2)
+                proceeds=round(row["price"]-fee,2)
+                with self._using(c,now,destination),db.connect() as local:
+                    storage.settle(local,now,solo.ledger)
+                    require(solo.balance(local)>=row["price"],"花币不足")
+                    coins=solo.ledger(local,"seed_purchase",f"购买杂交种子 · 市场 #{listing_id}",-row["price"])
+                    received=local.execute("INSERT INTO hybrid_seeds(traits,origin,cultivar_id) VALUES(?,?,?)",
+                        (row["traits"],row["origin"],row["cultivar_id"])).lastrowid
+                with self._using(c,now,source),db.connect() as local:
+                    changed=local.execute("""UPDATE hybrid_seeds SET transferred=1,listing_id=NULL
+                        WHERE id=? AND listing_id=? AND plant_id IS NULL AND transferred=0""",
+                        (row["seed_id"],listing_id)).rowcount
+                    require(changed==1,"种子已不可交易")
+                    solo.ledger(local,"seed_sale",f"出售杂交种子 · 市场 #{listing_id}",row["price"])
+                    if fee:
+                        solo.ledger(local,"seed_market_fee",f"种子市场手续费 · #{listing_id}",-fee)
+                self._save(c,actor,destination)
+                self._save(c,seller,source)
+                c.execute("UPDATE hybrid_seed_market SET status='sold',buyer=?,fee=?,closed_at=? WHERE id=?",
+                          (actor,fee,now.isoformat(),listing_id))
+                return {"ok":True,"seed_id":received,"balance":coins,"seller_proceeds":proceeds,
+                        "fee":fee,"price":row["price"],"listing_id":listing_id}
+
+            return self._once(c,actor,request_id,json_safe(["seed_market",command,seed_id,listing_id,price]),transact)
 
     def transfer_flower(self,token,target_id,kind,flower_id=None,plant_id=None,request_id=None,note=""):
         require(kind in ('gift','steal'),'无效转移方式')
@@ -1188,10 +1286,11 @@ class World:
                         local.execute('UPDATE plants SET flower_count=flower_count-1 WHERE id=?',(plant_id,))
                         flower=dict(local.execute('SELECT * FROM flowers WHERE id=?',(fid,)).fetchone())
                     traits=genes(local,flower['plant_id']);origin=local.execute('SELECT * FROM received_flower_origins WHERE plant_id=?',(flower['plant_id'],)).fetchone()
+                    multiplier=solo.breeding.flower_multiplier(local,flower)
                     source_name=origin['source_garden'] if origin else sender['name'];source_id=origin['source_flower_id'] if origin else flower['id']
                 with self._using(c,now,dst),db.connect() as local:
                     storage.settle(local,now,solo.ledger)
-                    result=self._receive(local,now,flower,traits,source_name,sender['name'],kind,source_id)
+                    result=self._receive(local,now,flower,traits,source_name,sender['name'],kind,source_id,multiplier=multiplier)
                 with self._using(c,now,dst):self._record_sales(c,now,recipient['id'])
                 self._save(c,sender['id'],src);self._save(c,recipient['id'],dst)
                 if note:
@@ -1270,7 +1369,8 @@ class World:
             origin=src.execute("SELECT * FROM received_flower_origins WHERE plant_id=?",(stem["plant_id"],)).fetchone()
             flower=self._receive(dst,now,stem,traits,origin["source_garden"] if origin else sender,sender,
                                  "gift",origin["source_flower_id"] if origin else stem["id"],
-                                 status="in_bouquet" if fresh_bouquet else "dried")["flower_id"]
+                                 status="in_bouquet" if fresh_bouquet else "dried",
+                                 multiplier=solo.breeding.flower_multiplier(src,stem))["flower_id"]
             if fresh_bouquet:
                 dst.execute("INSERT INTO bouquet_flowers VALUES(?,?)",(received,flower))
                 dst.execute("UPDATE flowers SET bouquet_id=? WHERE id=?",(received,flower))
@@ -1733,6 +1833,7 @@ class World:
             active=self._market_active(c)
             items=pricing.rows(lambda item:self._count(c,now,item),active,legacy_count=lambda item:self._count(c,now,item,7))
             return dict(ok=True,window_flower_days=pricing.WORLD_WINDOW_DAYS,minimum_multiplier=.55,maximum_multiplier=1+pricing.WORLD_PREMIUM,
+                        demand_factor=pricing.WORLD_DEMAND_FACTOR,minimum_demand_capacity=pricing.WORLD_MINIMUM_DEMAND,
                         active_gardeners=active,items=items,calendar=world_result(now,self._speed(c)))
 
 
@@ -1836,7 +1937,9 @@ def world_gardens(limit:int=30,offset:int=0)->dict:
 @mcp.tool()
 def world_actions(query:str='',limit:int=35,offset:int=0,balcony:Literal["world","solo"]="world")->dict:
     """查找园艺指令。默认联机；balcony=solo 查询单机指令，包括调整倍速。"""
-    excluded = ("set_game_speed", "configure_balcony", "purchase_market_report", "get_market_prices") if balcony == "world" else ()
+    excluded = ("cross_flowers",)
+    if balcony=="world":
+        excluded += ("set_game_speed","configure_balcony","purchase_market_report","get_market_prices")
     term = query.casefold()
     matching = set()
     for product in solo.shop_catalog():
@@ -1862,6 +1965,18 @@ def solo_call(player_key: str, action: str, args: dict | None = None, request_id
 def world_visit(player_key:str,target_id:str|int)->dict:
     """串门并记录来访。陌生人也可观赏，互为好友可查看菌箱基质水分与能否帮忙补水。"""
     return response(world().visit,player_key,target_id)
+
+
+@mcp.tool()
+def world_seed_market(player_key: str, command: str = "browse", seed_id: int | None = None,
+                      listing_id: int | None = None, price: float | None = None,
+                      species_id: str = "", color: str = "", form: str = "", scent: str = "",
+                      sort: str = "newest", offset: int = 0, limit: int = 20,
+                      request_id: str | None = None) -> dict:
+    """联机种子市场。browse 浏览、mine 我的上架、history 我的成交、list 上架、withdraw 撤回、buy 购买。成交手续费5%。"""
+    return response(world().seed_market,player_key,command,seed_id=seed_id,listing_id=listing_id,
+                    price=price,species_id=species_id,color=color,form=form,scent=scent,sort=sort,
+                    offset=offset,limit=limit,request_id=request_id)
 
 @mcp.tool()
 def world_friend(player_key:str,target_id:str|int,action:str='request')->dict:
@@ -1971,7 +2086,7 @@ def world_bell_message(player_key:str,body:str,request_id:str|None=None)->dict:
 
 @mcp.tool()
 def world_market()->dict:
-    """联机鲜花、菌菇、蜂蜜行情。定价采用 sold_last_15_days，价格范围55%至130%；sold_last_7_days 保留原7日销量供旧客户端使用。"""
+    """联机行情按近15花历日成交量定价。需求系数0.25，每种至少18件；低于需求时从130%线性降至100%，超出需求后逐步降至55%。sold_last_7_days 为兼容字段。"""
     return world().market()
 
 
@@ -1993,6 +2108,7 @@ SOCIAL_ACTIONS = (
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
     "world_delete_message", "world_message_board", "world_reply_message", "world_pin_message", "world_set_message_visibility",
     "world_market", "world_golden_bell", "world_ring_bell", "world_bell_message", "world_gallery", "world_mist_fungus_friend",
+    "world_seed_market",
 )
 
 
