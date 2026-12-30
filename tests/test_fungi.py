@@ -210,13 +210,17 @@ def test_isolated_modes_friendly_care_and_legacy_backfill(tmp_path):
     box = world.call(alice,"create_fungus_box",{"x_cm":0,"y_cm":0})["box_id"]
     world.call(alice,"buy_item",{"item_id":"fungus_bag_glow_mycena"})
     assert world.call(alice,"load_fungus_bag",{"box_id":box,"species_id":"glow_mycena"})["ok"]
+    assert "moisture" not in world.visit(bob,"0000")["fungi"][0]
     world.friendship(bob,"0000")
     world.friendship(alice,"0001","accept")
+    before = world.visit(bob,"0000")["fungi"][0]
+    assert before["moisture"] == 62 and before["can_mist"]
     assert world.help_fungus(bob,"0000",box)["moisture"] == 70
     with pytest.raises(multiplayer.WorldError):
         world.help_fungus(bob,"0000",box)
     public = world.visit(bob,"0000")["fungi"][0]
     assert public["name"] == "夜光小菇" and "devices" not in public
+    assert public["moisture"] == 70 and public["misted_today"] and not public["can_mist"]
     assert world.solo_call(alice,"get_fungus_box")["boxes"] == []
     showcase = world.public_gallery("0000", include_all_svg=True)
     assert "夜光小菇" in dashboard.render_public_gallery(showcase)

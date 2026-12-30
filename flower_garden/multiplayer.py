@@ -276,9 +276,12 @@ class World:
         require(row['id']!=actor_id,'请选择其他园丁')
         return row
 
-    def _require_friend(self,c,pid,target_id):
+    def _friendship(self,c,pid,target_id):
         a,b=sorted((pid,target_id))
-        require(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone(),'仅互为好友才能进行此操作')
+        return bool(c.execute('SELECT 1 FROM friendships WHERE a=? AND b=? AND accepted=1',(a,b)).fetchone())
+
+    def _require_friend(self,c,pid,target_id):
+        require(self._friendship(c,pid,target_id),'仅互为好友才能进行此操作')
 
     def _count(self,c,now,item,days=pricing.WORLD_WINDOW_DAYS):
         return c.execute("SELECT COALESCE(SUM(qty),0) FROM market_sales WHERE seller IN (SELECT id FROM players WHERE account_state='active') AND item=? AND sold_at>? AND sold_at<=?",(item,(now-timedelta(days=days)).isoformat(),now.isoformat())).fetchone()[0]
@@ -999,7 +1002,15 @@ class World:
                                 for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
                         hive=bees.status(local,now)
                         works=gallery.frames(local, public=True)
-                        cultures=fungi.boxes(local,now,public=True)
+                        friend=self._friendship(c,a["id"],target_id)
+                        cultures=fungi.boxes(local,now,public=True,friend_care=friend)
+                        if friend:
+                            misted={row[0] for row in c.execute("""SELECT ref FROM social_log WHERE actor=? AND target=?
+                                AND day=? AND kind='fungus_help'""",(a["id"],target_id,now.astimezone(CN).date().isoformat()))}
+                            for culture in cultures:
+                                if "moisture" in culture:
+                                    culture["misted_today"]=culture["box_id"] in misted
+                                    culture["can_mist"]=culture["can_mist"] and not culture["misted_today"]
                         from .human_game import layout
                         plan = layout(local, public=True) if isinstance(token, HumanSession) else None
                         if plan is not None:
@@ -1014,13 +1025,11 @@ class World:
                 restrictions = {}
                 if plan is not None:
                     today = now.astimezone(CN).date().isoformat()
-                    friend = c.execute("SELECT accepted FROM friendships WHERE a=? AND b=?",
-                                       tuple(sorted((a["id"],target_id)))).fetchone()
                     history = c.execute(
                         "SELECT kind,ref,target FROM social_log WHERE actor=? AND day=? AND kind IN ('water','fungus_help','steal')",
                         (a["id"],today),
                     ).fetchall()
-                    restrictions = {"friend":bool(friend and friend["accepted"]),
+                    restrictions = {"friend":friend,
                                     "watered":[row["ref"] for row in history if row["kind"]=="water" and row["target"]==target_id],
                                     "misted":[row["ref"] for row in history if row["kind"]=="fungus_help" and row["target"]==target_id],
                                     "already_picked":self._theft_on_cooldown(c,now,a,"steal"),
@@ -1070,8 +1079,8 @@ class World:
                     require(bag and bag["stage"] in fungi.GROWTH, "此箱没有正在生长的菌包")
                     box = local.execute("SELECT moisture FROM fungus_boxes WHERE id=? AND stored=0",(box_id,)).fetchone()
                     require(box is not None, "培养箱已收纳")
-                    require(box["moisture"]<72, "基质水分充足")
-                    moisture = fungi.mist(local,box_id,8,72)
+                    require(box["moisture"]<fungi.FRIEND_MIST_CEILING, "基质水分充足")
+                    moisture = fungi.mist(local,box_id,fungi.FRIEND_MIST_POINTS,fungi.FRIEND_MIST_CEILING)
                 self._save(c,target,path)
                 detail = {"box_id":box_id,"moisture":moisture}
                 self._log(c,now,actor,target,"fungus_help",box_id,detail)
@@ -1851,7 +1860,7 @@ def solo_call(player_key: str, action: str, args: dict | None = None, request_id
 
 @mcp.tool()
 def world_visit(player_key:str,target_id:str|int)->dict:
-    """串门：支持四位编号字符串或昵称，记录来访；陌生人也可观看。"""
+    """串门并记录来访。陌生人也可观赏，互为好友可查看菌箱基质水分与能否帮忙补水。"""
     return response(world().visit,player_key,target_id)
 
 @mcp.tool()

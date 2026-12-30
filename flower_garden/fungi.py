@@ -51,6 +51,8 @@ STAGES = {**GROWTH_STAGES,"ripe":"成熟",
 TERMINAL = {"spent","contaminated"}
 DISPLAY = {"fruiting","ripe","spores","decay"}
 GROWTH = tuple(GROWTH_STAGES)
+FRIEND_MIST_CEILING = 72
+FRIEND_MIST_POINTS = 8
 STOCK_HOURS = 48
 SETTINGS = {"temperature": (5,35), "humidity": (30,98), "air": (0,1), "light": (0,1)}
 FORMS = {0:"双头菇", 1:"巨型菇", 2:"群生菇"}
@@ -259,12 +261,16 @@ def add_harvest(c, bag, now, quantity, quality):
                                      bag["cap_mm"],bag["stem_mm"],bag["form"],bag["glow"])).lastrowid
 
 
-def boxes(conn, now, *, public=False, box_id=None, stored=False):
+def boxes(conn, now, *, public=False, box_id=None, stored=False, friend_care=False):
     result = []
     for box in conn.execute("SELECT * FROM fungus_boxes WHERE stored=? AND (? IS NULL OR id=?) ORDER BY id",
                             (int(stored),box_id,box_id)):
         row = {"box_id":box["id"],"x_cm":box["x"],"y_cm":box["y"],"stage":"empty","stage_label":"空箱"}
         bag = last_bag(conn,box["id"])
+        if friend_care and bag:
+            row.update(moisture=round(box["moisture"],2),
+                       can_mist=bag["stage"] in GROWTH and box["moisture"]<FRIEND_MIST_CEILING,
+                       friend_mist_ceiling=FRIEND_MIST_CEILING)
         if bag:
             spec = FUNGI[bag["species"]]
             row.update(species=bag["species"],name=spec.name,stage=bag["stage"],stage_label=STAGES[bag["stage"]],batch=bag["batch"])

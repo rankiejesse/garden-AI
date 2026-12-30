@@ -151,7 +151,11 @@ async function perform(action,args,request=nonce(),onSuccess) {
         if(box)box.harvestable=Math.max(0,box.harvestable-1);
         visit.interaction.already_picked_fungus=true;
       }
-      if(action==='world_mist_fungus_friend')visit.interaction.misted.push(args.box_id);
+      if(action==='world_mist_fungus_friend'){
+        visit.interaction.misted.push(args.box_id);
+        const box=visit.fungi.find(row=>row.box_id===args.box_id);
+        if(box)Object.assign(box,{moisture:result.moisture,can_mist:false,misted_today:true});
+      }
       if(action==='world_feed_friend')visit.bee_sugar_feed_capacity=result.sugar_feed_capacity;
     }
     try{await refresh();}

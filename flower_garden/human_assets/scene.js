@@ -157,7 +157,13 @@ function visitorObject(g,d,object){
   }else if(object.type==='fungus'){
     const box=d.fungi.find(item=>item.box_id===object.id);
     const active=['mycelium','primordia','fruiting'].includes(box?.stage);
-    g.show(box?.name||'菌菇培养箱',g.notice(box?.stage_label||'空箱')+g.button(limits.misted?.includes(object.id)?'今天已补过水':'帮忙补水',()=>g.simple('帮忙补水','world_mist_fungus_friend',{target_id,box_id:object.id},{note:'每个培养箱每天最多帮忙一次。'}),{disabled:!friends||!active||limits.misted?.includes(object.id)})+
+    const moisture=box?.moisture;
+    const caption=box?.misted_today?'今天已补过水':active&&moisture!==undefined&&!box.can_mist?'水分充足':'帮忙补水';
+    g.show(box?.name||'菌菇培养箱',g.notice(box?.stage_label||'空箱')+
+      (moisture===undefined?'':g.notice('基质水分 '+g.num(moisture)+'%'))+
+      g.button(caption,()=>g.simple('帮忙补水','world_mist_fungus_friend',{target_id,box_id:object.id},
+        {note:'当前基质水分 '+g.num(moisture)+'%，帮忙补水最多补至 '+g.num(box.friend_mist_ceiling)+'%。每个培养箱每天最多帮忙一次。',
+         onSuccess:()=>visitorObject(g,d,object)}),{disabled:!friends||!box?.can_mist})+
       g.button(limits.already_picked_fungus?'摘菌冷却中':'摘一个菌菇',()=>g.simple('摘一个菌菇','world_steal_fungus',{target_id,box_id:object.id},{confirm:'确认摘菌',note:'每两花历日可摘一个菌菇，和摘花分别计次。'}),{disabled:!friends||!box?.harvestable||limits.already_picked_fungus})+
       (!friends?g.notice('成为好友后可以互助。'):''));
   }else{
