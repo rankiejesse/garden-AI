@@ -6,6 +6,7 @@ const root = document.querySelector('#garden');
 const mode = root.dataset.mode;
 const profile = root.dataset.profile;
 const proof = root.dataset.proof;
+const readonly = root.dataset.kind === 'ai';
 const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const num = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(value);
 const state = {data:null, filterScroll:{}, pageScroll:{}, tab:'balcony', shopGroup:'', shopLifecycle:'all', shopQuery:'', bagGroup:'goods', neighbors:{offset:0,q:'',relationship:'all'}, visit:null};
@@ -169,6 +170,7 @@ async function perform(action,args,request=nonce(),onSuccess) {
   return result;
 }
 function form(title, html, action, convert, options={}) {
+  if(readonly && !['set_game_speed','equip_badges'].includes(action))return show(title,notice('AI 园丁请通过 MCP 执行这项操作。'));
   let request=nonce();
   show(title,'<form class="stack">'+html+'<div class="feedback" role="alert"></div><div class="row"><button class="primary" type="submit">'+
     esc(options.submit||title)+'</button></div></form>', sheet=>{
@@ -263,7 +265,7 @@ async function openHandbook(control,topicId){
       });
   } finally {control.disabled=false;}
 }
-const game={state,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,openHandbook,
+const game={state,readonly,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,openHandbook,
   go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();},
   update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
 async function render(stillIdle){
@@ -282,12 +284,22 @@ async function renderPage(stillIdle){
   callbacks=new Map();
   const nextPage=state.visit?"visit-"+state.visit.player_id:state.tab;
   const pending=d.pending_friend_requests||0;
+  const unread=(d.unread||0)+pending;
+  const notification='<a class="top-notification" href="/notifications" aria-label="通知'+
+    (unread?'，'+num(unread)+' 条未读或待处理':'')+'">通知'+
+    (unread?'<span class="count-badge" aria-hidden="true">'+(unread>99?'99+':num(unread))+'</span>':'')+'</a>';
+  const bellControl=button('黄金钟',async control=>{
+    await bell();
+    state.data.bell_chat_unread=false;
+    state.data.bell_events_unread=false;
+    control.querySelector('.push-dot')?.remove();
+  });
   const nav=availableTabs.map(([key,icon,title])=>'<button data-call="'+id(()=>game.go(key))+'" '+(state.tab===key?'aria-current="page"':'')+'><span class="tab-icon" aria-hidden="true">'+icon+'</span>'+title+
     (key==='neighbors'&&pending?' <small>待处理 '+num(pending)+'</small>':'')+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
   if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('杂交育种',()=>breedingPanel(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+
-    (mode==='world'?button('留言板',()=>messageBoard(game)):'')+'</div>'+galleryStrip(game);
+    (mode==='world'&&!readonly?button('留言板',()=>messageBoard(game)):'')+'</div>'+galleryStrip(game);
   if(state.tab==='shop')body=shop(game);
   if(state.tab==='bag')body=bag(game);
   if(state.tab==='neighbors')body=await neighbors(game);
@@ -304,13 +316,15 @@ async function renderPage(stillIdle){
   const socialCounts = d.social_counts ? '<small class="social-counts">全服园丁 '+num(d.social_counts.gardeners)+' 位 · 好友 '+num(d.social_counts.friends)+' 位</small>' : '';
   const rentNotice = d.facility.rent_reminder ? '花房欠租已达 '+d.facility.rent_reminder+' 花历日，剩 '+num(d.facility.remaining_flower_days)+' 花历日。' :
     d.facility.terminated_at ? '花房租约已结束，欠租 '+num(d.facility.rent_due)+' 花币。' : '';
-  root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+' · 人类</small>'+socialCounts+'</div><span class="wallet">花币 '+num(d.coins)+'</span></header>'+
+  root.innerHTML='<main class="shell"><header class="top"><div><h1>'+esc(d.profile.name)+'</h1><small>园丁 '+esc(d.profile.id)+(readonly?' · AI':' · 人类')+'</small>'+socialCounts+'</div><div class="top-tools">'+
+    '<span class="wallet">花币 '+num(d.coins)+'</span>'+notification+'</div></header>'+
     '<div class="mode row spread"><div><b>'+esc(d.season)+'</b> <small>'+esc(stamp)+'</small></div><div class="row">'+
-    link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/garden':'/garden?mode=solo')+
-    link('通知'+(pending?' · '+num(pending)+' 待处理':'')+(d.unread?' · '+num(d.unread)+' 未读':''),'/notifications')+
+    link(mode==='solo'?'去联机':'去单机',mode==='solo'?'/':'/solo')+
     button('园丁手册',openHandbook,{style:'compact-action'})+
     button(d.festival.active?'园丁节进行中':'园丁节',festivalDetails,{style:'compact-action'})+
-    newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+(mode==='world'?button('黄金钟',()=>bell()):button('行情',()=>market(game)))+'</div></div>'+
+    newFeatureButton('设置',()=>settings(),'settings')+button('流水',()=>transactions())+
+    (mode==='world'?((d.bell_chat_unread||d.bell_events_unread)?bellControl.replace('</button>','<span class="push-dot" aria-label="黄金钟有新动态"></span></button>'):bellControl):
+      button('行情',()=>market(game)))+'</div></div>'+
     (rentNotice?'<div class="row rent-notice"><small>'+esc(rentNotice)+'</small>'+button('查看租约',()=>assets(game),{style:'compact-action'})+'</div>':'')+
     '<small class="quiet-meta" data-sync-status></small><div id="view" class="stack">'+body+'</div></main><nav class="tabs" aria-label="游戏导航">'+nav+'</nav><dialog id="sheet"></dialog>';
   paintSync();
@@ -400,13 +414,13 @@ async function bell(before_id=null,history_before_id=null){
   const messages=data.messages.map(row=>notice(row.name+' #'+row.player_id+' · '+row.flower_date+'：'+row.body)).join('');
   const status=notice('世界 '+data.speed+' 倍 · 拨钟 '+data.price+' 花币')+
     notice('拨钟者 '+(data.gardener||'—')+' · 生效剩 '+minutes(data.active_seconds)+' · 冷却剩 '+minutes(data.cooldown_seconds));
-  show('黄金钟',status+button('拨钟',async()=>{const recent=before_id?(await api('act',{}, {action:'world_golden_bell',args:{},nonce:nonce()})).messages.map(row=>notice(row.name+'：'+row.body)).join(''):messages;return form('拨响黄金钟',status+
+  show('黄金钟',status+(readonly?'':button('拨钟',async()=>{const recent=before_id?(await api('act',{}, {action:'world_golden_bell',args:{},nonce:nonce()})).messages.map(row=>notice(row.name+'：'+row.body)).join(''):messages;return form('拨响黄金钟',status+
     notice('这会影响全服园丁。持续现实12小时，成功后全服冷却24小时。近期留言：')+recent+
     field('倍速',number('speed',5,1,10)),
     'world_ring_bell',v=>({speed:Number(v.speed),confirm:true}),{confirm:'确认拨钟并支付',onSuccess:()=>bell()});},
-    {disabled:!!data.cooldown_seconds})+
+    {disabled:!!data.cooldown_seconds}))+
     '<h3>钟下留言</h3>'+notice('留言只供交流，每现实24小时最多5条。')+messages+
-    button('写留言',()=>form('钟下留言',field('留言',textarea('body',300)),'world_bell_message',v=>({body:v.body}),{onSuccess:()=>bell()}))+
+    (readonly?'':button('写留言',()=>form('钟下留言',field('留言',textarea('body',300)),'world_bell_message',v=>({body:v.body}),{onSuccess:()=>bell()})))+
     (data.next_before_id?button('更早留言',()=>bell(data.next_before_id,history_before_id)):'')+
     '<h3>拨钟纪事</h3>'+data.history.map(row=>notice(row.flower_date+' · '+row.name+' · '+row.speed+' 倍')).join('')+
     (data.next_history_before_id?button('更早纪事',()=>bell(before_id,data.next_history_before_id)):''));
@@ -514,7 +528,9 @@ async function pushSettings(){
 }
 
 function settings(){
-  let body='<div class="row">'+link('切换账号','/accounts')+link('高级操作','/play?mode='+mode)+'</div>';
+  let body='<div class="row">'+link('切换账号','/accounts')+
+    (readonly?link('切换阳台界面','/garden-view?mode='+mode)+link('管理 MCP 链接','/link')+link('徽章','/badges'):
+      link('高级操作','/play?mode='+mode))+'</div>';
   if(mode==='solo'){
     const env=state.data.environment;
     const environment=()=>form('阳台环境',field('朝向',select('orientation',[['south','南'],['north','北'],['east','东'],['west','西']],env.orientation))+
@@ -523,10 +539,10 @@ function settings(){
         .map(([label,key,min,max,step])=>field(label,number(key,env[key],min,max,step))).join(''), 'configure_balcony',
       values=>Object.fromEntries(Object.entries(values).map(([key,value])=>[key,key==='orientation'?value:Number(value)])));
     body+='<p>时间：'+(state.data.speed?state.data.speed+' 倍':'暂停')+'</p><div class="row">'+[0,1,5,10].map(speed=>button(speed?speed+' 倍':'暂停',()=>simple('调整时间','set_game_speed',{speed}),{current:speed===state.data.speed})).join('')+
-      button('阳台环境',environment)+'</div>';
+      (readonly?'':button('阳台环境',environment))+'</div>';
   }
   show('设置',body+'<div class="row">'+newFeatureButton('浏览器推送',()=>pushSettings(),'push')+
-    (mode==='world'?button('留言板权限',()=>messageSettings(game)):'')+'</div>');
+    (mode==='world'&&!readonly?button('留言板权限',()=>messageSettings(game)):'')+'</div>');
 }
 root.addEventListener('click',async event=>{
   const closeButton=event.target.closest('[data-close]');
@@ -540,6 +556,7 @@ root.addEventListener('click',async event=>{
 });
 scheduleAutoRefresh();
 refresh().then(async()=>{
+  if(root.dataset.openPush)return pushSettings();
   if(!root.dataset.visit)return;
   try {await perform("world_visit",{target_id:root.dataset.visit});}
   catch(error){toast(error.message);}

@@ -48,6 +48,19 @@ export function renderScene(g, visitor=null){
       controls=controls.replace('>'+icon(object,targets)+'</button>',
         '><img alt="" src="data:image/svg+xml;base64,'+g.esc(culture.icon)+'"></button>');
     }
+    if(!visitor){
+      const occupants=targets.filter(plant=>plant.pot_id===object.id);
+      const crop=object.type==='pot' ? [
+        occupants.some(plant=>plant.alive&&plant.stage==='flowering'&&plant.flower_count>0)?'鲜花':'',
+        (d.breeding?.pods||[]).some(pod=>pod.status==='ripe'&&occupants.some(plant=>plant.id===pod.mother_id))?'杂交种子':'',
+      ].filter(Boolean).join('、') : culture?.harvestable>0?'菌菇':'';
+      if(crop){
+        const marker='harvest-'+object.type+'-'+object.id;
+        const hint='可采收'+crop;
+        controls=controls.replace('<button','<button aria-describedby="'+marker+'"').replace('</button>',
+          '<span id="'+marker+'" class="harvest-ready" title="'+g.esc(hint)+'"><span class="harvest-ready-text">'+g.esc(hint)+'</span><span aria-hidden="true">!</span></span></button>');
+      }
+    }
     return controls;
   }).join('');
   const zoom=g.button('放大',button=>{const plot=button.closest('.scene').querySelector('.plot');const k=Math.min(3,Number(plot.dataset.zoom||1)+.25);plot.dataset.zoom=k;plot.style.width=(100*k)+'%';})+
@@ -55,7 +68,7 @@ export function renderScene(g, visitor=null){
   const capacity = !visitor && d.balcony_expansion
     ? '<p class="subtle">使用面积 '+g.num(d.balcony_expansion.floor_area_m2)+' ㎡ · 承重 '+g.num(d.balcony_load.used_kg)+' / '+g.num(d.balcony_load.limit_kg)+' kg · 剩余 '+g.num(d.balcony_load.remaining_kg)+' kg</p>' : '';
   const empty=visitor&&!scene?g.notice('对方的阳台还没有摆放物品。'):'';
-  const build=visitor?'':g.button('摆放物品',()=>placementChooser(g),{style:'primary'});
+  const build=visitor||g.readonly?'':g.button('摆放物品',()=>placementChooser(g),{style:'primary'});
   const finalBlooms=targets.map(plant=>visitor?plant.final_bloom_note:plant.warnings?.find(warning=>warning.id==='final_bloom')?.message).filter(Boolean);
   const blooming=finalBlooms.filter(note=>note==='最后一次开花').length;
   const finished=finalBlooms.length-blooming;

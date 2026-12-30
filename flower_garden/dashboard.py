@@ -178,6 +178,7 @@ meter::-webkit-meter-optimum-value{background:#608956}
 .visitor-event time{margin-left:auto;color:var(--muted);font-size:.85rem}
 .visitor-detail{margin:4px 0 0;color:var(--muted);white-space:pre-wrap}
 .notice-dot{display:inline-block;width:.58em;height:.58em;margin-left:.32em;border-radius:50%;background:#c03736;vertical-align:.36em}
+.notice-count{display:inline-grid;place-items:center;min-width:1.15em;padding:0 .26em;margin-left:.3em;border-radius:1em;background:#af272e;color:white;font-size:.72em;font-weight:750}
 .announcement{border-color:#d6c088;background:#fcf5dc}
 .announcement summary small{margin-right:.5em;color:#76541e}
 .hero-link{position:absolute;top:12px;right:14px;color:#f8f1df;border:1px solid #ffffff55;
@@ -666,7 +667,7 @@ VISITOR_ACTIONS = {
 def visitor_detail(event):
     detail = event["detail"]
     kind = event["kind"]
-    if kind == "message":
+    if kind in ("message","message_reply"):
         return "留言已删除" if detail.get("deleted") else detail.get("body") or ""
     if kind == "golden_bell":
         return detail["body"]
@@ -845,7 +846,7 @@ def rent_line(facility):
 
 def render(c, *, player_name=None, player_id=None, browser=False, private_speed=None, player_kind=None,
            garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False,
-           social_counts=None, pending_friend_requests=0):
+           social_counts=None, pending_friend_requests=0, bell_chat_unread=False):
     c.row_factory = sqlite3.Row
     from .lifecycle import final_bloom_note
     from . import loads
@@ -887,7 +888,9 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     mode = "solo" if private_speed is not None else "world"
     play = f"/play?mode={mode}"
     account_links = (
-        '<a href="/accounts">切换账号</a>' + ("" if human else '<a href="/link">管理 MCP 链接</a>') +
+        '<a href="/accounts">切换账号</a>' + ("" if human else
+          f'<a href="/garden-view?mode={mode}">界面设置</a><a href="/garden?mode={mode}&amp;settings=push">浏览器推送</a>'
+          '<a href="/link">管理 MCP 链接</a>') +
         '<form method="post" action="/logout"><button>退出登录</button></form>'
     ) if browser else ""
     controls = (
@@ -902,15 +905,17 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
     if garden_time is not None:
         date_label = time_label or f"单机花历 {garden_time:%Y-%m-%d %H:%M}"
         clock = f'<time class="garden-time" datetime="{garden_time.isoformat()}">{escape(date_label)}</time>'
-    dot = '<span class="notice-dot" aria-hidden="true"></span>' if unread else ""
+    count=int(unread)+pending_friend_requests
+    dot = f'<span class="notice-count" aria-hidden="true">{count if count<=99 else "99+"}</span>' if count else ""
     pending_label = f' · {pending_friend_requests} 项待处理' if pending_friend_requests else ""
-    notice_label = f' aria-label="通知{pending_label}，有未读消息"' if unread else ""
+    notice_label = f' aria-label="通知{pending_label}，共{count}条未读或待处理"' if count else ""
     visitor_link = f'<a href="/notifications"{notice_label}>通知{pending_label}{dot}</a>' if browser else ""
     if visitor_events is not None:
         visitor_link += '<a href="#visitors">访客活动</a>'
     profile_links = f'<a href="/gardeners">园丁名录{pending_label}</a><a href="/badges">我的徽章</a>' if browser else ""
     if browser and private_speed is None:
-        profile_links += '<a href="/market">市场行情</a><a href="/golden-bell">黄金钟</a>'
+        bell_dot='<span class="notice-dot" role="img" aria-label="黄金钟有新动态"></span>' if bell_chat_unread else ""
+        profile_links += f'<a href="/market">市场行情</a><a href="/golden-bell">黄金钟{bell_dot}</a>'
     shop_url = "/shop?balcony=solo" if browser and private_speed is not None else "/shop"
     auto_refresh = f' data-dashboard-refresh="{refresh_url}"' if browser and not human else ""
     parts = [f"""<!doctype html><html lang="zh"><meta charset="utf-8">

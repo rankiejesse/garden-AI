@@ -89,7 +89,9 @@ def test_human_garden_live_data_actions_and_artwork(tmp_path):
         assert action("world_visit",{"target_id":received[0]["player_id"]}).json()["layout"]["objects"] == []
         client.cookies.set("garden_session",ai_session)
         assert client.get(url+"scene",headers=headers()).status_code == 403
-        assert client.get(url+"scene",headers=headers(current=ai_session)).status_code == 403
+        ai_scene=client.get(url+"scene",headers=headers(current=ai_session))
+        assert ai_scene.status_code==200
+        assert ai_scene.json()["profile"]["id"]!=person
 
 
 def test_human_fungus_production_cycle(tmp_path):

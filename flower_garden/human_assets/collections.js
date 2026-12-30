@@ -93,7 +93,8 @@ export async function neighbors(g){
   const people=directories.map(person=>card(g,person.name,presence(g,friendDetails.get(person.player_id))+'<small class="quiet-meta">'+g.esc('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
     ' · '+(person.player_id===d.profile.id?'自己':relationNames[relationMap.get(person.player_id)]||'非好友'))+'</small>'+
     (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
-    (person.player_id===d.profile.id?'':'<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+
+    (person.player_id===d.profile.id?'':g.readonly?g.link('欣赏画廊','/gallery/'+person.player_id):
+    '<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+
     actions(person)+'</div>'))).join('');
   const page=(key,title,opts={})=>g.button(title,()=>{g.state.neighbors.offset=key;return g.update();},opts);
   const current=Math.floor(g.state.neighbors.offset/20)+1;
@@ -114,9 +115,11 @@ export async function neighbors(g){
     g.show('随机推荐',card(g,who.name,g.notice('#'+who.player_id)+
       g.button('串门',()=>g.perform('world_visit',{target_id:who.player_id}))+actions(who)));
   };
-  return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+g.button('随机推荐',recommend)+'</div>'+
+  return '<div class="row spread"><h2 class="section-title">邻居</h2>'+g.link('访客簿','/visitors')+g.button('市场行情',()=>market(g))+
+    (g.readonly?'':g.button('随机推荐',recommend))+'</div>'+
     '<details '+(incoming.length?'open':'')+'><summary>好友申请 · '+incoming.length+'</summary><div class="cards">'+
-    (incoming.map(person=>card(g,person.name,'<small>#'+g.esc(person.player_id)+'</small><div class="row neighbor-actions">'+actions(person)+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
+    (incoming.map(person=>card(g,person.name,'<small>#'+g.esc(person.player_id)+'</small><div class="row neighbor-actions">'+
+      (g.readonly?g.notice('可通过 MCP 处理。'):actions(person))+'</div>')).join('')||g.notice('没有待处理的申请。'))+'</div></details>'+
     '<form class="row" data-live-search><input aria-label="搜索昵称或编号" placeholder="搜索昵称或编号" value="'+g.esc(g.state.neighbors.q)+'"><button>搜索</button></form>'+
     '<div class="filters neighbor-actions" data-scroll-key="friend-filters">'+[['all','全部'],['friends','好友'],['nonfriends','非好友']].map(([key,title])=>
       g.button(title,()=>{g.state.neighbors.relationship=key;return g.update();},{current:g.state.neighbors.relationship===key})).join('')+'</div>'+
@@ -339,17 +342,27 @@ function draw(g) {
 
 async function badges(g){
   const response=await g.api('badges');
-  const earned=response.badges.filter(item=>item.earned);
-  const available=response.badges.filter(item=>!item.hidden&&!item.earned);
-  g.form('成就与徽章','<fieldset><legend>佩戴徽章（最多五枚）</legend>'+earned.map(item=>'<label><input type="checkbox" name="badge" value="'+g.esc(item.id)+'" '+(item.slot?'checked':'')+'>'+g.esc(item.title+' · '+(tiers[item.tier]||'')+' · '+(item.scope==='solo'?'单机':'联机'))+'</label>').join('')+'</fieldset>'+
-    '<details><summary>未获得的成就</summary><div class="cards">'+available.map(item=>card(g,item.title,g.notice(item.condition)+'<div class="badge-progress"><progress aria-label="'+g.esc(item.title)+'" max="'+item.total+'" value="'+item.unlocked+'"></progress><small>'+item.unlocked+' / '+item.total+'</small></div>')).join('')+'</div></details>',
+  const emblem=item=>'<span class="garden-emblem '+(Object.hasOwn(tiers,item.tier)?item.tier:'')+
+    '" aria-label="'+g.esc(tiers[item.tier]||'徽章')+'">'+g.esc(item.symbol||'✦')+'</span>';
+  const sections=[['world','联机'],['solo','单机']].map(([scope,title])=>{
+    const items=response.badges.filter(item=>item.scope===scope&&!item.hidden);
+    const earned=items.filter(item=>item.earned),available=items.filter(item=>!item.earned);
+    return '<section class="badge-section"><h3>'+title+'</h3><div class="badge-options">'+earned.map(item=>
+      '<label><input type="checkbox" name="badge" value="'+g.esc(item.id)+'" '+(item.slot?'checked':'')+'>'+
+      emblem(item)+g.esc(item.title)+'</label>').join('')+'</div>'+
+      (!earned.length?g.notice('暂无可佩戴徽章。'):'')+
+      '<details><summary>未获得的成就</summary><div class="cards">'+available.map(item=>card(g,item.title,emblem(item)+g.notice(item.condition)+
+      '<div class="badge-progress"><progress aria-label="'+g.esc(item.title)+'" max="'+item.total+'" value="'+item.unlocked+'"></progress><small>'+item.unlocked+' / '+item.total+'</small></div>')).join('')+'</div></details></section>';
+  }).join('');
+  g.form('成就与徽章',g.notice('最多佩戴五枚徽章。')+sections,
     'equip_badges',(_,form)=>({badge_ids:[...form.querySelectorAll('input:checked')].map(node=>node.value)}),{submit:'保存佩戴'});
 }
 export function collections(g){
   const d=g.state.data;
   const mounted=new Set(d.frames.map(frame=>frame.sketch_id));
   const collectionNames={flowers:'花卉',fungi:'菌菇',colors:'花色',rare_colors:'稀有花色',seasonal_cultivars:'限定品种',forms:'花型',scents:'香气',bouquets:'花束',orders:'订单',shows:'花展',medals:'奖章',issues:'病虫害'};
-  const art='<section class="stack"><div class="row spread"><h3>写生画册 · '+d.art.length+' / '+d.albums*100+'</h3>'+ '<div class="row">'+g.button('画一张写生',()=>draw(g),{style:'primary'})+g.button('上传照片',()=>upload(g))+'</div></div>'+
+  const art='<section class="stack"><div class="row spread"><h3>写生画册 · '+d.art.length+' / '+d.albums*100+'</h3>'+
+    (g.readonly?'':'<div class="row">'+g.button('画一张写生',()=>draw(g),{style:'primary'})+g.button('上传照片',()=>upload(g))+'</div>')+'</div>'+
     Array.from({length:d.albums},(_,i)=>i+1).map(album=>{
       const works=d.art.filter(work=>work.album===album).reverse();
       return '<div><small>第 '+album+' 本 · '+works.length+' / 100 张</small><div class="art-strip">'+works.map((work,index)=>

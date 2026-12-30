@@ -37,6 +37,7 @@ def live_garden(tmp_path):
 def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, path):
     base, world = live_garden
     session, key, recipient = world.open_browser_account("看板小机", "example-password")
+    world.browser_garden_view(session,"classic")
     sender = world.register("新邻居")
     with playwright.sync_playwright() as run:
         browser = run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
@@ -69,9 +70,32 @@ def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, p
         browser.close()
 
 
-def test_web_push_settings_show_device_test_result(live_garden):
+def test_ai_switches_views_from_settings_and_remembers_choice(live_garden):
     base,world=live_garden
-    session,_,_=world.open_browser_account("推送测试园丁","example-password",human=True)
+    session,_,_=world.open_browser_account("切换看板小机","example-password")
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base)
+        page.get_by_role("heading",name="我的阳台").wait_for()
+        assert page.get_by_role("button",name="摆放物品").count()==0
+        page.get_by_role("button",name="设置").tap()
+        page.get_by_role("link",name="切换阳台界面").tap()
+        page.get_by_role("button",name="经典看板").tap()
+        page.get_by_role("link",name="界面设置").wait_for()
+        page.goto(base+"/solo")
+        page.get_by_role("link",name="界面设置").tap()
+        page.get_by_role("button",name="新版阳台").tap()
+        page.get_by_role("link",name="去联机").wait_for()
+        assert world.browser_garden_view(session)=="modern"
+        browser.close()
+
+
+@pytest.mark.parametrize("human",[True,False])
+def test_web_push_settings_show_device_test_result(live_garden,human):
+    base,world=live_garden
+    session,_,_=world.open_browser_account("推送测试园丁","example-password",human=human)
     endpoint="https://fcm.googleapis.com/test-device"
     with playwright.sync_playwright() as run:
         browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
@@ -163,6 +187,7 @@ def test_mobile_pollination_harvest_and_sowing(live_garden, tmp_path):
         page.set_default_timeout(9000)
         page.context.add_cookies([{"name":"garden_session", "value":session,"url":base}])
         page.goto(base+"/garden")
+        page.locator('.plot-object.pot [title="可采收鲜花"]').wait_for()
         page.get_by_role("button",name="杂交育种",exact=True).tap()
         page.get_by_role("button",name="人工授粉",exact=True).tap()
         page.get_by_role("button",name="选为母本",exact=True).last.tap()
@@ -175,6 +200,7 @@ def test_mobile_pollination_harvest_and_sowing(live_garden, tmp_path):
         clock = world.real_clock
         world.real_clock = lambda: clock()+timedelta(days=2)
         page.reload()
+        page.locator('.plot-object.pot .harvest-ready[title*="杂交种子"]').wait_for()
         page.get_by_role("button",name="杂交育种",exact=True).tap()
         page.get_by_role("button",name="采收杂交种子",exact=True).tap()
         page.locator("dialog button[type=submit]").tap()
@@ -290,11 +316,11 @@ def test_friend_request_badges_survive_read_until_handled(live_garden):
         page.get_by_role("button", name="登录", exact=True).click()
         page.goto(base+"/garden")
         page.get_by_role("button", name="邻居 待处理 1").wait_for()
-        page.get_by_role("link", name="通知 · 1 待处理").click()
+        page.locator(".top-notification").click()
         page.get_by_text("等候中的邻居", exact=True).wait_for()
         page.goto(base+"/garden")
         page.get_by_role("button", name="邻居 待处理 1").wait_for()
-        page.get_by_role("link", name="通知 · 1 待处理").click()
+        page.locator(".top-notification").click()
         page.get_by_role("button", name="拒绝申请").click()
         page.get_by_text("没有待处理的好友申请。").wait_for()
         page.goto(base+"/garden")
@@ -549,7 +575,10 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         assert world.public_gallery("0000",2)["frames"][0]["mime_type"]=="image/svg+xml"
         assert page.get_by_role("button",name="我的第一张画").get_by_text("已装裱",exact=False).is_visible()
         page.get_by_role("button",name="成就与徽章").click()
-        page.get_by_text("未获得的成就").click()
+        page.locator("dialog .badge-section > h3").first.wait_for()
+        assert page.locator("dialog .badge-section > h3").all_text_contents()==["联机","单机"]
+        page.get_by_text("未获得的成就").first.click()
+        assert page.locator(".garden-emblem.bronze,.garden-emblem.silver,.garden-emblem.gold,.garden-emblem.rainbow").count()>0
         assert page.locator(".badge-progress progress").count()>0
         assert page.locator(".badge-progress progress").evaluate_all(
             "(bars) => bars.every(bar => bar.getBoundingClientRect().right <= bar.closest('.card').getBoundingClientRect().right)"

@@ -8,6 +8,14 @@ label{display:grid;gap:.35rem;margin:.5rem 0}small,.subtle{color:var(--muted);li
 .shell{max-width:1100px;margin:auto;padding:0 clamp(.8rem,3vw,2rem) calc(5.8rem + env(safe-area-inset-bottom))}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem;padding:1rem 0}.top h1,.section-title{font-family:Georgia,"Noto Serif SC",serif;margin:.15rem 0;font-size:clamp(1.35rem,4vw,2rem)}.wallet{white-space:nowrap;background:var(--warm);padding:.55rem .75rem;border-radius:10px;font-weight:650}
 .mode{padding:.65rem;border:1px solid var(--line);background:var(--light);border-radius:12px;margin-bottom:1rem}.mode .active{background:white;font-weight:700}
+.top-tools{display:flex;gap:.5rem;align-items:center}.top-notification{position:relative;padding:.32rem .5rem;font-size:.82rem;text-decoration:none;font-weight:650}
+.count-badge{position:absolute;right:-.3rem;top:-.3rem;min-width:1.15rem;height:1.15rem;padding:0 .22rem;border-radius:1em;background:#aa262a;color:#fff;display:grid;place-items:center;font-size:.67rem;font-weight:750;line-height:1}
+.top{padding:.65rem 0}.wallet{padding:.36rem .5rem;font-size:.9rem}
+.mode{padding:.42rem .52rem;margin-bottom:.65rem;gap:.35rem}.mode .row{gap:.3rem}.mode button,.mode .button{font-size:.77rem;min-height:33px;padding:.25rem .45rem}
+.badge-section{border-top:1px solid var(--line);padding:.45rem 0}.badge-section h3{margin:.35rem 0}.badge-options{display:flex;gap:.35rem;flex-wrap:wrap}
+.badge-options label{display:flex;align-items:center;gap:.3rem;padding:.3rem .45rem;border:1px solid var(--line);border-radius:.55rem;margin:0}
+.badge-options input{width:auto;min-height:0;padding:0}.garden-emblem{display:inline-grid;place-items:center;min-width:1.55rem;height:1.55rem;border-radius:50%;color:#554224;background:#f3eadd;font-weight:750}
+.garden-emblem.bronze{background:#ecd0bd;color:#743719}.garden-emblem.silver{background:#dce6ef;color:#304d63}.garden-emblem.gold{background:#f4df92;color:#654700}.garden-emblem.rainbow{background:linear-gradient(135deg,#f6c6d5,#f8e2a5,#c8e5f5);color:#503764}
 .tabs{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;justify-content:center;gap:.2rem;padding:.45rem .4rem calc(.45rem + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--paper)}
 .tabs button{flex:1;max-width:145px;min-width:0;border:0;background:transparent;display:grid;gap:.12rem;font-size:.86rem;padding:.3rem;color:var(--ink)}.tabs button[aria-current=page]{background:var(--light);color:var(--leaf);font-weight:740}.tab-icon{font-size:1.25rem}
 .card,.panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:.85rem;min-width:0}.card h3{margin:.15rem 0 .3rem;font-size:1rem}
@@ -57,6 +65,8 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 .plot-object.pot{border-bottom-color:var(--flower-accent,#ac8d6e)}
 .pot-canopy{grid-template-rows:repeat(var(--rows,1),minmax(0,1fr));min-height:0}
 .pot-count{z-index:1;pointer-events:none}.art-mounted{color:#436748}
+.harvest-ready{position:absolute;top:1px;right:1px;z-index:2;display:grid;place-items:center;min-width:.95rem;height:.95rem;line-height:1;border:1px solid #a36a08;border-radius:50%;background:#fff9dd;color:#8a5700;font-size:.72rem;font-weight:850;pointer-events:none}
+.harvest-ready-text{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 .push-dot{display:inline-block;width:.5em;height:.5em;background:#bb373c;border-radius:50%;margin-left:.3em;vertical-align:top}
 .card:has(.friend-presence){position:relative}.card:has(.friend-presence)>h3{padding-inline-end:5.8rem;overflow-wrap:anywhere}.friend-presence{position:absolute;inset:.65rem .65rem auto auto;font-size:.72rem;color:var(--muted)}.friend-presence.recently-active{color:#286140}

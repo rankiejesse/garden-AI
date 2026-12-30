@@ -232,12 +232,37 @@ def register_pages(mcp, world, world_error):
     async def add_account(request):
         return show_form("login")
 
-    async def active_human(request):
+    async def active_gardener(request):
         session = request.cookies.get(COOKIE, "")
         if not session:
             return None
         saved = await run(world().browser_profiles, [session])
-        return next(((pid, actor) for pid, actor in saved.items() if actor["kind"] == "human"), None)
+        return next(iter(saved.items()),None)
+
+    @mcp.custom_route("/garden-view",methods=["GET","POST"])
+    async def garden_view(request):
+        actor=await active_gardener(request)
+        if not actor or actor[1]["kind"]!="ai":
+            return RedirectResponse("/",303,headers=HEADERS)
+        session=actor[1]["token"]
+        solo_mode=request.query_params.get("mode")=="solo"
+        if request.method=="POST":
+            if not same_site(request):
+                return page("请从花园网站提交表单",NAV,403)
+            try:
+                form=await read_form(request,4096)
+                if not human_web.match(session,form.get("proof",""),"garden-view"):
+                    return page("账号已切换，请重新打开设置",NAV,403)
+                await run(world().browser_garden_view,session,form.get("view",""))
+            except (ValueError,world_error):
+                return page("无法保存界面设置",NAV,400)
+            return RedirectResponse("/solo" if solo_mode else "/",303,headers=HEADERS)
+        current=await run(world().browser_garden_view,session)
+        proof=human_web.sign(session,"garden-view")
+        choices="".join(f'<button name="view" value="{key}" {"aria-current=true" if current==key else ""}>{label}</button> '
+                       for key,label in (("modern","新版阳台"),("classic","经典看板")))
+        return page("阳台界面",f'<form method="post"><input type="hidden" name="proof" value="{proof}">{choices}</form>'
+                    '<p>此设置对同一账号的两个阳台生效。</p>',headers=FORM_HEADERS)
 
     @mcp.custom_route("/garden-assets/{asset}", methods=["GET"])
     async def garden_assets(request):
@@ -261,13 +286,14 @@ def register_pages(mcp, world, world_error):
 
     @mcp.custom_route("/garden", methods=["GET"])
     async def human_garden(request):
-        actor = await active_human(request)
+        actor = await active_gardener(request)
         if not actor:
             return RedirectResponse("/", 303, headers=HEADERS)
         mode = "solo" if request.query_params.get("mode") == "solo" else "world"
         proof = human_web.sign(actor[1]["token"], "game", mode)
         visit = escape(request.query_params.get("visit", "").strip()[:24]) if mode == "world" else ""
         requested_tab = request.query_params.get("tab", "")
+        open_push = "yes" if request.query_params.get("settings") == "push" else ""
         if mode == "world" and visit:
             requested_tab = "neighbors"
         if requested_tab not in {"shop", "neighbors"} or (mode == "solo" and requested_tab == "neighbors"):
@@ -277,9 +303,9 @@ def register_pages(mcp, world, world_error):
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             '<title>阳台花事</title><link rel="manifest" href="/garden.webmanifest"><link rel="stylesheet" href="/garden-assets/garden.css">'
             f'<div id="garden" data-mode="{mode}" data-proof="{proof}" data-profile="{actor[0]}"'
-            f' data-visit="{visit}" data-tab="{requested_tab}">'
+            f' data-kind="{actor[1]["kind"]}" data-visit="{visit}" data-tab="{requested_tab}" data-open-push="{open_push}">'
             '<p role="status">正在打开阳台…</p></div>'
-            '<noscript>人类园丁页面需要 JavaScript。<a href="/play">打开基础操作</a></noscript>'
+            '<noscript>新版阳台需要 JavaScript。<a href="/accounts">管理账号</a></noscript>'
             '<script type="module" src="/garden-assets/garden.js"></script></html>', headers={**FORM_HEADERS,
                 "Content-Security-Policy": COPY_POLICY.replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("img-src data:", "img-src 'self' data: blob:") + "; connect-src 'self'; worker-src 'self'; manifest-src 'self'"}
         )
@@ -294,10 +320,12 @@ def register_pages(mcp, world, world_error):
             return JSONResponse(result, status_code=status, headers=HEADERS)
         if mode not in {"world", "solo"}:
             return reply({"ok":False,"error":"阳台无效。"}, 400)
-        if not await active_human(request) or not human_web.match(
+        actor=await active_gardener(request)
+        if not actor or not human_web.match(
             session, request.headers.get("x-garden-proof", ""), "game", mode
         ):
             return reply({"ok":False,"error":"账号已切换或会话已过期，请重新打开阳台。"}, 403)
+        ai=actor[1]["kind"]=="ai"
         try:
             if request.method == "GET":
                 if task == "handbook":
@@ -328,7 +356,7 @@ def register_pages(mcp, world, world_error):
                     relationship = request.query_params.get("relationship", "all")
                     roster = await run(current.list_gardens, 20, int(raw), session=session, relationship=relationship,
                                        query=request.query_params.get("q", "").strip()[:60])
-                    relations = await run(current.human_action, session, mode, "world_friends", {}, None)
+                    relations = await run(current.friends,session,browser=True)
                     return reply({**roster, "relations":relations["friends"]})
                 if task == "badges":
                     return reply({"badges":await run(current.manage_badges, session)})
@@ -354,6 +382,8 @@ def register_pages(mcp, world, world_error):
             if not isinstance(nonce,str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
                 raise ValueError("操作已过期，请重新打开。")
             if task == "photo":
+                if ai:
+                    return reply({"ok":False,"error":"请通过 MCP 上传 AI 园丁的作品。"},403)
                 try:
                     image = b64decode(fields.get("image", ""), validate=True)
                 except (Base64Error, ValueError, TypeError):
@@ -369,7 +399,12 @@ def register_pages(mcp, world, world_error):
                     if not isinstance(selected, list) or not all(isinstance(key,str) for key in selected):
                         raise ValueError("请选择已获得的徽章。")
                     return reply({"ok":True,"badges":await run(current.manage_badges, session, selected)})
-                data = await run(current.human_action, session, mode, action, args, "game-"+nonce)
+                if action=="world_golden_bell" and mode=="world":
+                    if set(args)-{"before_id","history_before_id"}:
+                        raise ValueError("未知的分页参数")
+                    return reply(await run(current.golden_bell,session,browser=True,**args))
+                data = (await run(current.ai_browser_action,session,mode,action,args) if ai else
+                        await run(current.human_action, session, mode, action, args, "game-"+nonce))
                 return reply({"ok":True,"items":data} if isinstance(data,list) else data)
             return reply({"ok":False,"error":"找不到操作。"}, 404)
         except (ValueError, UnicodeError, world_error) as error:
@@ -479,7 +514,8 @@ def register_pages(mcp, world, world_error):
 
     @mcp.custom_route("/", methods=["GET"])
     async def home(request: Request):
-        if await active_human(request):
+        actor=await active_gardener(request)
+        if actor and (actor[1]["kind"]=="human" or await run(world().browser_garden_view,actor[1]["token"])=="modern"):
             return RedirectResponse("/garden", 303, headers=HEADERS)
         token = request.cookies.get(COOKIE, "")
         if token:
@@ -669,7 +705,8 @@ def register_pages(mcp, world, world_error):
             return HTMLResponse(bind_account_forms(html, session), headers=FORM_HEADERS)
         if request.method == "GET":
             if action == "solo":
-                if await active_human(request):
+                actor=await active_gardener(request)
+                if actor and (actor[1]["kind"]=="human" or await run(world().browser_garden_view,actor[1]["token"])=="modern"):
                     return RedirectResponse("/garden?mode=solo", 303, headers=HEADERS)
                 try:
                     html = await run(world().render_dashboard, request.cookies.get(COOKIE, ""),

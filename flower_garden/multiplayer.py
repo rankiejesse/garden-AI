@@ -80,6 +80,9 @@ CREATE TABLE IF NOT EXISTS golden_bell(id INTEGER PRIMARY KEY, player_id INTEGER
 CREATE TABLE IF NOT EXISTS bell_messages(id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES players(id),
  name TEXT NOT NULL, body TEXT NOT NULL, posted TEXT NOT NULL, game_time TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS bell_message_quota ON bell_messages(player_id,posted);
+CREATE TABLE IF NOT EXISTS bell_message_reads (
+ player_id INTEGER PRIMARY KEY REFERENCES players(id), newest_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pending_market_sellers(seller INTEGER PRIMARY KEY REFERENCES players(id), next_due TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS world_monotonic(id INTEGER PRIMARY KEY CHECK(id=1), last_game TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS market_sales(id INTEGER PRIMARY KEY, seller INTEGER NOT NULL REFERENCES players(id), source TEXT NOT NULL, ref INTEGER NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL CHECK(qty>0), sold_at TEXT NOT NULL, UNIQUE(seller,source,ref));
@@ -87,6 +90,9 @@ CREATE INDEX IF NOT EXISTS market_sales_window ON market_sales(item,sold_at);
 CREATE TABLE IF NOT EXISTS request_results(actor INTEGER REFERENCES players(id), request_id TEXT NOT NULL, signature TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(actor,request_id));
 CREATE TABLE IF NOT EXISTS web_accounts(player_id INTEGER PRIMARY KEY REFERENCES players(id), salt BLOB NOT NULL, password_hash BLOB NOT NULL, link_hash TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES web_accounts(player_id), expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS web_garden_view (
+ player_id INTEGER PRIMARY KEY REFERENCES players(id), view TEXT NOT NULL CHECK(view IN ('modern','classic'))
+);
 CREATE TABLE IF NOT EXISTS web_link_secrets(player_id INTEGER PRIMARY KEY REFERENCES web_accounts(player_id), sealed_token BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS solo_balconies(player_id INTEGER PRIMARY KEY REFERENCES players(id), save BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS player_badges(
@@ -346,13 +352,13 @@ class World:
             actor = self.browser_actor(c, token) if browser else self._actor(c, token)
             pid = actor["id"]
             social_counts = self._social_counts(c, pid) if browser else None
-            pending_count, unread = 0, False
+            pending_count, unread = 0, 0
             if browser:
                 if not passive:
                     self._record_activity(c, pid, "solo" if private else "world")
                 notices = self._notification_data(c, pid)
                 pending_count = notices[0]["counts"]["friend_request"]
-                unread = bool(self._unread_notices(c, pid, notices, include_pending=False) or announcements.unread(c, pid))
+                unread = len(self._unread_notices(c,pid,notices,include_pending=False))+len(announcements.unread(c,pid))
             if private:
                 with self._solo_snapshot(c, actor["id"], folder) as path, closing(sqlite3.connect(path)) as local:
                     if browser and not passive and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",
@@ -379,6 +385,7 @@ class World:
                     social_counts=social_counts,
                     visitor_events=self._event_page(c, actor["id"], 5, None, True)["events"] if browser else None,
                     badges=self._worn_badges(c, (actor["id"],)).get(actor["id"], []) if browser else (),
+                    bell_chat_unread=browser and (self._bell_chat_unread(c,pid) or bool(self._unread_bell_events(c,pid))),
                     unread=unread, pending_friend_requests=pending_count,
                 )
 
@@ -818,7 +825,7 @@ class World:
         from contextlib import nullcontext
         require(mode in {"world", "solo"}, "阳台无效")
         with self._transaction() as (c, now), tempfile.TemporaryDirectory() as folder:
-            player = self._actor(c, HumanSession(session))
+            player = self.browser_actor(c,session)
             pid = player["id"]
             if art_id is None and not passive:
                 self._record_activity(c, pid, mode)
@@ -839,7 +846,46 @@ class World:
                           social_counts=self._social_counts(c, pid),
                           flower_date=flower_date(local_now),
                           pending_friend_requests=notices[0]["counts"]["friend_request"],
+                          bell_chat_unread=mode=="world" and self._bell_chat_unread(c,pid),
+                          bell_events_unread=mode=="world" and bool(self._unread_bell_events(c,pid)),
                           unread=len(self._unread_notices(c,pid,notices,include_pending=False)) + len(announcements.unread(c,pid)))
+            return result
+
+    def browser_garden_view(self,session,view=None):
+        with closing(self._connect()) as c,c:
+            player=self.browser_actor(c,session)
+            if view is not None:
+                require(player["kind"]=="ai" and view in {"modern","classic"},"界面选项无效")
+                c.execute("""INSERT INTO web_garden_view VALUES(?,?)
+                    ON CONFLICT(player_id) DO UPDATE SET view=excluded.view""",(player["id"],view))
+            row=c.execute("SELECT view FROM web_garden_view WHERE player_id=?",(player["id"],)).fetchone()
+            return row["view"] if row else "modern"
+
+    def ai_browser_action(self,session,mode,action,args):
+        if action=="world_market" and mode=="world":
+            return self.market()
+        if action=="world_golden_bell" and mode=="world":
+            require(set(args)<={"before_id","history_before_id"},"未知的分页参数")
+            return self.golden_bell(session,browser=True,**args)
+        if mode=="solo" and action=="set_game_speed":
+            return self.solo_call(session,action,args,browser=True)
+        require(action in {"get_transactions","get_warehouse","get_market_prices"},"此操作请通过 MCP 使用")
+        require(action!="get_market_prices" or mode=="solo","请查看联机行情")
+        if mode=="solo":
+            return self.solo_call(session,action,args,browser=True)
+        with self._transaction() as (c,now),tempfile.TemporaryDirectory() as folder:
+            player=self.browser_actor(c,session)
+            if mode=="solo":
+                tool,values=self._tool_arguments(action,args)
+                with self._solo_snapshot(c,player["id"],folder) as path:
+                    result=tool.fn(**values)
+                    self._save(c,player["id"],path,private=True)
+                    return result
+            path=self._load(c,now,player["id"],folder)
+            with self._using(c,now,path):
+                result=self._validate_action(path,c,now,action,args)
+                self._record_sales(c,now,player["id"])
+            self._save(c,player["id"],path)
             return result
 
     def human_photo(self, session, mode, image, title, note, request_id, *, plant_id=None, fungus_box_id=None):
@@ -1137,9 +1183,9 @@ class World:
                 return dict(ok=True,status='removed' if new is None else 'friends' if new['accepted'] else 'pending')
             return self._once(c, pid, request_id, json_safe(["friendship", target_id, action]), execute)
 
-    def friends(self,token):
+    def friends(self,token,*,browser=False):
         with self._transaction() as (c,now):
-            pid=self._actor(c,token)["id"]
+            pid=(self.browser_actor if browser else self._actor)(c,token)["id"]
             rows=c.execute("""SELECT p.id,p.name,f.accepted,f.requester,m.seen
                 FROM friendships f JOIN players p ON p.id=CASE WHEN f.a=? THEN f.b ELSE f.a END
                 LEFT JOIN world_market_activity m ON m.player_id=p.id AND f.accepted=1
@@ -1492,21 +1538,24 @@ class World:
         if before_id is not None:
             condition+=' AND l.id<?';params.append(before_id)
         rows=c.execute(f"""SELECT l.id,l.kind,l.event_at,l.detail,l.actor AS actor_id,l.target AS target_id,
-           a.name AS actor,b.name AS target,g.body AS message_body,g.deleted AS message_deleted
+           a.name AS actor,b.name AS target,g.body AS message_body,g.deleted AS message_deleted,board.reply AS message_reply
            FROM social_log l JOIN players a ON a.id=l.actor JOIN players b ON b.id=l.target
            LEFT JOIN guestbook g ON l.kind IN ('message','message_reply') AND g.id=l.ref
+           LEFT JOIN guestbook_board board ON board.message_id=g.id
            WHERE {condition} ORDER BY l.id DESC LIMIT ?""",(*params,limit+1)).fetchall()
         events=[]
         for r in rows[:limit]:
             event=dict(r);event['detail']=json.loads(event['detail'])
             event['actor_id']=public_id(event['actor_id']);event['target_id']=public_id(event['target_id'])
             event['flower_date']=flower_date(datetime.fromisoformat(event['event_at']))
-            body=event.pop('message_body');deleted=event.pop('message_deleted')
+            body=event.pop('message_body');deleted=event.pop('message_deleted');reply=event.pop("message_reply")
             if event['kind']=='message':
                 event['detail']['deleted']=bool(deleted)
                 if not deleted:event['detail']['body']=body
             elif event["kind"]=="message_reply":
                 event["detail"]["deleted"]=bool(deleted)
+                if not deleted and reply:
+                    event["detail"].update(body=reply,original_message=body)
             events.append(event)
         return dict(ok=True,events=events,next_before_id=events[-1]['id'] if len(rows)>limit else None)
 
@@ -1766,9 +1815,20 @@ class World:
         accelerated=min(elapsed,timedelta(hours=12*row["speed"]))
         return engine.parse_dt(row["started"])+accelerated/row["speed"]+(elapsed-accelerated)/SPEED
 
+    @staticmethod
+    def _bell_chat_unread(c,pid):
+        return c.execute("""SELECT 1 FROM bell_messages m WHERE m.player_id<>?
+            AND m.id>COALESCE((SELECT newest_id FROM bell_message_reads WHERE player_id=?),0)
+            LIMIT 1""",(pid,pid)).fetchone() is not None
+
+    def _unread_bell_events(self,c,pid):
+        read={row[0] for row in c.execute("""SELECT notice FROM notification_reads
+            WHERE player_id=? AND notice LIKE 'bell-view:%'""",(pid,))}
+        return {f'bell-view:{event["id"]}' for event in self._bell_notices(c,pid)}-read
+
     def golden_bell(self,token,before_id=None,history_before_id=None,*,browser=False):
         with self._transaction() as (c,now):
-            (self.browser_actor if browser else self._actor)(c,token)
+            actor=(self.browser_actor if browser else self._actor)(c,token)
             real=self.real_clock()
             bell=c.execute("SELECT * FROM golden_bell ORDER BY id DESC LIMIT 1").fetchone()
             remaining=lambda key:max(0,int((engine.parse_dt(bell[key])-real).total_seconds()+.999)) if bell else 0
@@ -1779,6 +1839,12 @@ class World:
                        for row in rows[:20]]
                 return items,items[-1]["id"] if len(rows)>20 else None
             messages,next_message=page("bell_messages",before_id,"game_time")
+            if browser and before_id is None and messages:
+                c.execute("""INSERT INTO bell_message_reads VALUES(?,?)
+                    ON CONFLICT(player_id) DO UPDATE SET newest_id=max(newest_id,excluded.newest_id)""",
+                    (actor["id"],messages[0]["id"]))
+            if browser and history_before_id is None:
+                self._mark_notices_read(c,actor["id"],self._unread_bell_events(c,actor["id"]))
             history,next_history=page("golden_bell",history_before_id,"game_start")
             return dict(ok=True,speed=self._speed(c),price=2000,active_seconds=remaining("expires"),
                         cooldown_seconds=remaining("cooldown"),expires=bell["expires"] if remaining("expires") else None,

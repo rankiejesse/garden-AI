@@ -93,7 +93,8 @@ class Multiplayer(unittest.TestCase):
 
     def test_dashboard_displays_only_authenticated_players_sketches(self):
         svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="2"/></svg>'
-        _, token, pid = self.w.open_browser_account("画家", "sample-password")
+        session, token, pid = self.w.open_browser_account("画家", "sample-password")
+        self.w.browser_garden_view(session,"classic")
         result = self.w.call(token, "upload_garden_sketch", {"title": "<写生>", "svg": svg})
         self.assertTrue(result["ok"])
 
@@ -182,6 +183,7 @@ class Multiplayer(unittest.TestCase):
             invoke("switch_balcony", {"balcony": "world"})
             self.assertIn("gardens", invoke("garden_call", {"action": "world_gardens"}))
             self.assertEqual(invoke("garden_call", {"action": "get_game_speed"})["allowed_speeds"], list(range(1,11)))
+            self.w.browser_garden_view(client.cookies.get("garden_session"),"classic")
             self.assertIn("单机阳台", client.get("/solo").text)
             self.assertIn("单机花历", client.get("/solo").text)
             speed = client.post("/solo", data={"speed": "10"}, follow_redirects=False)
@@ -201,7 +203,8 @@ class Multiplayer(unittest.TestCase):
             self.assertFalse(call(replacement, args).json()["result"]["isError"])
 
     def test_browser_visitor_book_is_private_and_paginates(self):
-        _, host, host_id = self.w.open_browser_account("主人", "sample-password")
+        host_session, host, host_id = self.w.open_browser_account("主人", "sample-password")
+        self.w.browser_garden_view(host_session,"classic")
         self.w.leave_message(self.keys[1], host_id, "<来串门>")
         self.w.friendship(self.keys[1], host_id)
         for _ in range(20):
@@ -212,7 +215,7 @@ class Multiplayer(unittest.TestCase):
             self.assertEqual(client.get("/notifications", follow_redirects=False).status_code, 303)
             owner = client.post("/login", data={"name": "主人", "password": "sample-password"})
             self.assertIn("访客活动", owner.text)
-            self.assertIn('aria-label="通知 · 1 项待处理，有未读消息"', owner.text)
+            self.assertIn('aria-label="通知 · 1 项待处理，共', owner.text)
             self.assertIn("来访", owner.text)
             self.assertIn('id="compact-pots"', owner.text)
             self.assertIn('<details class="discovery-panel"', owner.text)
@@ -234,11 +237,11 @@ class Multiplayer(unittest.TestCase):
                                      "name":"garden_call","arguments":{"action":"list_announcements"}}}).json()["result"]
             data = result.get("structuredContent") or json.loads(result["content"][0]["text"])
             self.assertEqual(data["announcements"][0]["contact_player_id"], "0000")
-            self.assertIn('aria-label="通知 · 1 项待处理，有未读消息"', client.get("/").text)
+            self.assertIn('aria-label="通知 · 1 项待处理，共', client.get("/").text)
             self.w.read_announcements(host)
             read_dashboard = client.get("/").text
             self.assertIn("通知 · 1 项待处理", read_dashboard)
-            self.assertNotIn("有未读消息", read_dashboard)
+            self.assertIn('共1条未读或待处理', read_dashboard)
             self.w.friendship(self.keys[1], host_id, "remove")
             self.w.friendship(self.keys[1], host_id)
             self.assertIn("通知 · 1 项待处理", client.get("/").text)
@@ -422,6 +425,7 @@ class Multiplayer(unittest.TestCase):
               TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
             self.assertEqual(client.get("/badges", follow_redirects=False).status_code, 303)
             client.post("/login", data={"name": "满图鉴园丁", "password": "sample-password"})
+            self.w.browser_garden_view(client.cookies.get("garden_session"),"classic")
             invalid = client.post("/badges", data={"badge": "flowers"})
             self.assertEqual(invalid.status_code, 400)
             self.assertIn("只能佩戴", invalid.text)

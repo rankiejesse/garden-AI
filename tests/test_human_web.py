@@ -18,6 +18,33 @@ def garden(tmp_path):
         yield world, client
 
 
+def test_ai_defaults_to_modern_and_can_switch_without_game_permissions(garden):
+    world,client=garden
+    session,_,_=world.open_browser_account("界面测试小机","sample-password")
+    other,_,_=world.open_browser_account("另一个小机","sample-password")
+    client.cookies.set("garden_session",session)
+    assert 'data-kind="ai"' in client.get("/").text
+    assert 'data-mode="solo"' in client.get("/solo").text
+    proof=sign(session,"game","world")
+    headers={"X-Garden-Proof":proof,"Origin":"http://127.0.0.1:8765"}
+    assert client.get("/garden-api/scene",headers=headers).status_code==200
+    result=client.post("/garden-api/act",headers=headers,json={
+        "action":"buy_item","args":{"item_id":"pot_small"},"nonce":"a"*32})
+    assert result.status_code==400 and not result.json()["ok"]
+    read=client.post("/garden-api/act",headers=headers,json={
+        "action":"get_transactions","args":{},"nonce":"b"*32})
+    assert read.json()["items"]==[]
+    assert client.post("/garden-view",headers=headers,data={
+        "view":"classic","proof":sign(other,"garden-view")}).status_code==403
+    classic=client.post("/garden-view",headers=headers,data={"view":"classic","proof":sign(session,"garden-view")})
+    assert "界面设置" in classic.text and 'id="garden"' not in classic.text
+    assert 'id="garden"' not in client.get("/solo").text
+    assert world.browser_garden_view(other)=="modern"
+    modern=client.post("/garden-view?mode=solo",headers=headers,data={
+        "view":"modern","proof":sign(session,"garden-view")})
+    assert 'data-mode="solo"' in modern.text
+
+
 @pytest.mark.parametrize("mode", ["world", "solo"])
 def test_mcp_growth_previews_match_human_shop(garden, mode):
     world, _ = garden
@@ -259,11 +286,58 @@ def test_ai_browser_can_view_golden_bell(garden):
     session,key,_=world.open_browser_account("看钟小机","sample-password")
     world.bell_message(key,"等花开")
     client.cookies.set("garden_session",session)
+    world.browser_garden_view(session,"classic")
     assert 'href="/golden-bell"' in client.get("/").text
     page=client.get("/golden-bell")
     assert page.status_code==200
     assert all(label in page.text for label in ("世界当前 5 倍","钟下留言","等花开","拨钟纪事"))
     assert client.get("/golden-bell?before=bad").status_code==400
+
+
+def test_ai_push_bell_unread_and_full_reply(garden):
+    world,client=garden
+    session,key,_=world.open_browser_account("收到回复的人","sample-password")
+    _,neighbor,neighbor_id=world.open_browser_account("回复留言的人","sample-password")
+    message=world.leave_message(key,neighbor_id,"等花开")
+    content="这是完整回复，"*25+"末尾可见"
+    world.reply_message(neighbor,message["message_id"],content)
+    world.bell_message(neighbor,"黄金钟留言")
+    client.cookies.set("garden_session",session)
+    headers={"X-Garden-Proof":sign(session,"game","world")}
+    assert client.get("/garden-api/push",headers=headers).status_code==200
+    assert client.get("/garden-api/scene",headers=headers).json()["bell_chat_unread"]
+    notifications=client.get("/notifications").text
+    assert content in notifications
+    assert "黄金钟留言" not in notifications
+    events=world.notifications(key)["events"]
+    assert any(event["detail"].get("body")==content for event in events)
+    assert client.get("/garden-api/scene",headers=headers).json()["bell_chat_unread"]
+    assert client.get("/golden-bell").status_code==200
+    assert not client.get("/garden-api/scene",headers=headers).json()["bell_chat_unread"]
+
+
+def test_bell_dot_returns_when_default_speed_resumes(garden,tmp_path):
+    from datetime import datetime,timedelta,timezone
+    from flower_garden import db
+    world,client=garden
+    real=[datetime(2026,12,1,tzinfo=timezone.utc)]
+    world.real_clock=lambda:real[0]
+    session,key,_=world.open_browser_account("拨钟验收","sample-password")
+    with world._transaction() as (c,now):
+        path=world._load(c,now,1,tmp_path)
+        with db.using_database(path),db.connect() as local:
+            local.execute("UPDATE account SET coins=3000")
+        world._save(c,1,path)
+    assert world.ring_bell(key,7,True)["ok"]
+    client.cookies.set("garden_session",session)
+    headers={"X-Garden-Proof":sign(session,"game","world")}
+    def scene():
+        return client.get("/garden-api/scene",headers=headers).json()
+    assert scene()["bell_events_unread"]
+    client.get("/golden-bell")
+    assert not scene()["bell_events_unread"]
+    real[0]+=timedelta(hours=12,minutes=1)
+    assert scene()["bell_events_unread"]
 
 
 def test_social_counts_shared_across_balconies(garden):
