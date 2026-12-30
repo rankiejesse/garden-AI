@@ -398,15 +398,20 @@ function bouquet(g,initial){
       colors.length?'可用花色：'+colors.join('、'):'花色不限',
       '包装费 '+g.num(recipe.packaging_cost)+' 花币',
     ].filter(Boolean).map(line=>g.notice(line)).join('');
-    return card(g,recipe.name,conditions+
-      g.notice(problems.length?'暂不可制作 · '+problems.join('；'):'可以制作')+
-      g.button('选花材',()=>g.form('制作 '+recipe.name,conditions+flowerSelection(g,eligible,initial),'make_bouquet',
+    return card(g,recipe.name,g.notice(problems.length?'暂不可制作':'可以制作')+
+      g.button('选花材',()=>{
+        if(problems.length){
+          return g.show(recipe.name,conditions+g.notice('暂不可制作 · '+problems.join('；'))+
+            g.button('返回配方',()=>bouquet(g,initial)));
+        }
+        return g.form('制作 '+recipe.name,conditions+flowerSelection(g,eligible,initial),'make_bouquet',
         (_,form)=>{
           const ids=chosenFlowers(form);
           const missing=missingFlowers(eligible.filter(f=>ids.includes(f.id)),true);
           if(missing.length)throw Error('请调整花材：'+missing.join('；'));
           return {recipe_id:recipe.recipe_id,flower_ids:ids};
-        },{confirm:'确认制作'}),{disabled:problems.length>0}));
+        },{confirm:'确认制作'});
+      },{style:problems.length?'prospective-action':'primary'}));
   }).join('')+'</div>');
 }
 function sowHybrid(g,seed){

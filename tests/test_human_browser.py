@@ -92,7 +92,7 @@ def test_ai_switches_views_from_settings_and_remembers_choice(live_garden):
         browser.close()
 
 
-def test_bouquet_picker_requires_compatible_stems_and_main_flower(live_garden):
+def test_bouquet_picker_opens_unavailable_recipes_and_filters_stems(live_garden):
     base,world=live_garden
     session,_,_=world.open_browser_account("花束配方验收","example-password",human=True)
     with playwright.sync_playwright() as run:
@@ -110,10 +110,17 @@ def test_bouquet_picker_requires_compatible_stems_and_main_flower(live_garden):
         page.get_by_role("button",name="花艺与订单").click()
         page.get_by_role("button",name="制作花束").click()
         rose=page.locator("dialog .card").filter(has_text="经典玫瑰")
-        assert rose.get_by_role("button",name="选花材").is_disabled()
-        assert "主花材至少需要一种" in rose.inner_text()
-        pink=page.locator("dialog .card").filter(has_text="可用花色：粉红、淡粉、粉色、珊瑚粉")
+        assert rose.get_by_role("button",name="选花材").is_enabled()
+        assert rose.locator("button.prospective-action").count()==1
+        assert "主花材至少需要一种" not in rose.inner_text()
+        rose.get_by_role("button",name="选花材").click()
+        assert page.get_by_text("主花材至少需要一种",exact=False).is_visible()
+        assert page.get_by_role("checkbox").count()==0
+        page.get_by_role("button",name="返回配方").click()
+        pink=page.locator("dialog .card").filter(has_text="粉色云朵")
+        assert pink.locator("button.primary").count()==1
         pink.get_by_role("button",name="选花材").click()
+        assert page.get_by_text("可用花色：粉红、淡粉、粉色、珊瑚粉",exact=True).is_visible()
         assert page.get_by_role("checkbox").count()==3
         assert page.get_by_text("白雏菊",exact=False).count()==0
         browser.close()

@@ -2,6 +2,7 @@
 *{box-sizing:border-box}body{margin:0}a{color:var(--leaf)}button,input,select,textarea{font:inherit;color:inherit}
 button,a,input,select,textarea{touch-action:manipulation}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;padding:.7rem .9rem;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--paper);text-decoration:none;color:var(--ink);cursor:pointer}
 button:disabled{opacity:.55;cursor:default}.primary,button[aria-current=page]{background:var(--leaf);color:white;border-color:var(--leaf)}.quiet{background:transparent}.danger{color:#8a3e2d}
+.prospective-action{background:var(--light);color:var(--muted)}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #356c58;outline-offset:2px}
 input,select,textarea{width:100%;padding:.62rem;border:1px solid #aabdad;background:#fffefa;border-radius:8px;min-height:44px}
 label{display:grid;gap:.35rem;margin:.5rem 0}small,.subtle{color:var(--muted);line-height:1.5}.stack{display:grid;gap:.8rem}.row{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem}.spread{justify-content:space-between}
