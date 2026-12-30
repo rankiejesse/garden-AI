@@ -128,8 +128,12 @@ def test_mcp_handbook_guidance_is_read_only_and_available_in_both_modes(garden):
             assert "园丁手册" in catalog["categories"]
             args={"category":"园丁手册","mode":mode}
             notes=mp.garden_call("get_game_guide",args,player_key=key)["topics"]
-            assert len(notes)==(10 if mode=="world" else 9)
-            assert len({note["section"] for note in notes})==7
+            topics={note["topic"] for note in notes}
+            assert {"handbook_away","handbook_breeding_route","handbook_fungus_timing",
+                    "handbook_money","handbook_festival"} <= topics
+            assert ("handbook_sales" in topics)==(mode=="world")
+            assert len(notes)==(16 if mode=="world" else 14)
+            assert {"离线检查","节庆与经营"} <= {note["section"] for note in notes}
             for note in notes:
                 for action in note["actions"]:
                     manager=mp.mcp._tool_manager if action.startswith("world_") else mp.solo.mcp._tool_manager

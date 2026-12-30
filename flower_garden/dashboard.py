@@ -396,7 +396,10 @@ def render_market(market,kind="",query=""):
     )
     search=(f'<form action="/market"><input type="hidden" name="kind" value="{escape(kind)}">'
             f'<input name="q" aria-label="搜索行情" placeholder="搜索行情" value="{escape(query)}"><button>搜索</button></form>')
-    return badge_page("世界市场",f'<p>联机价格范围为基价的55%至130%。</p><nav class="balcony-switch">{filters}</nav>{search}<section class="shop-grid">{rows or "没有符合条件的商品。"}</section>',
+    factors=market["demand_factors"]
+    note=(f'联机价格范围为基价的55%至130%。鲜花需求系数为{factors["flower"]:g}，'
+          f'菌菇和蜂蜜为{factors["fungus"]:g}，每种需求最低{market["minimum_demand_capacity"]}件。')
+    return badge_page("世界市场",f'<p>{note}</p><nav class="balcony-switch">{filters}</nav>{search}<section class="shop-grid">{rows or "没有符合条件的商品。"}</section>',
                       hero_link='<a class="hero-link" href="/">返回阳台</a>')
 
 

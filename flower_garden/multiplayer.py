@@ -1833,7 +1833,8 @@ class World:
             active=self._market_active(c)
             items=pricing.rows(lambda item:self._count(c,now,item),active,legacy_count=lambda item:self._count(c,now,item,7))
             return dict(ok=True,window_flower_days=pricing.WORLD_WINDOW_DAYS,minimum_multiplier=.55,maximum_multiplier=1+pricing.WORLD_PREMIUM,
-                        demand_factor=pricing.WORLD_DEMAND_FACTOR,minimum_demand_capacity=pricing.WORLD_MINIMUM_DEMAND,
+                        demand_factor=pricing.WORLD_DEMAND_FACTOR,demand_factors=pricing.WORLD_DEMAND_FACTORS,
+                        minimum_demand_capacity=pricing.WORLD_MINIMUM_DEMAND,
                         active_gardeners=active,items=items,calendar=world_result(now,self._speed(c)))
 
 
@@ -2086,7 +2087,7 @@ def world_bell_message(player_key:str,body:str,request_id:str|None=None)->dict:
 
 @mcp.tool()
 def world_market()->dict:
-    """联机行情按近15花历日成交量定价。需求系数0.25，每种至少18件；低于需求时从130%线性降至100%，超出需求后逐步降至55%。sold_last_7_days 为兼容字段。"""
+    """联机行情按近15花历日成交量定价。鲜花需求系数0.4，菌菇与蜂蜜0.25，每种至少18件。低于需求时从130%线性降至100%，超出需求后逐步降至55%。按类别查看 demand_factors；sold_last_7_days 保留给旧客户端。"""
     return world().market()
 
 

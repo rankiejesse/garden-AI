@@ -5,6 +5,7 @@ from .fungi_catalog import FUNGI
 WORLD_WINDOW_DAYS = 15
 WORLD_PREMIUM = .30
 WORLD_DEMAND_FACTOR = .25
+WORLD_DEMAND_FACTORS = {"flower": .4, "fungus": WORLD_DEMAND_FACTOR, "honey": WORLD_DEMAND_FACTOR}
 WORLD_MINIMUM_DEMAND = 18
 
 def demand(item, active, *, world=False):
@@ -19,7 +20,7 @@ def demand(item, active, *, world=False):
         flow = .65 if key == "wildflower" else .35
     raw_capacity = 12 + max(0, active) * flow
     if world:
-        return max(WORLD_MINIMUM_DEMAND, round(WORLD_DEMAND_FACTOR * raw_capacity))
+        return max(WORLD_MINIMUM_DEMAND, round(WORLD_DEMAND_FACTORS[kind] * raw_capacity))
     return max(12, round(raw_capacity))
 
 

@@ -156,7 +156,8 @@ export async function market(g){
   const panel=(kind,query='')=>g.show(solo?'单机行情':'世界市场','<div class="filters">'+types.map(([key,title])=>
     g.button(title,()=>panel(key,query),{current:kind===key})).join('')+'</div>'+
     (solo?'':g.notice('近7现实日活跃园丁 '+g.num(info.active_gardeners)+' 位 · 每种需求至少 '+
-      g.num(info.minimum_demand_capacity)+' 件。价格为基价的55%至130%，售出半数需求时为115%。'))+
+      g.num(info.minimum_demand_capacity)+' 件。鲜花需求系数 '+g.num(info.demand_factors.flower)+
+      '，菌菇和蜂蜜 '+g.num(info.demand_factors.fungus)+'。价格为基价的55%至130%，售出半数需求时为115%。'))+
     '<form class="row market-search"><input aria-label="搜索行情" placeholder="搜索行情" value="'+g.esc(query)+'"><button>搜索</button></form>'+
     '<div class="cards">'+(info.items.filter(p=>(!kind||p.item_id.startsWith(kind+':'))&&p.name.includes(query))
       .map(p=>card(g,p.name,'<small class="compact-price">'+g.num(p.market_price)+' 花币</small>'+

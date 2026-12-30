@@ -67,7 +67,10 @@ def test_market_scale(active):
 def test_world_demand_scales_before_rounding(item,flow):
     for active in (0,1,40,121,137,200,601):
         raw=12+active*flow
-        assert market.demand(item,active,world=True)==max(18,round(.25*raw))
+        coefficient=.4 if item.startswith("flower:") else .25
+        assert market.demand(item,active,world=True)==max(18,round(coefficient*raw))
+        if item.startswith("flower:") and active>=121:
+            assert market.demand(item,active,world=True)>max(18,round(.25*raw))
         assert market.demand(item,active)==round(raw)
 
 
@@ -140,6 +143,9 @@ def test_world_market_uses_old_sales_and_new_curve(tmp_path):
     entry=next(row for row in rows["items"] if row["item_id"]==item)
     assert rows["window_flower_days"]==15 and rows["maximum_multiplier"]==1.3
     assert rows["demand_factor"]==.25 and rows["minimum_demand_capacity"]==18
+    assert rows["demand_factors"]=={"flower":.4,"fungus":.25,"honey":.25}
+    from flower_garden.dashboard import render_market
+    assert "鲜花需求系数为0.4，菌菇和蜂蜜为0.25" in render_market(rows)
     assert (entry["sold_last_7_days"],entry["sold_last_15_days"])==(2,9)
     demand=market.demand(item,1,world=True)
     assert demand==18
