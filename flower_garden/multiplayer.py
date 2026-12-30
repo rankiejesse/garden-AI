@@ -164,6 +164,9 @@ class World:
         with self._connect() as c:
             c.executescript(SCHEMA+push.SCHEMA)
             c.execute('BEGIN IMMEDIATE')
+            c.execute("""UPDATE guestbook_board SET pinned=0 WHERE pinned=1 AND message_id NOT IN (
+                SELECT MAX(b.message_id) FROM guestbook_board b JOIN guestbook g ON g.id=b.message_id
+                WHERE b.pinned=1 AND g.deleted=0 GROUP BY g.target)""")
             key_file = self.path.with_name(self.path.name + ".link-key")
             if not key_file.exists():
                 with tempfile.NamedTemporaryFile(dir=key_file.parent, delete=False) as temp_key:
@@ -1337,11 +1340,23 @@ class World:
         body=body.strip()
         require(1<=len(body)<=MAX_MESSAGE_LENGTH and not any(unicodedata.category(ch).startswith('C') and ch not in ('\n','\t','\u200d') for ch in body),'留言须为1至300字，不得含控制字符')
         with self._transaction() as (c,now):
-            pid=self._actor(c,token)['id'];target_id=self._target(c,target_id,pid)['id']
+            actor=self._actor(c,token)
+            pid=actor["id"]
+            target_id=pid if target_id in (pid,public_id(pid),actor["name"]) else self._target(c,target_id,pid)["id"]
             def execute():
                 day=now.astimezone(CN).date().isoformat()
+                if pid==target_id:
+                    require(len(body)<=100,"自己的留言最多100字")
+                    note=c.execute("SELECT id FROM guestbook WHERE actor=? AND target=? AND deleted=0 ORDER BY id DESC LIMIT 1",(pid,pid)).fetchone()
+                    if note:
+                        c.execute("UPDATE guestbook SET body=? WHERE id=?",(body,note["id"]))
+                        return dict(ok=True,message_id=note["id"],target_id=public_id(pid))
+                    mid=c.execute("INSERT INTO guestbook(actor,target,body,day,event_at) VALUES(?,?,?,?,?)",
+                                  (pid,pid,body,day,now.isoformat())).lastrowid
+                    c.execute("INSERT INTO guestbook_board(message_id) VALUES(?)",(mid,))
+                    return dict(ok=True,message_id=mid,target_id=public_id(pid))
                 require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target=? AND day=?',(pid,target_id,day)).fetchone()[0]<3,'今天给这位园丁的留言已达3条')
-                require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND day=?',(pid,day)).fetchone()[0]<20,'今天的留言已达20条')
+                require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target<>actor AND day=?',(pid,day)).fetchone()[0]<20,'今天的留言已达20条')
                 mid=c.execute('INSERT INTO guestbook(actor,target,body,day,event_at) VALUES(?,?,?,?,?)',(pid,target_id,body,day,now.isoformat())).lastrowid
                 c.execute("INSERT INTO guestbook_board(message_id) VALUES(?)",(mid,))
                 self._log(c,now,pid,target_id,'message',mid,{'message_id':mid})
@@ -1550,7 +1565,10 @@ class World:
                 FROM guestbook g JOIN players p ON p.id=g.actor LEFT JOIN guestbook_board b ON b.message_id=g.id
                 WHERE g.target=? AND g.deleted=0 AND ({' OR '.join('('+rule+')' for rule in access)})
                 ORDER BY pinned DESC,g.id DESC LIMIT ? OFFSET ?""",(owner,*values,limit+1,offset)).fetchall()
+            owner_note=c.execute("SELECT body FROM guestbook WHERE actor=? AND target=? AND deleted=0 ORDER BY id DESC LIMIT 1",
+                                 (owner,owner)).fetchone() if pid==owner else None
             return dict(ok=True,owner_id=public_id(owner),visibility=visibility,can_manage=pid==owner,
+                        owner_note=owner_note["body"] if owner_note else None,
                         messages=[{**dict(row),"actor_id":public_id(row["actor_id"]),
                                    "can_delete":pid in (owner,row["actor_id"]),
                                    "flower_date":flower_date(engine.parse_dt(row["event_at"])),
@@ -1571,6 +1589,8 @@ class World:
             row=c.execute("SELECT 1 FROM guestbook WHERE id=? AND target=? AND deleted=0",(message_id,pid)).fetchone()
             require(row is not None,"只有阳台主人可以置顶留言")
             c.execute("INSERT OR IGNORE INTO guestbook_board(message_id,legacy_private) VALUES(?,1)",(message_id,))
+            if pinned:
+                c.execute("UPDATE guestbook_board SET pinned=0 WHERE pinned=1 AND message_id IN (SELECT id FROM guestbook WHERE target=?)",(pid,))
             c.execute("UPDATE guestbook_board SET pinned=? WHERE message_id=?",(int(pinned),message_id))
         return dict(ok=True,message_id=message_id,pinned=pinned)
 
@@ -1583,6 +1603,7 @@ class World:
                 row=c.execute("""SELECT g.actor,b.reply FROM guestbook g LEFT JOIN guestbook_board b ON b.message_id=g.id
                     WHERE g.id=? AND g.target=? AND g.deleted=0""",(message_id,pid)).fetchone()
                 require(row is not None,"只有阳台主人可以回复留言")
+                require(row["actor"]!=pid,"自己的留言可以直接编辑")
                 if row["reply"]!=body:
                     c.execute("INSERT OR IGNORE INTO guestbook_board(message_id,legacy_private) VALUES(?,1)",(message_id,))
                     c.execute("UPDATE guestbook_board SET reply=?,replied_at=? WHERE message_id=?",(body,now.isoformat(),message_id))
@@ -1888,7 +1909,7 @@ def world_visitors(player_key:str,limit:int=30,before_id:int|None=None)->dict:
 
 @mcp.tool()
 def world_leave_message(player_key:str,target_id:str|int,body:str,request_id:str|None=None)->dict:
-    """给其他园丁的阳台留言板留言。可先用 world_message_board 查可见范围。1至300字，无须好友。"""
+    """向其他园丁留言（最多300字）。目标是自己时写或编辑唯一的自留留言（最多100字）。"""
     return response(world().leave_message,player_key,target_id,body,request_id)
 
 @mcp.tool()

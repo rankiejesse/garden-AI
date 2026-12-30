@@ -34,6 +34,24 @@ def test_mcp_growth_previews_match_human_shop(garden, mode):
     assert products["fungus_bag_fly_agaric"] == next(p["growth_preview"] for p in fungi if p["species_id"] == "fly_agaric")
 
 
+def test_board_self_note_is_unique_and_only_one_message_can_be_pinned(garden):
+    world,_=garden
+    _,host,host_id=world.open_browser_account("写置顶的园丁","sample-password")
+    _,visitor,_=world.open_browser_account("来看的园丁","sample-password")
+    note=world.leave_message(host,host_id,"花"*100)["message_id"]
+    with pytest.raises(mp.WorldError,match="100"):
+        world.leave_message(host,host_id,"花"*101)
+    assert world.leave_message(host,host_id,"更新公告")["message_id"]==note
+    assert world.message_board(host)["owner_note"]=="更新公告"
+    assert world.message_board(visitor,host_id)["messages"][0]["body"]=="更新公告"
+    assert not world.notifications(host)["events"]
+    other=world.leave_message(visitor,host_id,"另一条留言")["message_id"]
+    world.pin_message(host,other)
+    world.pin_message(host,note)
+    messages=world.message_board(visitor,host_id)["messages"]
+    assert [row["id"] for row in messages if row["pinned"]]==[note]
+
+
 def test_board_visibility_changes_apply_per_message_and_keep_legacy_private(garden):
     world,_=garden
     _,owner,owner_id=world.open_browser_account("留言板主人","sample-password")

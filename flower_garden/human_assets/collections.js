@@ -26,9 +26,10 @@ export async function messageBoard(g,target_id=null,offset=0){
     const author=row.actor_id===g.state.data.profile.id?g.esc(row.actor):
       g.link(row.actor,'/garden?visit='+encodeURIComponent(row.actor_id));
     const tools=(board.can_manage?
-      g.button(row.reply?'编辑回复':'回复',()=>g.form('回复留言',g.field('回复',g.textarea('body',300,row.reply||'')),
-        'world_reply_message',values=>({...args,body:values.body}),{onSuccess:reopen}))+
-      g.button(row.pinned?'取消置顶':'置顶',()=>g.simple('更新置顶','world_pin_message',{...args,pinned:!row.pinned},{onSuccess:reopen})): '')+
+      (row.actor_id===board.owner_id?'':g.button(row.reply?'编辑回复':'回复',()=>g.form('回复留言',g.field('回复',g.textarea('body',300,row.reply||'')),
+        'world_reply_message',values=>({...args,body:values.body}),{onSuccess:reopen})))+
+      g.button(row.pinned?'取消置顶':'置顶',()=>g.simple('更新置顶','world_pin_message',{...args,pinned:!row.pinned},
+        {note:row.pinned?'':'每块留言板最多置顶一条，新置顶会替换原来的置顶。',onSuccess:()=>messageBoard(g,target_id)})): '')+
       (row.can_delete?g.button('删除',()=>g.simple('删除留言','world_delete_message',args,
         {confirm:'确认删除',note:'原留言和对应回复会一并隐藏。',onSuccess:reopen})):'');
     return '<article class="card"><b>'+author+'</b> <small>#'+g.esc(row.actor_id)+' · '+g.esc(row.flower_date)+'</small>'+
@@ -38,7 +39,10 @@ export async function messageBoard(g,target_id=null,offset=0){
       (tools?'<div class="row">'+tools+'</div>':'')+'</article>';
   }).join('');
   const visibility=boardVisibility[board.visibility];
-  g.show('阳台留言板',g.notice(visibility)+(target_id&&!board.can_manage?g.button('写留言',()=>g.form('写留言',
+  const own=board.can_manage?g.button(board.owner_note?'编辑自己的留言':'写自己的留言',()=>g.form('自己的留言',
+    g.field('留言（最多100字）',g.textarea('body',100,board.owner_note||'')),
+    'world_leave_message',v=>({target_id:board.owner_id,body:v.body}),{onSuccess:()=>messageBoard(g,target_id)})):'';
+  g.show('阳台留言板',g.notice(visibility)+own+(target_id&&!board.can_manage?g.button('写留言',()=>g.form('写留言',
     g.notice('发送后按阳台主人的权限展示。当前为「'+visibility+'」。')+g.field('留言',g.textarea('body',300)),
     'world_leave_message',v=>({target_id,body:v.body}),{onSuccess:()=>messageBoard(g,target_id)})):'')+
     (entries||g.notice('这里暂无你可以查看的留言。'))+'<div class="row">'+
