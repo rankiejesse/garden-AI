@@ -211,8 +211,9 @@ def test_mobile_funds_statement_shows_sales_and_expenses(live_garden):
         page.goto(base+"/garden")
         page.get_by_role("button",name="流水",exact=True).tap()
         page.get_by_text("出售观赏菌菇 · 回归测试",exact=False).wait_for()
-        page.get_by_role("button",name="出售收入",exact=True).tap()
-        page.locator('dialog button[aria-current="page"]').filter(has_text="出售收入").wait_for()
+        assert page.get_by_role("button",name="出售收入",exact=True).count()==0
+        page.get_by_role("button",name="收入",exact=True).tap()
+        page.locator('dialog button[aria-current="page"]').filter(has_text="收入").wait_for()
         page.get_by_text("出售观赏菌菇 · 回归测试",exact=False).wait_for()
         page.get_by_role("button",name="支出",exact=True).tap()
         page.locator('dialog button[aria-current="page"]').filter(has_text="支出").wait_for()

@@ -381,7 +381,7 @@ async function transactions(direction='all',before_id=null){
       notice(row.name+' · '+timing)+notice(realTime)+'</article>';
   }).join('');
   show('交易流水','<div class="filters">'+
-    [['all','全部'],['income','收入'],['expense','支出'],['sales','出售收入']]
+    [['all','全部'],['income','收入'],['expense','支出']]
       .map(([key,label])=>button(label,()=>transactions(key),{current:direction===key})).join('')+'</div>'+
     notice((mode==='solo'?'单机阳台':'联机阳台')+' · 当前余额 '+num(warehouse?.balance??state.data.coins)+' 花币')+
     (before_id===null?notice('园丁低保 · 每月5、10、15、20、25、30日，余额低于10花币有50%机会获得1花币。'):'')+
