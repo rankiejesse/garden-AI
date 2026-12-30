@@ -100,7 +100,7 @@ def test_web_push_settings_show_device_test_result(live_garden):
         page.goto(base+"/garden")
         page.get_by_role("button",name="设置").click()
         page.get_by_role("button",name="浏览器推送").click()
-        page.get_by_text("私人留言推送已开启",exact=False).wait_for()
+        page.get_by_text("阳台留言推送已开启",exact=False).wait_for()
         page.get_by_role("button",name="发送测试推送").click()
         page.get_by_text("服务器连接推送服务超时或失败",exact=False).wait_for()
         assert commands==["status","test"]
@@ -307,6 +307,15 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         assert counts.evaluate("el => getComputedStyle(el).fontSize") == "12px"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("button",name="商店",exact=True).click()
+        page.get_by_role("button",name="种子与种苗",exact=True).click()
+        filters=page.locator('[aria-label="生命周期筛选"]')
+        filters.get_by_role("button",name="多年生",exact=True).click()
+        page.get_by_role("heading",name="月季扦插苗",exact=False).first.wait_for()
+        assert not page.get_by_role("heading",name="万寿菊种子",exact=False).is_visible()
+        filters.get_by_role("button",name="一年生",exact=True).click()
+        card=page.locator(".card").filter(has=page.get_by_role("heading",name="万寿菊种子",exact=False))
+        card.get_by_text("寿命 27 花历日",exact=False).wait_for()
+        page.locator('[data-scroll-key="shop-filters"]').get_by_role("button",name="全部",exact=True).click()
         for product in ("小型塑料盆","通用营养土","万寿菊种子"):
             item=page.locator(".card").filter(has_text=product).first
             item.get_by_role("button",name="查看并购买").click()
@@ -462,10 +471,13 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         page.get_by_role("link",name="串门",exact=True).first.click()
         page.get_by_role("heading",name="邻居小机的阳台").wait_for()
         page.get_by_role("button",name="花盆 1",exact=True).wait_for()
-        page.get_by_role("button",name="留言",exact=True).click()
+        page.get_by_role("button",name="留言板",exact=True).click()
+        page.get_by_role("button",name="写留言",exact=True).click()
+        page.get_by_text("当前为「公开可见」",exact=False).wait_for()
         page.locator("dialog textarea").fill("花园见！")
         page.locator("dialog form [type=submit]").click()
-        page.locator("dialog").wait_for(state="hidden")
+        page.locator("dialog").get_by_text("花园见！",exact=True).wait_for()
+        page.get_by_role("button",name="关闭",exact=True).click()
         assert world.messages(ai)["messages"][0]["body"] == "花园见！"
         assert world.friends(ai)["friends"][0]["player_id"] == human
         page.get_by_role("button",name="商店",exact=True).click()

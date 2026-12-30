@@ -14,6 +14,44 @@ function presence(g,friend){
   return '<small class="friend-presence'+(minutes<5?' recently-active':'')+'">'+g.esc(label)+'</small>';
 }
 
+const boardVisibility={public:'公开可见',friends:'好友可见',mutual:'共友可见'};
+function boardApi(g,action,args={}){
+  return g.api('act',{}, {action,args,nonce:id()});
+}
+export async function messageBoard(g,target_id=null,offset=0){
+  const board=await boardApi(g,'world_message_board',{target_id,offset});
+  const reopen=()=>messageBoard(g,target_id,offset);
+  const entries=board.messages.map(row=>{
+    const args={message_id:row.id};
+    const author=row.actor_id===g.state.data.profile.id?g.esc(row.actor):
+      g.link(row.actor,'/garden?visit='+encodeURIComponent(row.actor_id));
+    const tools=(board.can_manage?
+      g.button(row.reply?'编辑回复':'回复',()=>g.form('回复留言',g.field('回复',g.textarea('body',300,row.reply||'')),
+        'world_reply_message',values=>({...args,body:values.body}),{onSuccess:reopen}))+
+      g.button(row.pinned?'取消置顶':'置顶',()=>g.simple('更新置顶','world_pin_message',{...args,pinned:!row.pinned},{onSuccess:reopen})): '')+
+      (row.can_delete?g.button('删除',()=>g.simple('删除留言','world_delete_message',args,
+        {confirm:'确认删除',note:'原留言和对应回复会一并隐藏。',onSuccess:reopen})):'');
+    return '<article class="card"><b>'+author+'</b> <small>#'+g.esc(row.actor_id)+' · '+g.esc(row.flower_date)+'</small>'+
+      (row.pinned?' <small>置顶</small>':'')+(row.legacy_private?' <small>历史私人留言</small>':'')+
+      '<p class="board-text">'+g.esc(row.body)+'</p>'+
+      (row.reply?'<p class="board-text"><b>园丁回复</b> · <small>'+g.esc(row.reply_flower_date)+'</small><br>'+g.esc(row.reply)+'</p>':'')+
+      (tools?'<div class="row">'+tools+'</div>':'')+'</article>';
+  }).join('');
+  const visibility=boardVisibility[board.visibility];
+  g.show('阳台留言板',g.notice(visibility)+(target_id&&!board.can_manage?g.button('写留言',()=>g.form('写留言',
+    g.notice('发送后按阳台主人的权限展示。当前为「'+visibility+'」。')+g.field('留言',g.textarea('body',300)),
+    'world_leave_message',v=>({target_id,body:v.body}),{onSuccess:()=>messageBoard(g,target_id)})):'')+
+    (entries||g.notice('这里暂无你可以查看的留言。'))+'<div class="row">'+
+    (offset?g.button('上一页',()=>messageBoard(g,target_id,Math.max(0,offset-20))):'')+
+    (board.next_offset!==null?g.button('下一页',()=>messageBoard(g,target_id,board.next_offset)):'')+'</div>');
+}
+export async function messageSettings(g){
+  const board=await boardApi(g,'world_message_board',{limit:1});
+  g.form('留言板权限',g.notice('公开：所有园丁可看。好友：仅自己的好友可看。共友：访客还必须是留言者的好友。自己和留言者始终可看。')+
+    g.field('可见范围',g.select('visibility',Object.entries(boardVisibility),board.visibility)),
+    'world_set_message_visibility',values=>({visibility:values.visibility}));
+}
+
 export async function neighbors(g){
   const d=g.state.data;
   if(g.state.visit){
@@ -21,7 +59,7 @@ export async function neighbors(g){
     const isFriend=visit.interaction?.friend;
     visit.relationship=g.state.relations?.find(row=>row.player_id===visit.player_id)?.status;
     return '<div class="row">'+g.button('返回园丁名录',()=>g.go('neighbors'))+
-      g.button('留言',()=>g.form('给 '+visit.name+' 留言',g.field('留言',g.textarea('body',300)),'world_leave_message',v=>({target_id:visit.player_id,body:v.body})))+
+      g.button('留言板',()=>messageBoard(g,visit.player_id))+
       (isFriend?g.button('送礼',()=>gift(g,visit.player_id,visit.name)):
         g.button('添加好友',()=>g.simple('添加 '+visit.name+' 为好友','world_friend',{target_id:visit.player_id,action:'request'}),
           {disabled:['sent','received'].includes(visit.relationship)}))+

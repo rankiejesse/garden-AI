@@ -34,6 +34,53 @@ def test_mcp_growth_previews_match_human_shop(garden, mode):
     assert products["fungus_bag_fly_agaric"] == next(p["growth_preview"] for p in fungi if p["species_id"] == "fly_agaric")
 
 
+def test_board_visibility_changes_apply_per_message_and_keep_legacy_private(garden):
+    world,_=garden
+    _,owner,owner_id=world.open_browser_account("留言板主人","sample-password")
+    _,sender,sender_id=world.open_browser_account("留言者","sample-password")
+    _,visitor,visitor_id=world.open_browser_account("访客","sample-password")
+    first=world.leave_message(sender,owner_id,"新的留言","unique")["message_id"]
+    assert world.leave_message(sender,owner_id,"新的留言","unique")["message_id"]==first
+    legacy=world.leave_message(sender,owner_id,"历史私人")["message_id"]
+    with world._transaction() as (c,_):
+        c.execute("DELETE FROM guestbook_board WHERE message_id=?",(legacy,))
+    second=world.leave_message(visitor,owner_id,"非好友留言")["message_id"]
+    def ids(key):
+        return [row["id"] for row in world.message_board(key,owner_id)["messages"]]
+    assert ids(visitor)==[second,first]
+    world.set_message_visibility(owner,"friends")
+    assert ids(visitor)==[second] and legacy in ids(sender)
+    world.friendship(visitor,owner_id)
+    world.friendship(owner,visitor_id,"accept")
+    assert ids(visitor)==[second,first]
+    world.set_message_visibility(owner,"mutual")
+    assert ids(visitor)==[second]
+    world.friendship(visitor,sender_id)
+    world.friendship(sender,visitor_id,"accept")
+    assert ids(visitor)==[second,first]
+    world.friendship(visitor,sender_id,"remove")
+    assert ids(visitor)==[second]
+    with pytest.raises(mp.WorldError):
+        world.pin_message(visitor,first)
+    world.pin_message(owner,first)
+    assert world.message_board(owner,limit=1)["messages"][0]["id"]==first
+    assert world.message_board(owner,limit=1,offset=1)["messages"][0]["id"]==second
+    world.reply_message(owner,first,"谢谢","reply-once")
+    world.reply_message(owner,first,"谢谢","reply-once")
+    assert next(row for row in world.message_board(sender,owner_id)["messages"] if row["id"]==first)["reply"]=="谢谢"
+    assert [event["kind"] for event in world.notifications(sender)["events"]].count("message_reply")==1
+    assert all(event["kind"]!="message_reply" for event in world.notifications(visitor)["events"])
+    with world._transaction() as (c,_):
+        assert c.execute("SELECT count(*) FROM push_events WHERE category='message'").fetchone()[0]==4
+    world.reply_message(owner,legacy,"仍仅双方可见")
+    world.pin_message(owner,legacy)
+    world.set_message_visibility(owner,"public")
+    assert legacy not in ids(visitor)
+    assert world.message_board(sender,owner_id)["messages"][0]["reply"]=="仍仅双方可见"
+    world.delete_message(sender,first)
+    assert first not in ids(owner)
+
+
 def test_mcp_handbook_guidance_is_read_only_and_available_in_both_modes(garden):
     world, _ = garden
     _, key, _ = world.open_browser_account("读手册的园丁", "sample-password")

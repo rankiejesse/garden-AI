@@ -170,6 +170,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
     held = int(plant["held_hours"]) if "held_hours" in plant.keys() else 0
+    bloom_started=plant["bloom_started_at"] if "bloom_started_at" in plant.keys() else None
     soil_state = None
     soil_batch_id = None
     overhead = False
@@ -356,6 +357,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         elif flower_count and season_state != "dormant":
             phase = "flowering"
         if phase == "flowering" and previous_phase != "flowering" and not flower_count:
+            bloom_started=instant.isoformat()
             try:
                 lost_blooms = active_issue_effects(conn, plant["id"])["bloom_yield_loss"]
             except (AttributeError, TypeError, sqlite3.OperationalError):
@@ -383,13 +385,13 @@ def _simulate_plant(conn, plant, now=None, weather=None):
                  soil_state["organic_matter"],soil_batch_id))
         except (sqlite3.OperationalError, KeyError, TypeError):
             pass
-    conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, held_hours=?, stage=?, health=?, water=?,
+    conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, held_hours=?, bloom_started_at=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
       recovery_progress=?,resilience=?,leaf_damage=?,season_state=?,dormancy_hours=?,
       winter_damage=?,last_season_year=?,
       death_reason=COALESCE(?,death_reason) WHERE id=?""",
-      (now.isoformat(), age, held, phase, health, water, nutrients, stress, severe, alive, flower_count,
+      (now.isoformat(), age, held, bloom_started, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
        season_state, dormancy_hours, winter_damage, last_season_year, reason, plant["id"]))
     if reason:

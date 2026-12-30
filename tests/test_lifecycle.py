@@ -29,6 +29,18 @@ def test_reference_maturity_is_preserved_for_balance_comparison():
     assert SPECIES["rose"]["reference_days_to_maturity"] == 120
 
 
+def test_shop_lifecycle_filters_preserve_plant_values():
+    from flower_garden import server
+    annual=server.get_shop_catalog("annual")
+    perennial=server.get_shop_catalog("perennial")
+    assert all(row["lifecycle"]["type"]=="annual" for row in annual)
+    assert all(row["lifecycle"]["type"]=="perennial" for row in perennial)
+    rose=next(row["lifecycle"] for row in perennial if row["species_id"]=="rose")
+    assert rose["lifespan_game_days"]==540 and rose["rebloom_gap_game_days"]==14
+    for row in annual:
+        assert phase_for_age(row["species_id"],row["lifecycle"]["lifespan_game_days"])=="dead"
+
+
 def test_shop_timelines_follow_game_stages_and_match_species_catalogs():
     from flower_garden import server
     from flower_garden.fungi_catalog import FUNGI

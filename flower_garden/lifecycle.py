@@ -29,6 +29,23 @@ def lifecycle_profile(species_id):
             "rebloom_interval_days":sp.get("rebloom_interval_days", 45),
             "dormancy_days":sp.get("dormancy_days", 0), "senescence_days":0}
 
+
+def shop_lifecycle(species_id):
+    profile=lifecycle_profile(species_id)
+    seasonal=seasonal_profile(species_id)
+    annual=profile["kind"]=="annual"
+    maturity=SPECIES[species_id]["days_to_maturity"]
+    return {
+        "type":"annual" if annual else "perennial",
+        "label":"一年生" if annual else "多年生",
+        "lifespan_game_days":maturity+profile["flowering_days"]+profile["senescence_days"] if annual else LIFESPANS.get(species_id),
+        "growth_game_days":maturity,
+        "flowering_game_days":profile["flowering_days"],
+        "rebloom_gap_game_days":None if annual else profile["dormancy_days"] if seasonal["geophyte"] else profile["rebloom_interval_days"],
+        "dormancy":("花后休眠" if seasonal["geophyte"] else "冬季落叶休眠" if seasonal["deciduous"] else "无固定休眠期"),
+        "held_flowers_pause_cycle":not annual,
+    }
+
 def pre_bloom_stages(maturity):
     return (
         ("germination", "萌芽期", min(2.0, maturity * .10)),

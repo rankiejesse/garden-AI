@@ -67,6 +67,9 @@ CREATE INDEX IF NOT EXISTS social_log_pair_kind ON social_log(actor,target,kind,
 CREATE TABLE IF NOT EXISTS guestbook(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), body TEXT NOT NULL, day TEXT NOT NULL, event_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS guestbook_target_id ON guestbook(target,id);
 CREATE INDEX IF NOT EXISTS guestbook_actor_day ON guestbook(actor,day);
+CREATE TABLE IF NOT EXISTS guestbook_settings(player_id INTEGER PRIMARY KEY REFERENCES players(id), visibility TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS guestbook_board(message_id INTEGER PRIMARY KEY REFERENCES guestbook(id),
+    pinned INTEGER NOT NULL DEFAULT 0, reply TEXT, replied_at TEXT, legacy_private INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_theft_per_day ON social_log(actor,day) WHERE kind='steal';
 CREATE UNIQUE INDEX IF NOT EXISTS one_fungus_theft_per_day ON social_log(actor,day) WHERE kind='steal_fungus';
 CREATE UNIQUE INDEX IF NOT EXISTS one_water_per_target_plant_day ON social_log(actor,target,day,ref) WHERE kind='water';
@@ -505,12 +508,12 @@ class World:
                         "pending": self._pending_notices(c, pid)}
 
     def _log(self,c,now,actor,target,kind,ref,detail):
-        if kind in ("message","gift","gift_item"):
-            category="message" if kind=="message" else "gift"
-            push.emit(c,target,category,"阳台有新留言" if category=="message" else "你收到了一份礼物")
+        if kind in ("message","message_reply","gift","gift_item"):
+            category="message" if kind in {"message","message_reply"} else "gift"
+            push.emit(c,target,category,{"message":"阳台有新留言","message_reply":"阳台留言有新回复"}.get(kind,"你收到了一份礼物"))
         c.execute('INSERT INTO social_log(actor,target,kind,day,ref,event_at,detail) VALUES(?,?,?,?,?,?,?)',
                   (actor,target,kind,now.astimezone(CN).date().isoformat(),ref,now.isoformat(),json_safe(detail)))
-        if kind not in {"message", "friend_accept"}:
+        if kind not in {"message", "message_reply", "friend_accept"}:
             self._record_activity(c, actor, "world")
             for pid in {actor, target}:
                 self._award_achievements(c, pid, "world", achievements.social_progress(c, pid))
@@ -856,6 +859,8 @@ class World:
                 "world_feed_friend": lambda actor, **args: self.help(actor, kind="feed", **args), "world_notifications": self.notifications,
                 "world_visitors": self.visitors, "world_leave_message": self.leave_message,
                 "world_messages": self.messages, "world_delete_message": self.delete_message,
+                "world_message_board": self.message_board, "world_reply_message": self.reply_message,
+                "world_pin_message": self.pin_message, "world_set_message_visibility": self.set_message_visibility,
                 "world_market": self.market, "world_golden_bell": self.golden_bell, "world_ring_bell": self.ring_bell, "world_bell_message": self.bell_message, "world_gallery": self.public_gallery,
                 "world_mist_fungus_friend": self.help_fungus,
             }
@@ -1338,8 +1343,10 @@ class World:
                 require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target=? AND day=?',(pid,target_id,day)).fetchone()[0]<3,'今天给这位园丁的留言已达3条')
                 require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND day=?',(pid,day)).fetchone()[0]<20,'今天的留言已达20条')
                 mid=c.execute('INSERT INTO guestbook(actor,target,body,day,event_at) VALUES(?,?,?,?,?)',(pid,target_id,body,day,now.isoformat())).lastrowid
+                c.execute("INSERT INTO guestbook_board(message_id) VALUES(?)",(mid,))
                 self._log(c,now,pid,target_id,'message',mid,{'message_id':mid})
-                return dict(ok=True,message_id=mid,target_id=public_id(target_id),flower_date=flower_date(now))
+                return dict(ok=True,message_id=mid,target_id=public_id(target_id),
+                            visibility=self._board_visibility(c,target_id),flower_date=flower_date(now))
             return self._once(c,pid,request_id,json_safe(['message',target_id,body]),execute)
 
     def _event_page(self,c,pid,limit,before_id,incoming,kinds=(),*,notifications=False):
@@ -1360,7 +1367,7 @@ class World:
         rows=c.execute(f"""SELECT l.id,l.kind,l.event_at,l.detail,l.actor AS actor_id,l.target AS target_id,
            a.name AS actor,b.name AS target,g.body AS message_body,g.deleted AS message_deleted
            FROM social_log l JOIN players a ON a.id=l.actor JOIN players b ON b.id=l.target
-           LEFT JOIN guestbook g ON l.kind='message' AND g.id=l.ref
+           LEFT JOIN guestbook g ON l.kind IN ('message','message_reply') AND g.id=l.ref
            WHERE {condition} ORDER BY l.id DESC LIMIT ?""",(*params,limit+1)).fetchall()
         events=[]
         for r in rows[:limit]:
@@ -1371,6 +1378,8 @@ class World:
             if event['kind']=='message':
                 event['detail']['deleted']=bool(deleted)
                 if not deleted:event['detail']['body']=body
+            elif event["kind"]=="message_reply":
+                event["detail"]["deleted"]=bool(deleted)
             events.append(event)
         return dict(ok=True,events=events,next_before_id=events[-1]['id'] if len(rows)>limit else None)
 
@@ -1484,7 +1493,7 @@ class World:
 
     def _notification_data(self, c, pid):
         pending = self._pending_notices(c, pid)
-        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message", "friend_accept"),
+        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message", "message_reply", "friend_accept"),
                                                       notifications=True)["events"]
                  if not event["detail"].get("deleted")]
         inbox.extend(self._bell_notices(c,pid))
@@ -1513,6 +1522,74 @@ class World:
             self._mark_notices_read(c, pid, self._unread_notices(c, pid, notifications))
         return dashboard.render_notifications(*notifications, unread_count=len(pending_announcements),
                                               friend_form=friend_form if actor["kind"] == "human" else None)
+
+    @staticmethod
+    def _board_visibility(c, owner):
+        row=c.execute("SELECT visibility FROM guestbook_settings WHERE player_id=?",(owner,)).fetchone()
+        return row[0] if row else "public"
+
+    def message_board(self,token,target_id=None,limit=20,offset=0):
+        require(type(offset) is int and offset>=0 and type(limit) is int and 1<=limit<=50,"分页参数无效")
+        with self._transaction() as (c,now):
+            actor=self._actor(c,token)
+            pid=actor["id"]
+            owner=pid if target_id is None or target_id in (pid,public_id(pid),actor["name"]) else self._target(c,target_id,pid)["id"]
+            visibility=self._board_visibility(c,owner)
+            friends={row[0] for row in c.execute("""SELECT CASE WHEN a=? THEN b ELSE a END FROM friendships
+                WHERE accepted=1 AND (a=? OR b=?)""",(pid,pid,pid))}
+            access=["g.actor=? OR g.target=?"]
+            values=[pid,pid]
+            if visibility=="public" or (visibility=="friends" and owner in friends):
+                access.append("b.legacy_private=0")
+            elif visibility=="mutual" and owner in friends:
+                access.append("""b.legacy_private=0 AND EXISTS (SELECT 1 FROM friendships f WHERE f.accepted=1
+                    AND f.a=min(?,g.actor) AND f.b=max(?,g.actor))""")
+                values.extend((pid,pid))
+            rows=c.execute(f"""SELECT g.id,g.actor AS actor_id,p.name AS actor,g.body,g.event_at,
+                COALESCE(b.pinned,0) AS pinned,b.reply,b.replied_at,COALESCE(b.legacy_private,1) AS legacy_private
+                FROM guestbook g JOIN players p ON p.id=g.actor LEFT JOIN guestbook_board b ON b.message_id=g.id
+                WHERE g.target=? AND g.deleted=0 AND ({' OR '.join('('+rule+')' for rule in access)})
+                ORDER BY pinned DESC,g.id DESC LIMIT ? OFFSET ?""",(owner,*values,limit+1,offset)).fetchall()
+            return dict(ok=True,owner_id=public_id(owner),visibility=visibility,can_manage=pid==owner,
+                        messages=[{**dict(row),"actor_id":public_id(row["actor_id"]),
+                                   "can_delete":pid in (owner,row["actor_id"]),
+                                   "flower_date":flower_date(engine.parse_dt(row["event_at"])),
+                                   "reply_flower_date":flower_date(engine.parse_dt(row["replied_at"])) if row["replied_at"] else None}
+                                  for row in rows[:limit]],
+                        next_offset=offset+limit if len(rows)>limit else None)
+
+    def set_message_visibility(self,token,visibility):
+        require(visibility in {"public","friends","mutual"},"请选择公开、好友或共友可见")
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)["id"]
+            c.execute("INSERT OR REPLACE INTO guestbook_settings VALUES(?,?)",(pid,visibility))
+        return dict(ok=True,visibility=visibility)
+
+    def pin_message(self,token,message_id,pinned=True):
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)["id"]
+            row=c.execute("SELECT 1 FROM guestbook WHERE id=? AND target=? AND deleted=0",(message_id,pid)).fetchone()
+            require(row is not None,"只有阳台主人可以置顶留言")
+            c.execute("INSERT OR IGNORE INTO guestbook_board(message_id,legacy_private) VALUES(?,1)",(message_id,))
+            c.execute("UPDATE guestbook_board SET pinned=? WHERE message_id=?",(int(pinned),message_id))
+        return dict(ok=True,message_id=message_id,pinned=pinned)
+
+    def reply_message(self,token,message_id,body,request_id=None):
+        body=body.strip()
+        require(1<=len(body)<=MAX_MESSAGE_LENGTH and not any(unicodedata.category(ch).startswith('C') and ch not in ('\n','\t','\u200d') for ch in body),"回复须为1至300字，不得含控制字符")
+        with self._transaction() as (c,now):
+            pid=self._actor(c,token)["id"]
+            def execute():
+                row=c.execute("""SELECT g.actor,b.reply FROM guestbook g LEFT JOIN guestbook_board b ON b.message_id=g.id
+                    WHERE g.id=? AND g.target=? AND g.deleted=0""",(message_id,pid)).fetchone()
+                require(row is not None,"只有阳台主人可以回复留言")
+                if row["reply"]!=body:
+                    c.execute("INSERT OR IGNORE INTO guestbook_board(message_id,legacy_private) VALUES(?,1)",(message_id,))
+                    c.execute("UPDATE guestbook_board SET reply=?,replied_at=? WHERE message_id=?",(body,now.isoformat(),message_id))
+                    if row["reply"] is None:
+                        self._log(c,now,pid,row["actor"],"message_reply",message_id,{"message_id":message_id})
+                return dict(ok=True,message_id=message_id)
+            return self._once(c,pid,request_id,json_safe(["reply_message",message_id,body]),execute)
 
     def messages(self,token,limit=30,before_id=None):
         limit=max(1,min(100,int(limit)))
@@ -1811,8 +1888,28 @@ def world_visitors(player_key:str,limit:int=30,before_id:int|None=None)->dict:
 
 @mcp.tool()
 def world_leave_message(player_key:str,target_id:str|int,body:str,request_id:str|None=None)->dict:
-    """给任意已注册园丁留言（不要求好友），1至300字；每人每天对同一园丁最多3条、全服20条。"""
+    """给其他园丁的阳台留言板留言。可先用 world_message_board 查可见范围。1至300字，无须好友。"""
     return response(world().leave_message,player_key,target_id,body,request_id)
+
+@mcp.tool()
+def world_message_board(player_key:str,target_id:str|int|None=None,limit:int=20,offset:int=0)->dict:
+    """按当前权限查看指定阳台的留言板，省略目标则查看自己的。置顶优先，支持分页。"""
+    return response(world().message_board,player_key,target_id,limit,offset)
+
+@mcp.tool()
+def world_reply_message(player_key:str,message_id:int,body:str,request_id:str|None=None)->dict:
+    """阳台主人回复留言；首次回复会通知留言者，历史私人留言及回复仍不公开。"""
+    return response(world().reply_message,player_key,message_id,body,request_id)
+
+@mcp.tool()
+def world_pin_message(player_key:str,message_id:int,pinned:bool=True)->dict:
+    """阳台主人置顶或取消置顶留言。"""
+    return response(world().pin_message,player_key,message_id,pinned)
+
+@mcp.tool()
+def world_set_message_visibility(player_key:str,visibility:str)->dict:
+    """设置自己的留言板权限：public 公开、friends 好友、mutual 共友。历史私人留言仍仅双方可见。"""
+    return response(world().set_message_visibility,player_key,visibility)
 
 @mcp.tool()
 def world_messages(player_key:str,limit:int=30,before_id:int|None=None)->dict:
@@ -1861,7 +1958,8 @@ SOCIAL_ACTIONS = (
     "world_calendar", "world_gardens", "world_random_neighbor", "world_visit", "world_friend", "world_friends",
     "world_gift_flower", "world_gift_item", "world_gift_items", "world_steal_flower", "world_steal_fungus", "world_water_friend", "world_feed_friend",
     "world_notifications", "world_visitors", "world_leave_message", "world_messages",
-    "world_delete_message", "world_market", "world_golden_bell", "world_ring_bell", "world_bell_message", "world_gallery", "world_mist_fungus_friend",
+    "world_delete_message", "world_message_board", "world_reply_message", "world_pin_message", "world_set_message_visibility",
+    "world_market", "world_golden_bell", "world_ring_bell", "world_bell_message", "world_gallery", "world_mist_fungus_friend",
 )
 
 

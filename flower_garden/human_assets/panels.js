@@ -52,7 +52,16 @@ function productCard(g,p,shopMode){
   return card(g,iconFor(p.kind)+' '+p.name,'<span class="amount">'+g.esc(amount)+'</span>'+
     (shopMode?'<small>已持有 '+g.num(p.owned)+(p.limit===null?'':' · 还可购买 '+p.remaining)+'</small>':'')+
     '<p class="subtle">'+g.esc(p.purpose)+'</p>'+
+    (shopMode?lifecycleDetails(g,p.lifecycle):'')+
     g.button(shopMode?'查看并购买':'查看或使用',()=>shopMode?buy(g,p):useProduct(g,p),{style:'compact-action'}));
+}
+function lifecycleDetails(g,life){
+  if(!life)return '';
+  return '<p><small class="quiet-meta">'+g.esc([life.label,
+    '寿命 '+(life.lifespan_game_days===null?'无固定上限':g.num(life.lifespan_game_days)+' 花历日'),
+    '首次开花约 '+g.num(life.growth_game_days)+' 日','基础花期 '+g.num(life.flowering_game_days)+' 日',
+    life.rebloom_gap_game_days===null?'不复花':'复花间隔 '+g.num(life.rebloom_gap_game_days)+' 日',
+    life.dormancy,life.held_flowers_pause_cycle?'留花会暂停花期循环':''].filter(Boolean).join(' · '))+'</small></p>';
 }
 function productDetails(g,p){
   const range=values=>values.join('–');
@@ -83,18 +92,21 @@ function growthDetails(g, preview){
     '<small class="quiet-meta">'+g.esc(stages+window+real)+'<br>'+g.esc(preview.assumptions)+'</small></div>';
 }
 export function shop(g){
-  const {data,shopGroup,shopQuery}=g.state;
+  const {data,shopGroup,shopQuery,shopLifecycle}=g.state;
   const known=new Set(groups.flatMap(row=>row[2]));
   const groupsWithOther=[...groups,['other','其他设施',[]]];
   const current=groupsWithOther.find(row=>row[0]===shopGroup);
   const query=shopQuery.trim().toLowerCase();
   const matches=p=>!query||(p.name+' '+p.purpose).toLowerCase().includes(query);
   const visible=data.products.filter(p=>shopGroup!=="permanent"&&(!current||
-    (current[0]==='other'?!known.has(p.group_kind):current[2].includes(p.group_kind)))&&matches(p));
+    (current[0]==='other'?!known.has(p.group_kind):current[2].includes(p.group_kind)))&&matches(p)&&
+    (shopGroup!=='seeds'||shopLifecycle==='all'||p.lifecycle?.type===shopLifecycle));
   const permanent=(!shopGroup||shopGroup==="permanent")?data.permanent_shop.filter(matches):[];
   const lease=!shopGroup&&!query?'<section>'+leaseCard(g)+'</section>':'';
   return '<div class="row spread"><h2 class="section-title">园艺商店</h2><form class="row" data-live-search><input aria-label="搜索商品" placeholder="搜索种子、花盆…" value="'+g.esc(shopQuery)+'"><button>搜索</button></form></div>'+
     '<div class="filters" data-scroll-key="shop-filters">'+[['','全部'],['permanent','永久设施'],...groupsWithOther].map(([key,title])=>g.button(title,()=>{g.state.shopGroup=key;g.update();},{current:shopGroup===key})).join('')+'</div>'+
+    (shopGroup==='seeds'?'<div class="filters" aria-label="生命周期筛选">'+[['all','全部'],['annual','一年生'],['perennial','多年生']]
+      .map(([key,title])=>g.button(title,()=>{g.state.shopLifecycle=key;g.update();},{current:shopLifecycle===key})).join('')+'</div>':'')+
     (permanent.length?'<section><h3>永久设施</h3><div class="cards">'+permanent.map(item=>permanentCard(g,item)).join('')+'</div></section>':'')+
     lease+
     (visible.length?'<div class="cards">'+visible.map(p=>productCard(g,p,true)).join('')+'</div>':'')+

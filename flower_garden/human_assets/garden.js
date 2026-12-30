@@ -1,6 +1,6 @@
 import {renderScene, place} from './scene.js';
 import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus} from './panels.js';
-import {collections, neighbors, galleryStrip, market} from './collections.js';
+import {collections, neighbors, galleryStrip, market, messageBoard, messageSettings} from './collections.js';
 
 const root = document.querySelector('#garden');
 const mode = root.dataset.mode;
@@ -8,7 +8,7 @@ const profile = root.dataset.profile;
 const proof = root.dataset.proof;
 const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const num = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(value);
-const state = {data:null, filterScroll:{}, pageScroll:{}, tab:'balcony', shopGroup:'', shopQuery:'', bagGroup:'goods', neighbors:{offset:0,q:'',relationship:'all'}, visit:null};
+const state = {data:null, filterScroll:{}, pageScroll:{}, tab:'balcony', shopGroup:'', shopLifecycle:'all', shopQuery:'', bagGroup:'goods', neighbors:{offset:0,q:'',relationship:'all'}, visit:null};
 const availableTabs = [
   ['balcony','▧','阳台'], ['shop','✿','商店'], ['bag','▤','背包'],
   ...(mode==='world' ? [['neighbors','⌂','邻居']] : []), ['collections','◇','收藏']
@@ -17,11 +17,11 @@ const sessionKey = 'garden-ui/'+profile+'/'+mode;
 try {
   const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'{}');
   if(availableTabs.some(t=>t[0]===saved.tab))state.tab=saved.tab;
-  for(const key of ['shopGroup','shopQuery','bagGroup','neighbors','filterScroll','pageScroll'])if(saved[key]!==undefined)state[key]=saved[key];
+  for(const key of ['shopGroup','shopLifecycle','shopQuery','bagGroup','neighbors','filterScroll','pageScroll'])if(saved[key]!==undefined)state[key]=saved[key];
 } catch {}
 function saveNavigation(){
-  const {tab,shopGroup,shopQuery,bagGroup,neighbors,filterScroll,pageScroll}=state;
-  try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopQuery,bagGroup,neighbors,filterScroll,pageScroll})); } catch {}
+  const {tab,shopGroup,shopLifecycle,shopQuery,bagGroup,neighbors,filterScroll,pageScroll}=state;
+  try { sessionStorage.setItem(sessionKey,JSON.stringify({tab,shopGroup,shopLifecycle,shopQuery,bagGroup,neighbors,filterScroll,pageScroll})); } catch {}
 }
 let callbacks = new Map(), counter = 0, rendering = false, shownPage = "";
 let thumbnails;
@@ -40,7 +40,7 @@ const number = (name, value, min=0,max=10000,step=1) =>
   '<input type="number" inputmode="decimal" name="'+esc(name)+'" value="'+esc(value)+'" min="'+min+'" max="'+max+'" step="'+step+'" required>';
 const field = (label, control) => '<label>'+esc(label)+control+'</label>';
 const text = (name,value='',max=80) => '<input name="'+esc(name)+'" value="'+esc(value)+'" maxlength="'+max+'">';
-const textarea = (name,max=500) => '<textarea name="'+esc(name)+'" maxlength="'+max+'"></textarea>';
+const textarea = (name,max=500,value='') => '<textarea name="'+esc(name)+'" maxlength="'+max+'">'+esc(value)+'</textarea>';
 function nonce(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');}
 async function api(task, query={}, payload, signal) {
   const params=new URLSearchParams({mode,...query});
@@ -261,7 +261,8 @@ async function renderPage(stillIdle){
     (key==='neighbors'&&pending?' <small>待处理 '+num(pending)+'</small>':'')+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
-  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+'</div>'+galleryStrip(game);
+  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+
+    (mode==='world'?button('留言板',()=>messageBoard(game)):'')+'</div>'+galleryStrip(game);
   if(state.tab==='shop')body=shop(game);
   if(state.tab==='bag')body=bag(game);
   if(state.tab==='neighbors')body=await neighbors(game);
@@ -421,7 +422,7 @@ async function pushSettings(){
   try{selected=JSON.parse(localStorage.getItem(preferences))||selected;}catch{}
   if(delivery?.registered)selected=delivery.categories;
   show('浏览器推送',notice(Notification.permission==='denied'?'浏览器已拒绝通知权限，可在网站权限设置中开启。':
-    delivery?.registered?'此设备已订阅当前账号。'+(selected.includes('message')?' 私人留言推送已开启。':' 私人留言推送已关闭。'):
+    delivery?.registered?'此设备已订阅当前账号。'+(selected.includes('message')?' 阳台留言推送已开启。':' 阳台留言推送已关闭。'):
     subscription?'浏览器已有订阅，当前账号尚未绑定此设备。':'当前浏览器尚未订阅。')+
     notice('系统通知权限 '+({granted:'已允许',denied:'已拒绝',default:'待授权'}[Notification.permission])+
       ' · 推送后台 '+(registration.active?'正常':'准备中')+
@@ -488,7 +489,8 @@ function settings(){
     body+='<p>时间：'+(state.data.speed?state.data.speed+' 倍':'暂停')+'</p><div class="row">'+[0,1,5,10].map(speed=>button(speed?speed+' 倍':'暂停',()=>simple('调整时间','set_game_speed',{speed}),{current:speed===state.data.speed})).join('')+
       button('阳台环境',environment)+'</div>';
   }
-  show('设置',body+'<div class="row">'+newFeatureButton('浏览器推送',()=>pushSettings(),'push')+'</div>');
+  show('设置',body+'<div class="row">'+newFeatureButton('浏览器推送',()=>pushSettings(),'push')+
+    (mode==='world'?button('留言板权限',()=>messageSettings(game)):'')+'</div>');
 }
 root.addEventListener('click',async event=>{
   const closeButton=event.target.closest('[data-close]');

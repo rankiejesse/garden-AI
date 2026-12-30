@@ -423,6 +423,7 @@ def render_golden_bell(data):
 
 def render_shop(*, private=False, human=False, facility=None):
     from .loads import weight
+    from .lifecycle import shop_lifecycle
     back = "/solo" if private else "/"
     grouped = [(key, label, [(item_id,item) for item_id,item in ITEMS.items() if item["kind"] in kinds])
                for key, label, kinds in SHOP_GROUPS]
@@ -442,6 +443,10 @@ def render_shop(*, private=False, human=False, facility=None):
         '{display:none}'
         for key, _, _ in grouped
     )
+    filter_style += "".join(
+        f'.shop-category:has(#life-{kind}:checked) .shop-card:not([data-life="{kind}"]){{display:none}}'
+        for kind in ("annual","perennial")
+    )
     sections = []
     for key, label, items in grouped:
         cards = []
@@ -451,17 +456,32 @@ def render_shop(*, private=False, human=False, facility=None):
             buy_url = escape("/play?" + urlencode({"mode": mode, "action": "buy_item", "item_id": item_id}))
             buy = f'<a href="{buy_url}">购买</a>' if human else ""
             growth = product_growth(item)
+            life = shop_lifecycle(item["species_id"]) if item.get("species_id") else None
+            life_markup = ""
+            life_attr = ""
+            if life:
+                life_attr = f' data-life="{life["type"]}"'
+                lifespan = life["lifespan_game_days"]
+                gap = life["rebloom_gap_game_days"]
+                life_markup = (f'<p>{life["label"]} · 寿命 {str(lifespan) + " 花历日" if lifespan is not None else "无固定上限"}'
+                               f' · 首次开花约 {life["growth_game_days"]} 日 · 基础花期 {life["flowering_game_days"]} 日'
+                               f' · {"复花间隔 " + str(gap) + " 日" if gap is not None else "不复花"} · {life["dormancy"]}</p>')
             estimate = (f'<p><small>理想条件下，{growth["milestone"]}约需 {growth["total_game_hours"]:g} 花历小时</small></p>'
                         if growth else "")
             cards.append(
-                f'<article class="shop-card"><b>{escape(item["name"])}</b><p>{escape(info["purpose"])}</p>'
+                f'<article class="shop-card"{life_attr}><b>{escape(item["name"])}</b><p>{escape(info["purpose"])}</p>'
                 f'<div class="shop-price"><strong>{item["price"]:g}</strong><small>花币 / {escape(item["unit"])}</small></div>'
                 + (f'<small>重量 {weight(item_id):g} kg</small>' if weight(item_id) else "") +
-                f'{estimate}{product_details(info)}{buy}</article>'
+                f'{life_markup}{estimate}{product_details(info)}{buy}</article>'
             )
+        life_filters = ('<div class="catalog-controls" aria-label="生命周期筛选">' + "".join(
+            f'<div class="catalog-filter"><input id="life-{kind}" type="radio" name="shop-life"'
+            f'{" checked" if kind=="all" else ""}><label for="life-{kind}">{text}</label></div>'
+            for kind,text in (("all","全部"),("annual","一年生"),("perennial","多年生"))
+        )+'</div>') if key=="plants" else ""
         sections.append(f'<div class="shop-category" data-category="{key}">'
                         f'<h2 class="shop-title" id="{key}">{label}</h2>'
-                        f'<section class="shop-grid" aria-labelledby="{key}">{"".join(cards)}</section></div>')
+                        f'{life_filters}<section class="shop-grid" aria-labelledby="{key}">{"".join(cards)}</section></div>')
     catalog_link = f"/garden?tab=shop&amp;mode={'solo' if private else 'world'}"
     permanent = '<div class="shop-category" data-category="permanent"><h2 class="shop-title">永久设施</h2><section class="shop-grid">'
     for item in expansion.shop_entries():
@@ -634,6 +654,7 @@ def render_public_gallery(showcase):
 VISITOR_ACTIONS = {
     "golden_bell": "黄金钟",
     "friend_accept": "接受了你的好友申请",
+    "message_reply": "回复了你的留言",
     "visit": "来访", "gift": "赠送鲜花", "gift_item": "赠送礼物", "steal": "摘走鲜花", "steal_fungus": "摘走菌菇",
     "water": "帮忙浇水", "feed": "帮忙喂蜂", "message": "留下留言", "fungus_help":"帮菌包补水",
 }

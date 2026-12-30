@@ -87,7 +87,7 @@ def test_message_push_timeout_does_not_block_other_devices(tmp_path):
     with patch.dict(sys.modules,{"pywebpush":SimpleNamespace(webpush=send,WebPushException=PushError)}):
         push.run_pass(world,"unused")
         push.run_pass(world,"unused")
-    assert len(sent)==1 and sent[0]["title"]=="私人留言" and sent[0]["url"]=="/notifications"
+    assert len(sent)==1 and sent[0]["title"]=="阳台留言与回复" and sent[0]["url"]=="/notifications"
     for host,index,result in (("fcm.googleapis.com",0,"TimeoutError"),("web.push.apple.com",1,"accepted")):
         status=push.configure(world,session,{"command":"status","endpoint":f"https://{host}/test-{index}"})
         assert status["registered"] and status["result"]==result and status["last_attempt"]
@@ -154,3 +154,77 @@ def test_worker_transport_preserves_the_signed_request(monkeypatch):
         stage="route"
         assert push.send_to_provider({"endpoint":endpoint},{},"unused")==("relay-route:HTTP 410",None)
     assert push_relay.mode()=="worker"
+
+
+def test_care_transitions_batch_cooldown_escalation_and_restart(tmp_path,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    now=[datetime(2026,6,1,tzinfo=timezone.utc)]
+    monkeypatch.setattr(push,"utc",lambda:now[0])
+    path=tmp_path/"care.sqlite3"
+    world=mp.World(path)
+    def scan(conditions):
+        with closing(world._connect()) as c,c:
+            push.observe_care(c,9,"world",conditions)
+            return [row[0] for row in c.execute("SELECT body FROM push_events ORDER BY id")]
+    assert scan({(1,"dry"):1})==[]
+    now[0]+=timedelta(minutes=1)
+    assert scan({(1,"dry"):1,(2,"dry"):1})==[]
+    now[0]+=timedelta(minutes=3)
+    both={(1,"dry"):1,(2,"dry"):1}
+    assert scan(both)==["你的2株植物需要浇水"]
+    world=mp.World(path)
+    now[0]+=timedelta(hours=23)
+    assert len(scan(both))==1
+    assert len(scan({**both,(1,"dry"):2}))==2
+    assert len(scan({(1,"dry"):2}))==2
+    assert len(scan({**both,(1,"dry"):2}))==2
+    now[0]+=timedelta(minutes=3)
+    assert len(scan({**both,(1,"dry"):2}))==3
+    now[0]+=timedelta(hours=24)
+    assert len(scan({**both,(1,"dry"):2}))==4
+
+
+def test_flower_and_fungus_cycle_ids_survive_repeat_scans_and_restart(tmp_path):
+    path=tmp_path/"cycles.sqlite3"
+    def scan(cycles):
+        with closing(mp.World(path)._connect()) as c,c:
+            for category, identities in cycles.items():
+                push.observe_cycles(c,9,"solo",category,identities)
+            return c.execute("SELECT count(*) FROM push_events").fetchone()[0]
+    first={"bloom":[("7","7:flowering-1")],"fungi":[("3:1","4:bag-a:1")]}
+    assert scan(first)==2
+    assert scan({"bloom":[],"fungi":[]})==2
+    assert scan(first)==2
+    assert scan({"bloom":[("7","7:flowering-2")],"fungi":[("3:1","4:bag-b:1")]})==4
+
+
+def test_failed_device_retries_same_event_without_repeating_on_successful_device(tmp_path):
+    from flower_garden import announcements
+    path=tmp_path/"retry.sqlite3"
+    world=mp.World(path)
+    recipient=world.register("接收提醒的园丁")
+    with closing(world._connect()) as c,c:
+        c.executemany("INSERT OR IGNORE INTO push_announcements VALUES(?)",((a["id"],) for a in announcements.ANNOUNCEMENTS))
+        for endpoint in ("https://fcm.googleapis.com/fcm/send/a","https://fcm.googleapis.com/fcm/send/b"):
+            c.execute("INSERT INTO push_devices VALUES(?,1,?,'[\"message\",\"announcement\"]',0)",
+                      (endpoint,json.dumps({"endpoint":endpoint})))
+        push.emit(c,int(recipient["player_id"])+1,"message","留言一")
+        push.emit(c,int(recipient["player_id"])+1,"message","留言二")
+        push.emit(c,None,"announcement","测试公告")
+    calls=[]
+    class PushError(Exception):
+        pass
+    def send(**kwargs):
+        device=kwargs["subscription_info"]["endpoint"][-1]
+        payload=json.loads(kwargs["data"])
+        calls.append((device,payload["id"],kwargs["headers"]["Topic"]))
+        if device=="a" and len(calls)==1:
+            raise TimeoutError
+    with patch.dict(sys.modules,{"pywebpush":SimpleNamespace(webpush=send,WebPushException=PushError)}):
+        push.run_pass(world,"unused")
+        world=mp.World(path)
+        push.run_pass(world,"unused")
+        push.run_pass(world,"unused")
+    assert len([call for call in calls if call[0]=="b"])==3
+    a=[call for call in calls if call[0]=="a"]
+    assert a[0]==a[1] and len(a)==4 and len({item[1] for item in a})==3

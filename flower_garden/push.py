@@ -3,6 +3,7 @@ import base64
 from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 import json
+from hashlib import sha256
 import logging
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from . import push_relay
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-CATEGORIES = {"message":"私人留言","announcement":"官方公告","friend_request":"好友申请",
+CATEGORIES = {"message":"阳台留言与回复","announcement":"官方公告","friend_request":"好友申请",
               "friend_accept":"好友通过","gift":"赠花与礼物","care":"植物养护","bloom":"花卉开花","fungi":"菌菇成熟"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS push_configuration(id INTEGER PRIMARY KEY CHECK(id=1), private_key TEXT NOT NULL);
@@ -25,6 +26,11 @@ CREATE TABLE IF NOT EXISTS push_events(id INTEGER PRIMARY KEY AUTOINCREMENT, pla
 CREATE TABLE IF NOT EXISTS push_announcements(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS push_observations(player_id INTEGER, mode TEXT, category TEXT, subjects TEXT NOT NULL,
  last_sent TEXT, PRIMARY KEY(player_id,mode,category));
+CREATE TABLE IF NOT EXISTS push_care_state(player_id INTEGER, mode TEXT, plant_id INTEGER, issue TEXT,
+ level INTEGER NOT NULL, first_seen TEXT NOT NULL, last_sent TEXT, sent_level INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(player_id,mode,plant_id,issue));
+CREATE TABLE IF NOT EXISTS push_cycles(player_id INTEGER, mode TEXT, category TEXT, cycle TEXT,
+ PRIMARY KEY(player_id,mode,category,cycle));
 CREATE TABLE IF NOT EXISTS push_delivered(endpoint TEXT,event_id INTEGER,PRIMARY KEY(endpoint,event_id));
 CREATE TABLE IF NOT EXISTS push_device_health(endpoint TEXT PRIMARY KEY, last_attempt TEXT NOT NULL, result TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_test_attempts(endpoint TEXT PRIMARY KEY, requested_at TEXT NOT NULL);
@@ -112,25 +118,69 @@ def configure(world,token,data=None):
         return {"ok":True}
 
 
-def observe(c,pid,mode,category,subjects):
-    now=utc()
-    old=c.execute("SELECT subjects,last_sent FROM push_observations WHERE player_id=? AND mode=? AND category=?",
+def observe_cycles(c,pid,mode,category,cycles):
+    # Adopt any already announced active cycle from pre-upgrade observations.
+    old=c.execute("SELECT subjects FROM push_observations WHERE player_id=? AND mode=? AND category=?",
                   (pid,mode,category)).fetchone()
-    previous=set(json.loads(old["subjects"])) if old else set()
-    sent=old["last_sent"] if old else None
-    new=subjects-previous
-    if new and (not sent or category!="care" or now-datetime.fromisoformat(sent)>=timedelta(minutes=30)):
-        emit(c,pid,category,f"有 {len(subjects)} 项{CATEGORIES[category]}提醒",mode)
-        sent=now.isoformat()
-    elif new:
-        subjects=previous.intersection(subjects)
-    c.execute("""INSERT INTO push_observations VALUES(?,?,?,?,?) ON CONFLICT(player_id,mode,category)
-        DO UPDATE SET subjects=excluded.subjects,last_sent=excluded.last_sent""",
-        (pid,mode,category,json.dumps(sorted(subjects)),sent))
+    previous=set(json.loads(old[0])) if old else set()
+    c.execute("DELETE FROM push_observations WHERE player_id=? AND mode=? AND category=?",(pid,mode,category))
+    count=0
+    for legacy,cycle in cycles:
+        inserted=c.execute("INSERT OR IGNORE INTO push_cycles VALUES(?,?,?,?)",(pid,mode,category,cycle)).rowcount
+        if legacy not in previous:
+            count+=inserted
+    if count:
+        emit(c,pid,category,f"有 {count} 项{CATEGORIES[category]}提醒",mode)
+
+
+CARE_MESSAGES = {
+    "dry":"你的{count}株植物需要浇水","wet":"你的{count}株植物土壤过湿",
+    "nutrients":"你的{count}株植物营养偏低","disease":"你的{count}株植物有病虫害",
+}
+
+
+def observe_care(c,pid,mode,conditions):
+    now=utc()
+    stamp=now.isoformat()
+    legacy=c.execute("""SELECT subjects,last_sent FROM push_observations
+        WHERE player_id=? AND mode=? AND category='care'""",(pid,mode)).fetchone()
+    if legacy:
+        for plant in json.loads(legacy["subjects"]):
+            if (int(plant),"dry") in conditions and legacy["last_sent"]:
+                c.execute("INSERT OR IGNORE INTO push_care_state VALUES(?,?,?,?,?,?,?,1)",
+                          (pid,mode,int(plant),"dry",1,stamp,legacy["last_sent"]))
+        c.execute("DELETE FROM push_observations WHERE player_id=? AND mode=? AND category='care'",(pid,mode))
+    rows=c.execute("SELECT * FROM push_care_state WHERE player_id=? AND mode=?",(pid,mode)).fetchall()
+    previous={(row["plant_id"],row["issue"]):row for row in rows}
+    for plant,issue in previous.keys()-conditions.keys():
+        c.execute("DELETE FROM push_care_state WHERE player_id=? AND mode=? AND plant_id=? AND issue=?",(pid,mode,plant,issue))
+    due={}
+    unsent={}
+    for (plant,issue),level in conditions.items():
+        row=previous.get((plant,issue))
+        if row is None:
+            c.execute("INSERT INTO push_care_state VALUES(?,?,?,?,?,?,NULL,0)",(pid,mode,plant,issue,level,stamp))
+            unsent.setdefault(issue,[]).append((plant,level))
+            continue
+        c.execute("UPDATE push_care_state SET level=? WHERE player_id=? AND mode=? AND plant_id=? AND issue=?",
+                  (level,pid,mode,plant,issue))
+        sent=row["last_sent"]
+        if not sent:
+            unsent.setdefault(issue,[]).append((plant,level))
+        if ((not sent and now-datetime.fromisoformat(row["first_seen"])>=timedelta(minutes=3))
+                or (sent and (level>row["sent_level"] or now-datetime.fromisoformat(sent)>=timedelta(hours=24)))):
+            due.setdefault(issue,[]).append((plant,level))
+    for issue,plants in due.items():
+        plants=dict(plants+unsent.get(issue,[]))
+        template=CARE_MESSAGES.get(issue,CARE_MESSAGES["disease"])
+        emit(c,pid,"care",template.format(count=len(plants)),mode)
+        c.executemany("UPDATE push_care_state SET last_sent=?,sent_level=? WHERE player_id=? AND mode=? AND plant_id=? AND issue=?",
+                      ((stamp,level,pid,mode,plant,issue) for plant,level in plants.items()))
 
 
 def scan_garden(world,pid,categories):
-    from . import db, engine, fungi
+    from . import db, engine
+    from .plant_health import OVERWET_THRESHOLD
     with world._transaction() as (c,now),TemporaryDirectory() as folder:
         for mode in ("world","solo"):
             if mode=="solo" and not c.execute("SELECT 1 FROM solo_balconies WHERE player_id=?",(pid,)).fetchone():
@@ -139,15 +189,25 @@ def scan_garden(world,pid,categories):
             with source as path, (world._using(c,now,path) if mode=="world" else nullcontext()), db.connect() as local:
                 tick=engine.now_utc()
                 engine.advance_garden(local,tick)
-                plants=local.execute("SELECT id,water,stage,flower_count FROM plants WHERE alive=1 AND uprooted=0").fetchall()
-                events={
-                    "care":{str(p["id"]) for p in plants if p["water"]<25},
-                    "bloom":{str(p["id"]) for p in plants if p["stage"]=="flowering" and p["flower_count"]>0},
-                    "fungi":{f'{box["box_id"]}:{box["batch"]}' for box in fungi.boxes(local,tick,public=True) if box["stage"]=="ripe"},
-                }
-                for category,subjects in events.items():
-                    if category in categories:
-                        observe(c,pid,mode,category,subjects)
+                plants=local.execute("SELECT * FROM plants WHERE alive=1 AND uprooted=0").fetchall()
+                if "care" in categories:
+                    conditions={}
+                    for p in plants:
+                        plant=p["id"]
+                        if p["water"]<25: conditions[plant,"dry"]=1+int(p["water"]<10)
+                        if p["water"]>OVERWET_THRESHOLD: conditions[plant,"wet"]=1+int(p["water"]>95)
+                        if p["nutrients"]<25: conditions[plant,"nutrients"]=1+int(p["nutrients"]<10)
+                    for row in local.execute("""SELECT p.id,i.issue_id,i.severity FROM plant_issues i
+                        JOIN plants p ON p.id=i.plant_id WHERE i.status='active' AND p.alive=1 AND p.uprooted=0"""):
+                        conditions[row["id"],"disease:"+row["issue_id"]]=1+int(row["severity"]>=50)+int(row["severity"]>=80)
+                    observe_care(c,pid,mode,conditions)
+                if "bloom" in categories:
+                    observe_cycles(c,pid,mode,"bloom",[(str(p["id"]),f'{p["id"]}:{p["bloom_started_at"] or "legacy"}')
+                        for p in plants if p["stage"]=="flowering" and p["flower_count"]>0])
+                if "fungi" in categories:
+                    observe_cycles(c,pid,mode,"fungi",[(f'{b["box_id"]}:{b["batch"]}',f'{b["id"]}:{b["started"]}:{b["batch"]}')
+                        for b in local.execute("""SELECT b.* FROM fungus_bags b JOIN fungus_boxes x ON x.id=b.box_id
+                                                 WHERE b.stage='ripe' AND x.stored=0""")])
 
 
 def send_to_provider(subscription, payload, private):
@@ -160,6 +220,7 @@ def send_to_provider(subscription, payload, private):
         options={"requests_session":push_relay.WorkerTransport()} if transport_mode=="worker" else {}
         webpush(subscription_info=subscription,data=json.dumps(payload),
                 vapid_private_key=private,vapid_claims={"sub":"https://garden.bambooshoot.top"},
+                headers={"Topic":sha256(str(payload.get("id","")).encode()).hexdigest()[:32]} if "id" in payload else {},
                 ttl=3600,timeout=8,**options)
     except (WebPushException,OSError) as error:
         response=getattr(error,"response",None)

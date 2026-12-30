@@ -67,3 +67,4 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 .handbook-notes dl{margin:.55rem 0 .1rem}
 .handbook-notes dt{font-weight:650;color:#4a5c43}
 .handbook-notes dd{margin:.08rem 0 .48rem}
+.board-text{white-space:pre-wrap;overflow-wrap:anywhere}

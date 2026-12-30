@@ -57,7 +57,7 @@ class Topic:
 HANDBOOK_TOPICS = (
     Topic("handbook_start", HANDBOOK, "从空盆到第一朵花",
           "买花盆、适合的土和种植材料，摆盆、填土再种植。种下后先看水分和营养，按实际需要补给。",
-          "商店会显示品种所需的根系空间、适宜土壤与首次开花预计时间。",
+          "商店的种子与种苗可筛选一年生或多年生，并显示寿命、基础花期、复花与休眠。MCP 可用 get_shop_catalog 的 lifecycle 筛选 annual 或 perennial。",
           "一盆可以有多株，前提是盆土空间够用；阳台也要有足够的面积和承重。",
           "放不下时可换大盆或少种几株。先用少量植株熟悉水肥，再决定要不要扩大。",
           ("get_shop_catalog","create_pot","fill_pot","plant_seed"),("get_shop_catalog",{})),
@@ -212,7 +212,8 @@ TOPICS = (
     Topic("inbox", "留言与访客记录", "留言、通知和访客簿", "浏览访客记录或读写留言。网页登录可看未读红点、好友申请及历史公告。",
           "社交记录只在联机，寄语和写生题记可各自存在两个阳台。",
           "留言有长度和频率限制；删除留言须有权限。", "访客簿记来访；网页通知区集中显示申请和收到的消息。",
-          ("world_messages","world_leave_message","world_delete_message","world_visitors","world_notifications","list_announcements"),
+          ("world_message_board","world_messages","world_leave_message","world_reply_message","world_pin_message",
+           "world_set_message_visibility","world_delete_message","world_visitors","world_notifications","list_announcements"),
           ("world_visitors",{"limit":10}), mode="world"),
     Topic("announcements", "留言与访客记录", "公告与已读状态",
           "list_announcements 默认读取并标记未读公告；用 view=pinned 查看置顶、view=history 分页看摘要，再传 announcement_id 读正文。",

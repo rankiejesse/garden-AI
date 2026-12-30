@@ -1,5 +1,5 @@
 from . import storage as warehouse
-from .lifecycle import LIFESPANS, growth_preview
+from .lifecycle import LIFESPANS, growth_preview, shop_lifecycle
 from . import medicines, aid, discovery, irrigation, bees
 import math
 from .growth import snapshot as growth_snapshot
@@ -434,12 +434,18 @@ def shop_catalog(assets=None):
     for product in products:
         if preview := shop_usage.product_growth(product):
             product["growth_preview"] = preview
+        if species_id := product.get("species_id"):
+            product["lifecycle"] = shop_lifecycle(species_id)
     return products + (expansion.shop_entries() if assets is None else assets)
 
 
 @mcp.tool()
-def get_shop_catalog() -> list[dict]:
-    """查看商品价格、种植材料的理想生长耗时及本阳台永久设施解锁状态。"""
+def get_shop_catalog(lifecycle: str = "all") -> list[dict] | dict:
+    """查看商店；lifecycle 可选 all、annual 或 perennial，后两项只返回对应种子、种苗和种球。"""
+    if lifecycle not in {"all","annual","perennial"}:
+        return {"ok":False,"error":"生命周期筛选须为 all、annual 或 perennial"}
+    if lifecycle!="all":
+        return [item for item in shop_catalog([]) if item.get("lifecycle",{}).get("type")==lifecycle]
     if database_path().is_file():
         with connect() as c:
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='warehouse'").fetchone():
