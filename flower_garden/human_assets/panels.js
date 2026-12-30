@@ -360,6 +360,8 @@ export function workshop(g){
     f.plant_id!==other.plant_id && f.species_id===other.species_id));
   const parentChoices=parents.map(f=>[f.id,f.name+' · '+f.color+' · 母株 '+f.plant_id]);
   const orders=[...b.orders.map(o=>[o,'deliver_order']),...b.rush_orders.map(o=>[o,'fulfill_rush_order']),...b.shows.map(o=>[o,'enter_weekly_show'])];
+  const classic=b.classic_show;
+  const classicChoices=d.flowers.filter(f=>!classic.entries.some(entry=>entry.flower_id===f.id));
   g.show('花艺、订单与花展','<div class="row">'+g.button('制作花束',()=>bouquet(g))+
     g.button('杂交育种',()=>g.form('选择亲本',g.notice('选择同品种但来自不同植株的两朵鲜花。')+g.field('亲本一',g.select('first',parentChoices))+g.field('亲本二',g.select('second',parentChoices))+
       g.field('育种花盆',g.select('pot',pots(g)))+g.field('新品种昵称',g.text('name')),
@@ -368,11 +370,20 @@ export function workshop(g){
         if(first?.species_id!==second?.species_id||first?.plant_id===second?.plant_id)throw Error('请选择同品种、不同植株的两朵鲜花。');
         return {first_id:Number(v.first),second_id:Number(v.second),pot_id:Number(v.pot),name:v.name};
       }),{disabled:parents.length<2})+'</div>'+
-    '<div class="cards">'+orders.map(([o,action])=>{
-      const complete=b.fulfilled.includes(o.id)||b.entered.includes(o.id);
-      const eligible=d.flowers.filter(f=>f.score>=(o.min_score||1)&&(!o.species_id||f.species_id===o.species_id)&&(!o.color||o.color===f.color));
+    '<div class="cards">'+card(g,classic.title,g.notice('长期开放 · 单枝鲜花 · 报名费 '+classic.fee+' 花币')+
+      g.notice('金／银／铜奖分数线 '+classic.thresholds.join(' / ')+'，赛后鲜花仍在库存。')+
+      g.button('报名纪念评定',()=>g.form(classic.title,g.field('参展鲜花',g.select('flower',classicChoices
+        .map(f=>[f.id,f.name+' · '+f.score+' 分']))),'enter_flower_exhibition',v=>({flower_id:Number(v.flower)}),
+        {confirm:'确认支付报名费'}),{disabled:!classicChoices.length}))+orders.map(([o,action])=>{
+      const weekly=action==='enter_weekly_show';
+      const complete=o.fulfilled||o.entered;
+      const eligible=d.flowers.filter(f=>(!weekly||!b.weekly_entered_flower_ids.includes(f.id))&&
+        f.score>=(o.min_score||1)&&(!o.species_id||f.species_id===o.species_id)&&(!o.color||o.color===f.color));
       const count=o.count||1;
-      return card(g,o.title,g.notice(o.requirement||o.rule||'挑选符合品质要求的鲜花。')+
+      const outcome=weekly?b.results.find(row=>row.event===o.id):null;
+      return card(g,weekly?o.tier+' · '+o.title:o.title,g.notice(o.requirement||o.rule||'挑选符合品质要求的鲜花。')+
+        (weekly?g.notice('金／银／铜奖奖金 '+o.prizes.join(' / ')+' 花币 · 评分线 '+o.thresholds.join(' / ')):'')+
+        (outcome?g.notice(outcome.grade+' · '+outcome.score+' 分 · 奖金 '+outcome.prize+' 花币'):'')+
         g.notice(complete?'已完成':eligible.length+'/'+count+' 可选'+(o.bonus?' · 奖金 '+o.bonus+' 花币':'')+
           (o.fee?' · 报名费 '+o.fee+' 花币':''))+
         (o.deadline?g.notice(g.countdown(o.deadline)):'')+

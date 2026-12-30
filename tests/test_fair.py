@@ -80,7 +80,10 @@ class Fair(TestCase):
         self.now+=timedelta(hours=24)
         self.assertFalse(deliver([1,2,3]))
         self.now-=timedelta(hours=24)
-        self.assertTrue(deliver([1,2,3]))
+        result=self.tool("fulfill_rush_order",order_id=o["id"],flower_ids=[1,2,3])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["receipt"]["flowers_delta"],-3)
+        self.assertEqual(result["receipt"]["coins_delta"],result["reward"])
         self.assertFalse(deliver([1,2,3]))
         self.assertFalse(self.tool("get_season_board")["flowers"])
 
@@ -94,13 +97,30 @@ class Fair(TestCase):
         event_id=next(e["id"] for e in shows(self.now) if e["theme"]=="solo")
         def enter(i):
             return self.tool("enter_weekly_show",event_id=event_id,flower_ids=[i])["ok"]
-        self.assertTrue(enter(1))
+        result=self.tool("enter_weekly_show",event_id=event_id,flower_ids=[1])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["receipt"]["coins_delta"],result["prize"]-result["fee"])
+        self.assertEqual(result["receipt"]["flowers_delta"],0)
         self.assertFalse(enter(2))
         self.now+=timedelta(days=7)
         self.assertFalse(enter(1))
         self.now+=timedelta(days=30)
         self.assertFalse(s.make_bouquet([1],"single_statement")["ok"])
         self.assertEqual(len(self.tool("clear_wilted_flowers")["cleared"]),3)
+
+    def test_regular_order_and_classic_show_receipts(self):
+        self.cut()
+        with db.connect() as c:
+            c.execute("UPDATE flowers SET score=90")
+        board=self.tool("get_season_board")
+        order=board["orders"][0]
+        receipt=self.tool("deliver_order",order_id=order["id"],flower_id=1)["receipt"]
+        self.assertEqual(receipt["flower_ids"],[1])
+        self.assertEqual(receipt["flowers_delta"],-1)
+        self.assertEqual(receipt["bonus"],order["bonus"])
+        classic=s.enter_flower_exhibition(2)
+        self.assertEqual(classic["receipt"]["coins_delta"],-board["classic_show"]["fee"])
+        self.assertEqual(classic["receipt"]["flowers_delta"],0)
 
     def test_perennial_lifespans_and_rush_frequency(self):
         from flower_garden.lifecycle import LIFESPANS, phase_for_age

@@ -198,6 +198,15 @@ def test_human_apiary_shows_rate_and_recalculates_after_wish(live_garden,tmp_pat
         page.get_by_role("button",name="设备",exact=True).click()
         page.get_by_text("产蜜 1.8 倍",exact=False).wait_for()
         page.get_by_text("下一罐约",exact=False).wait_for()
+        from flower_garden import bees
+        with patch.object(bees,"capture_roll",return_value=True), patch.object(bees,"capture_queen_roll",return_value=False):
+            page.get_by_role("button",name="捕捉蜜蜂",exact=True).click()
+            page.get_by_role("button",name="捕捉蜜蜂",exact=True).click()
+            page.get_by_role("heading",name="成功捕获一只工蜂").wait_for()
+        page.get_by_text("野生工蜂 · +1 只",exact=True).wait_for()
+        page.get_by_text("下次可捕蜂",exact=False).wait_for()
+        page.get_by_role("button",name="关闭",exact=True).click()
+        page.get_by_role("button",name="设备",exact=True).click()
         page.get_by_role("button",name="喂蜜蜂",exact=True).click()
         page.get_by_label("份数").fill("2")
         page.get_by_role("button",name="喂蜜蜂",exact=True).click()

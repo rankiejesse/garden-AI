@@ -70,6 +70,7 @@ def test_capture_requires_actual_flower_and_failed_attempt_cooldown(garden,monke
     monkeypatch.setattr(bees,"capture_roll",lambda c,n:False)
     failed=server.capture_bee()
     assert failed["ok"] and not failed["caught"] and failed["wild_bees"]==0
+    assert failed["receipt"]["wild_bees_delta"]==failed["receipt"]["queen_delta"]==0
     assert state()["capture_attempts"]==1
     assert not server.capture_bee()["ok"]
     db.init_db() # reload must preserve failed attempt
@@ -80,6 +81,7 @@ def test_capture_requires_actual_flower_and_failed_attempt_cooldown(garden,monke
     monkeypatch.setattr(bees,"capture_queen_roll",lambda c,n:False)
     success=server.capture_bee()
     assert success["caught"] and success["wild_bees"]==1
+    assert success["receipt"]["wild_bees_delta"]==1 and success["receipt"]["queen_delta"]==0
     assert state()["capture_attempts"]==2
     assert not server.capture_bee()["ok"]
 

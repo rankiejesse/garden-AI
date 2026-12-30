@@ -11,7 +11,7 @@ from .fungi_catalog import FUNGI
 from .growth_art import fungus_art
 from . import loads
 from .plant_health import ISSUES
-from .seasons import calendar, genes
+from .seasons import season_board_for, genes
 from .shop_usage import product_growth, usage
 from .lifecycle import shop_lifecycle
 
@@ -130,10 +130,9 @@ def snapshot(conn, now, status, *, mode, speed):
             target = species.hours[fungi.GROWTH.index(current["stage"])]
             box["stage_progress"] = min(100, round(current["progress"]/target*100))
             box["batches_left"] = max(0, len(species.yields)-current["batch"])
-    dates = calendar(now)
-    board = {key:dates[key] for key in ("orders","rush_orders","shows")}
-    board["fulfilled"] = [row[0] for row in conn.execute("SELECT order_id FROM fulfilled_orders")]
-    board["entered"] = [row[0] for row in conn.execute("SELECT event FROM fair_results")]
+    dates = season_board_for(conn, now)
+    board = {key:dates[key] for key in ("orders","rush_orders","shows","results","classic_show",
+                                      "weekly_entered_flower_ids","fulfilled","entered")}
     art = [dict(row) for row in conn.execute(
         "SELECT id,title,note,album,created_at FROM garden_sketches ORDER BY id DESC")]
     cultivars = [{"id":key,"name":item["name"]} for key,item in SPECIES.items()]

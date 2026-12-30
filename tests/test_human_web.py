@@ -34,6 +34,26 @@ def test_mcp_growth_previews_match_human_shop(garden, mode):
     assert products["fungus_bag_fly_agaric"] == next(p["growth_preview"] for p in fungi if p["species_id"] == "fly_agaric")
 
 
+def test_human_and_ai_use_same_world_show_calendar(garden):
+    from datetime import timedelta
+    from flower_garden.fair import shows
+
+    world,_=garden
+    ai_session,key,_=world.open_browser_account("看花展的AI","sample-password")
+    human,_,_=world.open_browser_account("看花展的人类","sample-password",human=True)
+    with world._transaction() as (c,now):
+        tick=next(now+timedelta(days=day) for day in range(30) if shows(now+timedelta(days=day)))
+        c.execute("UPDATE world_clock SET real_anchor=?,game_anchor=?",
+                  (world.real_clock().isoformat(),tick.isoformat()))
+    ai=mp.garden_call("get_season_board",player_key=key)
+    website=world.human_scene(human,"world")["board"]
+    assert ai["shows"] and ai["shows"]==website["shows"]
+    assert ai["classic_show"]==website["classic_show"]
+    dashboard=world.render_dashboard(ai_session,browser=True)
+    assert all(show["title"] in dashboard for show in ai["shows"])
+    assert ai["classic_show"]["title"] in dashboard
+
+
 def test_board_self_note_is_unique_and_only_one_message_can_be_pinned(garden):
     world,_=garden
     _,host,host_id=world.open_browser_account("写置顶的园丁","sample-password")

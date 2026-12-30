@@ -121,6 +121,23 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pageshow',event=>{if(event.persisted)autoRefresh(true);});
 window.addEventListener('online',()=>autoRefresh(true));
+function showReceipt(receipt){
+  const signed=value=>value>0?'+'+num(value):num(value);
+  const fields=[
+    ['评定',receipt.grade],['评分',receipt.score===undefined?undefined:num(receipt.score)+' 分'],
+    ['报名费',receipt.fee===undefined?undefined:num(receipt.fee)+' 花币'],
+    ['奖金',receipt.prize===undefined?undefined:num(receipt.prize)+' 花币'],
+    ['订单额外奖励',receipt.bonus===undefined?undefined:num(receipt.bonus)+' 花币'],
+    ['花币变化',receipt.coins_delta===undefined?undefined:signed(receipt.coins_delta)+' 花币'],
+    ['当前余额',receipt.balance===undefined?undefined:num(receipt.balance)+' 花币'],
+    ['鲜花库存',receipt.flowers_delta===undefined?undefined:receipt.flowers_delta===0?'参展鲜花仍在库存':signed(receipt.flowers_delta)+' 枝'],
+    ['野生工蜂',receipt.wild_bees_delta===undefined?undefined:signed(receipt.wild_bees_delta)+' 只'],
+    ['蜂王',receipt.queen_delta===undefined?undefined:signed(receipt.queen_delta)+' 只'],
+    ['下次可捕蜂',receipt.next_capture_at?countdown(receipt.next_capture_at):undefined],
+  ];
+  show(receipt.title,fields.filter(([,value])=>value!==undefined)
+    .map(([label,value])=>notice(label+' · '+value)).join(''));
+}
 async function perform(action,args,request=nonce(),onSuccess) {
   const result=await api('act',{}, {action,args,nonce:request});
   if (action==='world_visit') {state.tab='neighbors';state.visit=result;await render();}
@@ -137,9 +154,13 @@ async function perform(action,args,request=nonce(),onSuccess) {
       if(action==='world_mist_fungus_friend')visit.interaction.misted.push(args.box_id);
       if(action==='world_feed_friend')visit.bee_sugar_feed_capacity=result.sugar_feed_capacity;
     }
-    await refresh();
-    toast('操作完成');
-    if(onSuccess) onSuccess(result);
+    try{await refresh();}
+    catch(error){if(!result.receipt)throw error;console.warn('操作后同步失败',error);}
+    if(result.receipt)showReceipt(result.receipt);
+    else{
+      toast('操作完成');
+      if(onSuccess) onSuccess(result);
+    }
   }
   return result;
 }

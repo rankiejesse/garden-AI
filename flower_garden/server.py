@@ -4,7 +4,7 @@ from . import medicines, aid, discovery, irrigation, bees
 import math
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
-from .seasons import register_seasons, WRAPS, genes
+from .seasons import CLASSIC_SHOW_FEE, CLASSIC_SHOW_THRESHOLDS, register_seasons, WRAPS, genes
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
 import sqlite3
@@ -223,11 +223,14 @@ def enter_flower_exhibition(flower_id: int) -> dict:
         if c.execute("SELECT 1 FROM economy_assets WHERE kind='exhibition' AND target_id=?",(flower_id,)).fetchone():
             return {"ok":False,"error":"已参展"}
         f=fresh(f,now_utc())
-        if balance(c)<20: return {"ok":False,"error":"花币不足"}
-        grade="金奖" if f["score"]>=95 else ("银奖" if f["score"]>=85 else ("铜奖" if f["score"]>=75 else "参展纪念"))
-        c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,20,?)",(grade,flower_id,now_utc().isoformat()))
-        ledger(c,"exhibition","花展报名",-20)
-        return {"ok":True,"grade":grade,"score":f["score"],"cost":20,"balance":balance(c)}
+        fee=CLASSIC_SHOW_FEE
+        if balance(c)<fee: return {"ok":False,"error":"花币不足"}
+        grade=["金奖","银奖","铜奖","参展纪念"][sum(f["score"]<line for line in CLASSIC_SHOW_THRESHOLDS)]
+        c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,?,?)",(grade,flower_id,fee,now_utc().isoformat()))
+        remaining=ledger(c,"exhibition","花展报名",-fee)
+        return {"ok":True,"grade":grade,"score":f["score"],"cost":fee,"balance":remaining,
+                "receipt":{"title":"单花纪念评定结果","grade":grade,"score":f["score"],"fee":fee,
+                           "coins_delta":-fee,"balance":remaining,"flower_ids":[flower_id],"flowers_delta":0}}
 
 @mcp.tool()
 def purchase_soil_analysis(pot_id: int) -> dict:
@@ -698,6 +701,8 @@ def capture_bee() -> dict:
         kind="queen" if queen else "worker" if caught else None
         message="成功捕获一只蜂王！" if queen else "成功捕获一只工蜂" if caught else "蜜蜂飞走了，捕捉失败"
         return {"ok":True,"caught":caught,"caught_kind":kind,"message":message,
+                "receipt":{"title":message,"wild_bees_delta":int(caught and not queen),"queen_delta":int(queen),
+                           "next_capture_at":(now+timedelta(hours=bees.FOOD_HOURS)).isoformat()},
                 **bees.status(c,now)}
 
 
