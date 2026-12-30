@@ -56,8 +56,11 @@ export function renderScene(g, visitor=null){
     ? '<p class="subtle">使用面积 '+g.num(d.balcony_expansion.floor_area_m2)+' ㎡ · 承重 '+g.num(d.balcony_load.used_kg)+' / '+g.num(d.balcony_load.limit_kg)+' kg · 剩余 '+g.num(d.balcony_load.remaining_kg)+' kg</p>' : '';
   const empty=visitor&&!scene?g.notice('对方的阳台还没有摆放物品。'):'';
   const build=visitor?'':g.button('摆放物品',()=>placementChooser(g),{style:'primary'});
-  const finalBlooms=targets.filter(plant=>visitor?plant.final_bloom_note:plant.warnings?.some(warning=>warning.id==='final_bloom'));
-  const bloomNotice=finalBlooms.length?g.notice('有 '+g.num(finalBlooms.length)+' 株植物正在最后一次开花。'):'';
+  const finalBlooms=targets.map(plant=>visitor?plant.final_bloom_note:plant.warnings?.find(warning=>warning.id==='final_bloom')?.message).filter(Boolean);
+  const blooming=finalBlooms.filter(note=>note==='最后一次开花').length;
+  const finished=finalBlooms.length-blooming;
+  const bloomNotice=(blooming?g.notice('有 '+g.num(blooming)+' 株植物正在最后一次开花。'):'')+
+    (finished?g.notice('有 '+g.num(finished)+' 株植物已结束最后一轮花期。'):'');
   return '<section class="scene stack"><div class="row spread"><h2 class="section-title">'+g.esc(visitor?visitor.name+'的阳台':'我的阳台')+'</h2><div class="row">'+zoom+build+'</div></div>'+capacity+bloomNotice+
     '<div class="plot-scroll" tabindex="0" aria-label="可滚动的阳台平面图"><div class="plot">'+boundaries(d.layout)+scene+'</div></div>'+empty+'</section>';
 }

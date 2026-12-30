@@ -8,6 +8,7 @@ from math import ceil
 from .catalog import SPECIES
 
 FINAL_BLOOM_LABEL = "最后一次开花"
+FINAL_BLOOM_HARVESTED = "最后一轮花已采完，不会再开花"
 
 # Total real-time days from planting, including recovery and time holding blooms.
 LIFESPANS = {
@@ -69,8 +70,8 @@ def growth_preview(species_id):
                 assumptions="从入盆开始，假设植株存活且不经历冬季休眠。另用育苗盘育苗的时间不计入。")
 
 
-def is_final_bloom(plant):
-    if not plant["alive"] or plant["uprooted"] or plant["stage"]!="flowering" or not plant["flower_count"]:
+def _is_final_flowering_cycle(plant):
+    if not plant["alive"] or plant["uprooted"] or plant["stage"]!="flowering":
         return False
     species_id=plant["species_id"]
     profile=lifecycle_profile(species_id)
@@ -87,6 +88,28 @@ def is_final_bloom(plant):
     cycle=(profile["flowering_days"]+gap)*24
     next_possible_age=plant["age_hours"]+(cycle-elapsed%cycle)
     return next_possible_age>=lifespan*24
+
+
+def is_final_bloom(plant):
+    return bool(plant["flower_count"]) and _is_final_flowering_cycle(plant)
+
+
+def final_bloom_note(plant, conn=None):
+    if plant["uprooted"]:
+        return None
+    if "final_bloom_harvested" in plant.keys() and plant["final_bloom_harvested"]:
+        return FINAL_BLOOM_HARVESTED
+    if is_final_bloom(plant):
+        return FINAL_BLOOM_LABEL
+    # Older saves can still be in their last flowering stage after the flowers were picked.
+    if conn is not None and not plant["flower_count"] and _is_final_flowering_cycle(plant):
+        started=plant["bloom_started_at"] if "bloom_started_at" in plant.keys() else None
+        if conn.execute("SELECT 1 FROM flowers WHERE plant_id=? AND harvested_at>=? LIMIT 1",
+                        (plant["id"],started or plant["planted_at"])).fetchone():
+            return FINAL_BLOOM_HARVESTED
+    if plant["stage"]=="senescence" and SPECIES[plant["species_id"]]["growth_type"]=="annual":
+        return "最后一轮花期已结束，不会再开花"
+    return None
 
 
 def phase_for_age(species_id, age_days):

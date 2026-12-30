@@ -1801,8 +1801,13 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
             c.execute("INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,?)",
                       (plant_id,p["species_id"],now_utc().isoformat(),score))
             flower_ids.append(c.execute("SELECT last_insert_rowid()").fetchone()[0])
-        c.execute("UPDATE plants SET flower_count=flower_count-? WHERE id=?",(flower_count,plant_id))
-        return {"ok":True,"flower_ids":flower_ids,"plant_id":plant_id,"flowers_harvested":flower_count,"individual_scores":scores}
+        from .lifecycle import FINAL_BLOOM_HARVESTED, is_final_bloom
+        last_harvest=flower_count==p["flower_count"] and is_final_bloom(p)
+        c.execute("""UPDATE plants SET flower_count=flower_count-?,
+                     final_bloom_harvested=MAX(final_bloom_harvested,?) WHERE id=?""",
+                  (flower_count,int(last_harvest),plant_id))
+        return {"ok":True,"flower_ids":flower_ids,"plant_id":plant_id,"flowers_harvested":flower_count,
+                "individual_scores":scores,**({"final_bloom_note":FINAL_BLOOM_HARVESTED} if last_harvest else {})}
 
 @mcp.tool()
 def uproot_plant(plant_id: int, confirm: bool = False) -> dict:

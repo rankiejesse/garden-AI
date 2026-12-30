@@ -122,6 +122,23 @@ class Fair(TestCase):
         self.assertEqual(classic["receipt"]["coins_delta"],-board["classic_show"]["fee"])
         self.assertEqual(classic["receipt"]["flowers_delta"],0)
 
+    def test_final_bloom_notice_remains_after_harvest_and_stage_change(self):
+        with db.connect() as c:
+            c.execute("UPDATE plants SET stage='flowering',flower_count=2,age_hours=240,bloom_started_at=?",
+                      (self.now.isoformat(),))
+        self.assertNotIn("final_bloom_note",s.harvest_flowers(1,1))
+        result=s.harvest_flowers(1,1)
+        self.assertIn("不会再开花",result["final_bloom_note"])
+        def status():
+            return next(item for item in s.inspect_plant(1)["warnings"] if item["id"]=="final_bloom")
+        self.assertEqual(status()["phase"],"finished")
+        with db.connect() as c:
+            c.execute("UPDATE plants SET final_bloom_harvested=0")
+        self.assertEqual(status()["message"],result["final_bloom_note"])
+        with db.connect() as c:
+            c.execute("UPDATE plants SET stage='senescence',final_bloom_harvested=1")
+        self.assertEqual(status()["message"],result["final_bloom_note"])
+
     def test_perennial_lifespans_and_rush_frequency(self):
         from flower_garden.lifecycle import LIFESPANS, phase_for_age
         from flower_garden.fair import rush_orders

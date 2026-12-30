@@ -158,7 +158,7 @@ async function perform(action,args,request=nonce(),onSuccess) {
     catch(error){if(!result.receipt)throw error;console.warn('操作后同步失败',error);}
     if(result.receipt)showReceipt(result.receipt);
     else{
-      toast('操作完成');
+      toast(result.final_bloom_note||'操作完成');
       if(onSuccess) onSuccess(result);
     }
   }

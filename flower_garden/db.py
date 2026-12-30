@@ -283,6 +283,7 @@ def init_db():
         plant_additions = {
             "held_hours": "INTEGER NOT NULL DEFAULT 0",
             "bloom_started_at": "TEXT",
+            "final_bloom_harvested": "INTEGER NOT NULL DEFAULT 0",
             "last_propagated_at": "TEXT",
             "seeded_at": "TEXT",
             "seedling_age_hours": "REAL NOT NULL DEFAULT 0",
