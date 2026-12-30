@@ -92,6 +92,33 @@ def test_ai_switches_views_from_settings_and_remembers_choice(live_garden):
         browser.close()
 
 
+def test_bouquet_picker_requires_compatible_stems_and_main_flower(live_garden):
+    base,world=live_garden
+    session,_,_=world.open_browser_account("花束配方验收","example-password",human=True)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        def scene(route):
+            response=route.fetch()
+            data=response.json()
+            data["flowers"]=[dict(id=i,species_id="daisy",name="雏菊",score=90,color="淡粉") for i in range(1,4)]+[
+                dict(id=4,species_id="daisy",name="白雏菊",score=90,color="白色")]
+            route.fulfill(response=response,json=data)
+        page.route("**/garden-api/scene?*",scene)
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="花艺与订单").click()
+        page.get_by_role("button",name="制作花束").click()
+        rose=page.locator("dialog .card").filter(has_text="经典玫瑰")
+        assert rose.get_by_role("button",name="选花材").is_disabled()
+        assert "主花材至少需要一种" in rose.inner_text()
+        pink=page.locator("dialog .card").filter(has_text="可用花色：粉红、淡粉、粉色、珊瑚粉")
+        pink.get_by_role("button",name="选花材").click()
+        assert page.get_by_role("checkbox").count()==3
+        assert page.get_by_text("白雏菊",exact=False).count()==0
+        browser.close()
+
+
 @pytest.mark.parametrize("human",[True,False])
 def test_web_push_settings_show_device_test_result(live_garden,human):
     base,world=live_garden

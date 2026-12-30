@@ -373,12 +373,40 @@ function flowerSelection(g,eligible,initial){
 function bouquet(g,initial){
   const d=g.state.data;
   g.show('选择花束配方','<div class="cards">'+d.recipes.map(recipe=>{
-    const eligible=d.flowers.filter(f=>f.score>0&&(!recipe.allowed_species||recipe.allowed_species.includes(f.species_id)));
-    const needed=(recipe.required_species||[]).map(key=>d.species.find(s=>s.id===key)?.name).filter(Boolean);
-    return card(g,recipe.name,g.notice(recipe.min_flowers+'–'+recipe.max_flowers+' 枝 · 可选 '+eligible.length+' 枝')+
-      (needed.length?g.notice('至少包含 '+needed.join('、')):'')+
-      g.button('选花材',()=>g.form('制作 '+recipe.name,g.notice(recipe.description)+flowerSelection(g,eligible,initial),'make_bouquet',
-        (_,form)=>({recipe_id:recipe.recipe_id,flower_ids:chosenFlowers(form)}),{confirm:'确认制作'}),{disabled:eligible.length<recipe.min_flowers}));
+    const required=recipe.required_species||[], alternatives=recipe.required_any||[], colors=recipe.colors||[];
+    const speciesNames=keys=>keys.map(key=>d.species.find(s=>s.id===key)?.name||key).join('、');
+    const eligible=d.flowers.filter(f=>f.score>0&&
+      (!recipe.allowed_species||recipe.allowed_species.includes(f.species_id))&&
+      (!colors.length||colors.includes(f.color)));
+    const missingFlowers=(flowers,selection=false)=>{
+      const species=new Set(flowers.map(f=>f.species_id));
+      return [
+        ...(flowers.length<recipe.min_flowers?['至少还需 '+(recipe.min_flowers-flowers.length)+' 枝合规鲜花']:[]),
+        ...(selection&&flowers.length>recipe.max_flowers?['最多使用 '+recipe.max_flowers+' 枝']:[]),
+        ...required.filter(key=>!species.has(key)).map(key=>'缺少主花材 '+speciesNames([key])),
+        ...(alternatives.length&&!alternatives.some(key=>species.has(key))?
+          ['主花材至少需要一种：'+speciesNames(alternatives)]:[]),
+      ];
+    };
+    const problems=missingFlowers(eligible);
+    if(d.coins<recipe.packaging_cost)problems.push('包装费不足');
+    const conditions=[
+      '需要 '+recipe.min_flowers+'–'+recipe.max_flowers+' 枝鲜花 · 合规库存 '+eligible.length+' 枝',
+      recipe.allowed_species?'可用物种：'+speciesNames(recipe.allowed_species):'物种不限',
+      required.length?'每种必须包含：'+speciesNames(required):'',
+      alternatives.length?'至少包含其中一种：'+speciesNames(alternatives):'',
+      colors.length?'可用花色：'+colors.join('、'):'花色不限',
+      '包装费 '+g.num(recipe.packaging_cost)+' 花币',
+    ].filter(Boolean).map(line=>g.notice(line)).join('');
+    return card(g,recipe.name,conditions+
+      g.notice(problems.length?'暂不可制作 · '+problems.join('；'):'可以制作')+
+      g.button('选花材',()=>g.form('制作 '+recipe.name,conditions+flowerSelection(g,eligible,initial),'make_bouquet',
+        (_,form)=>{
+          const ids=chosenFlowers(form);
+          const missing=missingFlowers(eligible.filter(f=>ids.includes(f.id)),true);
+          if(missing.length)throw Error('请调整花材：'+missing.join('；'));
+          return {recipe_id:recipe.recipe_id,flower_ids:ids};
+        },{confirm:'确认制作'}),{disabled:problems.length>0}));
   }).join('')+'</div>');
 }
 function sowHybrid(g,seed){
