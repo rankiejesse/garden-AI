@@ -993,7 +993,10 @@ class World:
                 with self._using(c,now,p):
                     engine.simulate_all()
                     with db.connect() as local:
-                        plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id'])) for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
+                        from .lifecycle import FINAL_BLOOM_LABEL, is_final_bloom
+                        plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id']),
+                                     final_bloom_note=FINAL_BLOOM_LABEL if is_final_bloom(r) else None)
+                                for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
                         hive=bees.status(local,now)
                         works=gallery.frames(local, public=True)
                         cultures=fungi.boxes(local,now,public=True)

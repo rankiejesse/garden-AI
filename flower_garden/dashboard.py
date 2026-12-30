@@ -844,6 +844,7 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
            garden_time=None, time_label=None, visitor_events=None, badges=(), unread=False,
            social_counts=None, pending_friend_requests=0):
     c.row_factory = sqlite3.Row
+    from .lifecycle import FINAL_BLOOM_LABEL, is_final_bloom
     from . import loads
     from .server import facility_status
     capacity=loads.status(c)
@@ -945,6 +946,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
             name = escape(p["name"] or SPECIES[p["species_id"]]["name"])
             stage = STAGES.get(p["stage"],"未知阶段") if p["alive"] else "已枯萎"
             parts.append(f'<div class="plant-heading"><b>{name}</b><span class="stage">{stage}</span></div>')
+            if is_final_bloom(p):
+                parts.append(f'<small class="stage">{FINAL_BLOOM_LABEL}</small>')
             view=growth_description(p,discovery.public_color(c,p["id"]))
             parts.append(f'<small>{escape(view["description"])} · {escape(view["color"])} · {view["height_cm"]:g} cm · {view["leaves"]} 片叶 · {view["flowers"]} 朵留花</small>')
             if human and p["alive"]:

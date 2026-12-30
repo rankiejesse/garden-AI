@@ -29,6 +29,22 @@ def test_reference_maturity_is_preserved_for_balance_comparison():
     assert SPECIES["rose"]["reference_days_to_maturity"] == 120
 
 
+def test_final_bloom_respects_natural_lifespan_and_held_flowers():
+    from flower_garden.lifecycle import is_final_bloom
+
+    def blooming(species_id, days, held_days=0, **changes):
+        return dict({"species_id":species_id,"age_hours":days*24,"held_hours":held_days*24,
+                     "alive":1,"uprooted":0,"stage":"flowering","flower_count":1},**changes)
+
+    assert is_final_bloom(blooming("marigold",10))
+    assert not is_final_bloom(blooming("marigold",10,flower_count=0))
+    assert not is_final_bloom(blooming("tulip",92))
+    assert is_final_bloom(blooming("tulip",122))
+    assert not is_final_bloom(blooming("rose",518))
+    assert is_final_bloom(blooming("rose",520,held_days=2))
+    assert not is_final_bloom(blooming("rose",520,held_days=2,stage="dormancy"))
+
+
 def test_shop_lifecycle_filters_preserve_plant_values():
     from flower_garden import server
     annual=server.get_shop_catalog("annual")

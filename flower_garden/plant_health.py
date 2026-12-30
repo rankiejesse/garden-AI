@@ -157,10 +157,14 @@ OVERWET_THRESHOLD = 85
 
 def plant_warnings(conn, plant, now):
     from .catalog import ITEMS
+    from .lifecycle import FINAL_BLOOM_LABEL, is_final_bloom
 
     if not plant["alive"] or plant["uprooted"]:
         return []
     warnings = []
+    if is_final_bloom(plant):
+        warnings.append({"id":"final_bloom","message":FINAL_BLOOM_LABEL,
+                         "reason":"按生命周期，这轮结束后将不会再开花","topic":"handbook_health"})
     if plant["water"] > OVERWET_THRESHOLD:
         warnings.append({"id":"overwet", "message":"土壤过湿，建议暂停浇水","reason":f"水分高于{OVERWET_THRESHOLD}%",
                          "advice":"先让盆土排水，再看根系和排水状况","topic":"handbook_water"})

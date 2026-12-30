@@ -7,6 +7,8 @@ from math import ceil
 
 from .catalog import SPECIES
 
+FINAL_BLOOM_LABEL = "最后一次开花"
+
 # Total real-time days from planting, including recovery and time holding blooms.
 LIFESPANS = {
     "daisy":180, "geranium":240, "begonia":210, "african_daisy":180,
@@ -65,6 +67,26 @@ def growth_preview(species_id):
         start = hour
     return dict(milestone="首次开花", total_game_hours=start, stages=stages,
                 assumptions="从入盆开始，假设植株存活且不经历冬季休眠。另用育苗盘育苗的时间不计入。")
+
+
+def is_final_bloom(plant):
+    if not plant["alive"] or plant["uprooted"] or plant["stage"]!="flowering" or not plant["flower_count"]:
+        return False
+    species_id=plant["species_id"]
+    profile=lifecycle_profile(species_id)
+    if profile["kind"]=="annual":
+        return True
+    lifespan=LIFESPANS.get(species_id)
+    if lifespan is None:
+        return False
+    held=plant["held_hours"]
+    elapsed=plant["age_hours"]-held-SPECIES[species_id]["days_to_maturity"]*24
+    if elapsed<0:
+        return False
+    gap=profile["dormancy_days"] if profile["kind"]=="geophyte" else profile["rebloom_interval_days"]
+    cycle=(profile["flowering_days"]+gap)*24
+    next_possible_age=plant["age_hours"]+(cycle-elapsed%cycle)
+    return next_possible_age>=lifespan*24
 
 
 def phase_for_age(species_id, age_days):
