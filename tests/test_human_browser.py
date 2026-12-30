@@ -107,6 +107,32 @@ def test_web_push_settings_show_device_test_result(live_garden):
         browser.close()
 
 
+def test_collection_tab_does_not_expand_mobile_viewport(live_garden):
+    base,world=live_garden
+    session,_,_=world.open_browser_account("收藏园丁","example-password",human=True)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
+        page=browser.new_page(viewport={"width":360,"height":740},is_mobile=True,has_touch=True)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        def album_snapshot(route):
+            response=route.fetch()
+            scene=response.json()
+            scene["art"]=[{"id":number,"album":1,"title":"UnbrokenSketchTitle"*8,"note":""}
+                          for number in range(1,26)]
+            route.fulfill(response=response,json=scene)
+        page.route("**/garden-api/scene?*",album_snapshot)
+        page.goto(base+"/garden")
+        page.get_by_role("button",name="背包",exact=True).tap()
+        before=page.evaluate("({width:document.documentElement.clientWidth,scale:visualViewport.scale})")
+        page.get_by_role("button",name="收藏",exact=True).tap()
+        page.get_by_role("heading",name="收藏",exact=True).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth")==before["width"]
+        assert page.evaluate("visualViewport.scale")==pytest.approx(before["scale"],rel=.01)
+        strip=page.locator(".art-strip").first
+        assert strip.evaluate("(el) => el.scrollWidth > el.clientWidth")
+        browser.close()
+
+
 def test_handbook_opens_as_scrollable_notes(live_garden):
     base, world = live_garden
     session, _, _ = world.open_browser_account("翻手册的园丁", "example-password", human=True)
