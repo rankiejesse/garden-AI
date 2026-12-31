@@ -265,7 +265,7 @@ async function openHandbook(control,topicId){
       });
   } finally {control.disabled=false;}
 }
-const game={state,readonly,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,openHandbook,
+const game={state,readonly,esc,num,button,link,notice,select,number,field,text,textarea,show,close,api,perform,form,simple,countdown,refresh,toast,openHandbook,nonce,
   go:async tab=>{state.tab=tab;state.visit=null;clearVisitLink();saveNavigation();await render();},
   update:()=>render(), place:(...args)=>place(game,...args), use:(...args)=>useProduct(game,...args)};
 async function render(stillIdle){

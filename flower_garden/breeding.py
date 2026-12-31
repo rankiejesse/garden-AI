@@ -54,7 +54,7 @@ def flower_multiplier(conn, flower):
 
 
 def seed_count(conn):
-    return conn.execute("SELECT count(*) FROM hybrid_seeds WHERE plant_id IS NULL AND transferred=0").fetchone()[0]
+    return conn.execute("SELECT count(*) FROM hybrid_seeds WHERE plant_id IS NULL AND transferred=0 AND nursery_sown=0").fetchone()[0]
 
 
 def successful_breedings(conn):
@@ -94,7 +94,7 @@ def status(conn, now, plant_id=None):
     pods = [_pod(row, now) for row in conn.execute(
         "SELECT * FROM pollinated_flowers WHERE harvested_at IS NULL" + filter_by + " ORDER BY id DESC", params)]
     seeds = [pro_breeding.public_seed(conn,row) for row in conn.execute("""SELECT * FROM hybrid_seeds
-             WHERE plant_id IS NULL AND transferred=0 ORDER BY id""")] if plant_id is None else []
+             WHERE plant_id IS NULL AND transferred=0 AND nursery_sown=0 ORDER BY id""")] if plant_id is None else []
     registry,owner=pro_breeding.scope(conn)
     brushes = brush_stock(conn)
     return {"ok": True, "has_brush": bool(brushes), "brushes": brushes, "pods": pods, "seeds": seeds,
@@ -117,6 +117,24 @@ def _inherit(species_id, parents, rng):
         traits[0] = draw_color(species_id, rng, (a[0], b[0]))
     resistance = min(20, max(0, round((a[3]+b[3])/2)+rng.randint(-2, 3)))
     return [*traits, resistance]
+
+
+def available_seed(conn, seed_id):
+    return conn.execute("""SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL
+        AND transferred=0 AND nursery_sown=0 AND listing_id IS NULL""", (seed_id,)).fetchone()
+
+
+def link_hybrid_plant(conn, seed, plant_id):
+    origin = pro_breeding.seed_origin(conn,seed)
+    cultivar = pro_breeding.local_info(conn,seed["cultivar_id"]) if seed["cultivar_id"] else None
+    parents = [origin["father_id"],origin["mother_id"]]
+    conn.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,?,?)",
+                 (plant_id, (cultivar and cultivar["name"]) or "未命名杂交品种",
+                  *json.loads(seed["traits"]), *parents))
+    conn.execute("UPDATE hybrid_seeds SET plant_id=? WHERE id=?", (plant_id,seed["id"]))
+    if cultivar:
+        conn.execute("INSERT INTO plant_registry VALUES(?,?)",(plant_id,cultivar["id"]))
+    return {"sterile":True,"discovered":False,"parents":parents}
 
 
 def register(mcp, plant, clock):
@@ -202,22 +220,13 @@ def register(mcp, plant, clock):
         """播种一颗未上架的F1种子。未检测种子首次开花时揭晓性状。"""
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("""SELECT * FROM hybrid_seeds
-                WHERE id=? AND plant_id IS NULL AND transferred=0 AND listing_id IS NULL""", (seed_id,)).fetchone()
+            row = available_seed(conn,seed_id)
             if row is None:
                 return {"ok": False, "error": "这颗杂交种子不在背包，或仍在市场上架"}
             origin=pro_breeding.seed_origin(conn,row)
             result = plant(conn, origin["species_id"], pot_id, False)
             if result["ok"]:
-                key = result["plant_id"]
-                cultivar=pro_breeding.local_info(conn,row["cultivar_id"]) if row["cultivar_id"] else None
-                conn.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,?,?)",
-                    (key, (cultivar and cultivar["name"]) or "未命名杂交品种",
-                     *json.loads(row["traits"]), origin["father_id"], origin["mother_id"]))
-                conn.execute("UPDATE hybrid_seeds SET plant_id=? WHERE id=?", (key, seed_id))
-                if cultivar:
-                    conn.execute("INSERT INTO plant_registry VALUES(?,?)",(key,cultivar["id"]))
-                result.update(sterile=True, discovered=False, parents=[origin["father_id"],origin["mother_id"]])
+                result.update(link_hybrid_plant(conn,row,result["plant_id"]))
             return result
 
     @mcp.tool()
@@ -247,7 +256,7 @@ def register(mcp, plant, clock):
         """使用检测仪和一份试剂检测背包中的F1种子并匹配品种，已检测种子免费重查。"""
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row=conn.execute("SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL AND transferred=0",(seed_id,)).fetchone()
+            row=conn.execute("SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL AND transferred=0 AND nursery_sown=0",(seed_id,)).fetchone()
             if row is None:
                 return {"ok":False,"error":"这颗种子不在背包"}
             if row["cultivar_id"]:

@@ -103,7 +103,7 @@ export function place(g,action,item=null){
     !(action==='move_fungus_box'&&object.type==='fungus'&&object.id===item.box_id));
   const markers=movable.map(object=>'<span class="plot-object '+object.type+'" style="'+position(object,layout.side)+'" aria-hidden="true">'+symbols[object.type]+'</span>').join('');
   let busy=false;
-  let request=crypto.randomUUID().replaceAll("-","");
+  let request=g.nonce();
   g.show('选择放置位置','<p class="subtle">在图上点选空位，或按住拖动来微调。绿色轮廓表示位置可用。</p>'+
     '<div class="plot-scroll"><div class="plot placement-plot" tabindex="0" aria-label="选择位置">'+boundaries({...layout,display_side:layout.side})+markers+'<span class="ghost" hidden></span></div></div>'+
     '<p class="feedback" role="status">尚未选择位置</p>'+
@@ -120,7 +120,7 @@ export function place(g,action,item=null){
       const update=(x,y)=>{
         const inside=x>=0&&y>=0&&x+size<=layout.side&&y+size<=layout.side;
         const hit=movable.some(ob=>(ob.type==="pot"?Math.abs((ob.height||0)-height)<100:!height)&&x<ob.x+ob.width&&x+size>ob.x&&y<ob.y+ob.width&&y+size>ob.y);
-        if(chosen?.x!==x||chosen?.y!==y)request=crypto.randomUUID().replaceAll("-","");
+        if(chosen?.x!==x||chosen?.y!==y)request=g.nonce();
         chosen=inside&&!hit?{x,y}:null;
         status.textContent=chosen?'位置可用':inside?'这里有别的物品，请换个空位。':'这个位置超出阳台边界。';
         ghost.hidden=false;ghost.classList.toggle('blocked',!chosen);

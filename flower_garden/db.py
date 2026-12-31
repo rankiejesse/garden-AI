@@ -293,6 +293,10 @@ def init_db():
                     SELECT id,pollination_id,traits,plant_id FROM hybrid_seeds_before_inspection;
                 DROP TABLE hybrid_seeds_before_inspection;
                 COMMIT;""")
+        if "nursery_sown" not in seed_columns:
+            conn.execute("ALTER TABLE hybrid_seeds ADD COLUMN nursery_sown INTEGER NOT NULL DEFAULT 0")
+        if "hybrid_seed_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(seedlings)")}:
+            conn.execute("ALTER TABLE seedlings ADD COLUMN hybrid_seed_id INTEGER REFERENCES hybrid_seeds(id)")
         if "breeding_multiplier" not in {row["name"] for row in conn.execute("PRAGMA table_info(flowers)")}:
             conn.execute("ALTER TABLE flowers ADD COLUMN breeding_multiplier REAL")
         if "festival_hours" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_bags)")}:

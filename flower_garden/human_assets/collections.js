@@ -1,7 +1,7 @@
 import {renderScene} from './scene.js';
 
 const tiers={bronze:'铜',silver:'银',gold:'金',rainbow:'彩色'};
-const id=()=>crypto.randomUUID().replaceAll('-','');
+
 const relationNames={friends:'好友',sent:'已申请',received:'待处理'};
 const card=(g,title,body)=>'<article class="card"><h3>'+g.esc(title)+'</h3>'+body+'</article>';
 
@@ -16,7 +16,7 @@ function presence(g,friend){
 
 const boardVisibility={public:'公开可见',friends:'好友可见',mutual:'共友可见'};
 function boardApi(g,action,args={}){
-  return g.api('act',{}, {action,args,nonce:id()});
+  return g.api('act',{}, {action,args,nonce:g.nonce()});
 }
 export async function messageBoard(g,target_id=null,offset=0){
   const board=await boardApi(g,'world_message_board',{target_id,offset});
@@ -111,7 +111,7 @@ export async function neighbors(g){
     return gap+page((n-1)*20,String(n),{current:n===current});
   }).join('');
   const recommend=async()=>{
-    const result=await g.api('act',{}, {action:'world_random_neighbor',args:{previous_id:g.state.lastNeighbor||null},nonce:id()});
+    const result=await g.api('act',{}, {action:'world_random_neighbor',args:{previous_id:g.state.lastNeighbor||null},nonce:g.nonce()});
     const who=result.neighbor;
     if(!who)return g.show('随机推荐',g.notice('暂时没有其他园丁。'));
     g.state.lastNeighbor=who.player_id;
@@ -131,7 +131,7 @@ export async function neighbors(g){
     page(current*20,'下一页',{disabled:current>=total})+'</div>';
 }
 async function gift(g,target_id,name){
-  const data=await g.api('act',{}, {action:'world_gift_items',args:{},nonce:id()});
+  const data=await g.api('act',{}, {action:'world_gift_items',args:{},nonce:g.nonce()});
   const kinds={flower:'鲜花',dried_flower:'干花',bouquet:'鲜花束',dried_bouquet:'干花束',honey:'蜂蜜',hybrid_seed:'杂交种子'};
   const giftKinds=Object.entries(kinds).filter(([kind])=>data.items.some(item=>item.kind===kind));
   if(!giftKinds.length){g.show('赠送礼物',g.notice('目前没有可以送出的礼物。'));return;}
@@ -162,7 +162,7 @@ async function gift(g,target_id,name){
 }
 export async function market(g){
   const solo=g.state.data.mode==='solo';
-  const info=await g.api('act',{}, {action:solo?'get_market_prices':'world_market',args:{},nonce:id()});
+  const info=await g.api('act',{}, {action:solo?'get_market_prices':'world_market',args:{},nonce:g.nonce()});
   const types=[['','全部'],['flower','鲜花'],['fungus','菌菇'],['honey','蜂蜜']];
   const panel=(kind,query='')=>g.show(solo?'单机行情':'世界市场','<div class="filters">'+types.map(([key,title])=>
     g.button(title,()=>panel(key,query),{current:kind===key})).join('')+'</div>'+
@@ -245,10 +245,10 @@ function upload(g){
       const submit=form.querySelector('button');
       const photo=form.querySelector('input[type=file]');
       const preview=form.querySelector('img');
-      let data=null, revision=0, request=id();
+      let data=null, revision=0, request=g.nonce();
       photo.addEventListener('change',async()=>{
         const current=++revision;
-        request=id();data=null;submit.disabled=true;preview.hidden=true;status.textContent='';
+        request=g.nonce();data=null;submit.disabled=true;preview.hidden=true;status.textContent='';
         try{
           if(!photo.files.length)return;
           const encoded=await photoData(photo.files[0]);

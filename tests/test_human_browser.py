@@ -329,6 +329,19 @@ def test_mobile_player_seed_market_buys_into_hybrid_bag(live_garden,tmp_path):
         assert page.locator(".card").filter(has_text="金秋小径").locator(".rare-seed-label").inner_text()=="稀有花色"
         page.get_by_role("button",name="上架",exact=True).tap()
         assert page.locator("dialog .rare-seed-label").inner_text()=="稀有花色"
+        for item,quantity in (("seedling_tray",1),("soil_seedling",1.5)):
+            assert world.human_action(session,"world","buy_item",{"item_id":item,"quantity":quantity},uuid4().hex)["ok"]
+        tray=world.human_action(session,"world","create_seedling_tray",{},uuid4().hex)["tray_id"]
+        assert world.human_action(session,"world","fill_seedling_tray",{"tray_id":tray,"soil_l":1.5},uuid4().hex)["ok"]
+        page.reload()
+        page.get_by_role("button",name="背包",exact=True).tap()
+        page.get_by_role("button",name="杂交种子",exact=True).tap()
+        page.get_by_role("button",name="用育苗盘播种",exact=True).tap()
+        page.locator(".tray").get_by_role("button",name="1",exact=True).tap()
+        assert page.get_by_label("种子").input_value().startswith("hybrid:")
+        page.locator("dialog form [type=submit]").tap()
+        page.locator(".tray").get_by_role("button",name="🌱 1",exact=True).wait_for()
+        assert world.human_scene(session,"world")["seedlings"][0]["sterile"]
         browser.close()
 
 

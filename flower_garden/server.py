@@ -128,7 +128,8 @@ def get_garden_status() -> dict:
               "species_id":x["species_id"],"species":SPECIES[x["species_id"]]["name"],
               "stage":x["stage"],"age_days":round(float(x["age_hours"])/24,2),
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
-              "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
+              "status":x["status"],"label":x["label"],"sterile":x["hybrid_seed_id"] is not None}
+              for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
           "inventory":get_inventory(), "fungus_boxes":boxes,
           "balcony_expansion":expansion.status(c), "stored_pots":stored_pots(c),
           "balcony_load":capacity, "stored_fungus_boxes":fungi.boxes(c,now_utc(),stored=True)}
@@ -1250,30 +1251,42 @@ def remove_seedling_dome(tray_id: int) -> dict:
 
 
 @mcp.tool()
-def sow_seedling(tray_id: int, species_id: str, cell_index: int) -> dict:
-    """在育苗盘指定穴位播种一粒种子；每穴独立记录品种、时间和幼苗状态。"""
-    if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
-    if SPECIES[species_id]["propagation"]!="seed":
-        return {"ok":False,"error":"该品种当前采用扦插或球根繁殖，不能使用种子育苗盘"}
+def sow_seedling(tray_id: int, species_id: str | None = None, cell_index: int = 0,
+                 hybrid_seed_id: int | None = None) -> dict:
+    """在育苗盘播种。指定 cell_index 和普通种子的 species_id，或以 hybrid_seed_id 选择背包中的 F1 种子。"""
+    if (species_id is None)==(hybrid_seed_id is None):
+        return {"ok":False,"error":"请选择一种普通种子或一颗杂交种子"}
     if cell_index<1 or cell_index>72: return {"ok":False,"error":"穴位编号必须在1至72之间"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         tray=c.execute("SELECT * FROM seedling_trays WHERE id=? AND stored=0",(tray_id,)).fetchone()
         if not tray: return {"ok":False,"error":"育苗盘不存在"}
         if float(tray["substrate_l"])<1.0: return {"ok":False,"error":"请先填充至少1L无菌育苗基质"}
         occupied=c.execute("SELECT id FROM seedlings WHERE tray_id=? AND cell_index=? AND status='active'",
                            (tray_id,cell_index)).fetchone()
         if occupied: return {"ok":False,"error":f"第{cell_index}穴已有生长中的幼苗"}
-        item_id=f"seed_{species_id}"
-        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
-        if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"对应品种种子库存不足"}
-        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        if hybrid_seed_id is not None:
+            hybrid=breeding.available_seed(c,hybrid_seed_id)
+            if hybrid is None:
+                return {"ok":False,"error":"这颗杂交种子不在背包，或仍在市场上架"}
+            species_id=pro_breeding.seed_origin(c,hybrid)["species_id"]
+            c.execute("UPDATE hybrid_seeds SET nursery_sown=1 WHERE id=?",(hybrid_seed_id,))
+        else:
+            if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
+            if SPECIES[species_id]["propagation"]!="seed":
+                return {"ok":False,"error":"该品种当前采用扦插或球根繁殖，不能使用种子育苗盘"}
+            item_id=f"seed_{species_id}"
+            inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+            if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"对应品种种子库存不足"}
+            c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
         now=now_utc().isoformat()
         cur=c.execute("""INSERT INTO seedlings(tray_id,cell_index,species_id,sown_at,last_simulated_at,
-            stage,health,moisture,vigor) VALUES(?,?,?,?,?,'germinating',100,65,60)""",
-            (tray_id,cell_index,species_id,now,now))
+            stage,health,moisture,vigor,hybrid_seed_id) VALUES(?,?,?,?,?,'germinating',100,65,60,?)""",
+            (tray_id,cell_index,species_id,now,now,hybrid_seed_id))
         return {"ok":True,"seedling_id":cur.lastrowid,"tray_id":tray_id,
                 "cell_index":cell_index,"species":SPECIES[species_id]["name"],
-                "stage":"germinating","estimated_germination_days":SPECIES[species_id]["germination_days"]}
+                "stage":"germinating","sterile":hybrid_seed_id is not None,
+                "estimated_germination_days":SPECIES[species_id]["germination_days"]}
 
 
 @mcp.tool()
@@ -1327,6 +1340,7 @@ def get_seedling_status(seedling_id: int) -> dict:
         seedling=advance_seedling(c,seedling)
         return {"ok":True,"seedling_id":seedling_id,"species":SPECIES[seedling["species_id"]]["name"],
             "tray_id":seedling["tray_id"],"cell_index":seedling["cell_index"],
+            "sterile":seedling["hybrid_seed_id"] is not None,
             "stage":seedling["stage"],"age_days":round(float(seedling["age_hours"])/24,2),
             "health":round(float(seedling["health"]),2),"moisture":round(float(seedling["moisture"]),2),
             "vigor":round(float(seedling["vigor"]),2),"hardening_sessions":seedling["hardening_sessions"],
@@ -1347,7 +1361,7 @@ def get_seedling_tray_status(tray_id: int) -> dict:
             result.append({"seedling_id":fresh["id"],"cell_index":fresh["cell_index"],
                 "species":SPECIES[fresh["species_id"]]["name"],"stage":fresh["stage"],
                 "health":round(float(fresh["health"]),1),"moisture":round(float(fresh["moisture"]),1),
-                "status":fresh["status"],"label":fresh["label"]})
+                "status":fresh["status"],"label":fresh["label"],"sterile":fresh["hybrid_seed_id"] is not None})
         active=sum(1 for x in result if x["status"]=="active")
         return {"ok":True,"tray_id":tray_id,"cell_count":tray["cell_count"],
             "empty_cells":int(tray["cell_count"])-active,"substrate_l":tray["substrate_l"],
@@ -1423,6 +1437,10 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
             (species_id,destination_pot_id,now,now,age,seedling["sown_at"],seedling["age_hours"],stage,
              seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"],height,canopy))
         plant_id=cur.lastrowid
+        hybrid_info={}
+        if seedling["hybrid_seed_id"] is not None:
+            hybrid=c.execute("SELECT * FROM hybrid_seeds WHERE id=?",(seedling["hybrid_seed_id"],)).fetchone()
+            hybrid_info=breeding.link_hybrid_plant(c,hybrid,plant_id)
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(plant_id,destination_pot_id))
         advice=rotation_advice(c,destination_pot_id,species_id)
         if advice["risk"]=="high":
@@ -1434,7 +1452,7 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
         return {"ok":True,"seedling_id":seedling_id,"plant_id":plant_id,
             "species":sp["name"],"age_days":round(float(seedling["age_hours"])/24,2),
             "health":round(float(seedling["health"]),2),"destination_pot_id":destination_pot_id,
-            "rotation":advice,"inherited_age_hours":age,"stage":stage,"height_cm":height,"canopy_cm":canopy}
+            "rotation":advice,"inherited_age_hours":age,"stage":stage,"height_cm":height,"canopy_cm":canopy,**hybrid_info}
 
 
 @mcp.tool()
@@ -1882,9 +1900,12 @@ def get_bouquet_catalog() -> list[dict]:
 
 @mcp.tool()
 def quote_fresh_flower(flower_id: int) -> dict:
-    """查看单枝鲜花当前出售报价，包含鲜度、原物种行情及杂交溢价。"""
+    """预览单枝鲜花直售收入。按该物种当前行情七折，再按鲜度及杂交溢价结算。"""
     with connect() as c:
         return _fresh_flower_quote(c,flower_id,now_utc())
+
+FRESH_FLOWER_SALE_FACTOR = 0.70
+
 
 def _fresh_flower_quote(c,flower_id,now):
     row=c.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'",(flower_id,)).fetchone()
@@ -1892,13 +1913,15 @@ def _fresh_flower_quote(c,flower_id,now):
         return {"ok":False,"error":"鲜花不存在、已被使用或已经枯萎"}
     species=row["species_id"]
     multiplier=breeding.flower_multiplier(c,row)
-    value=round(market_price(species,c)*flower["score"]/100*multiplier,2)
+    current_price=market_price(species,c)
+    value=round(current_price*FRESH_FLOWER_SALE_FACTOR*flower["score"]/100*multiplier,2)
     return {"ok":True,"flower_id":flower_id,"species_id":species,
+            "market_price":current_price,"direct_sale_factor":FRESH_FLOWER_SALE_FACTOR,
             "breeding_multiplier":multiplier,"estimated_revenue":value}
 
 @mcp.tool()
 def sell_fresh_flower(flower_id: int) -> dict:
-    """出售背包中的单枝鲜花，按其原物种记录销量；杂交溢价仅计算一次。"""
+    """免包装直售一枝库存鲜花，即时到账。按原物种行情七折结算并计入销量。"""
     from .engine import record_local_sale
     now=now_utc()
     with connect() as c:

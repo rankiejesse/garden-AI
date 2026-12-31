@@ -155,8 +155,15 @@ def test_hybrid_pricing_for_single_stems_and_bouquet(garden):
             VALUES(?,'marigold',?,100)""", (mother,garden[0].isoformat())).lastrowid
     price = server.quote_fresh_flower(fresh_stem)
     assert price["breeding_multiplier"] == 1.5
-    assert server.sell_fresh_flower(fresh_stem)["revenue"] == price["estimated_revenue"]
+    assert price["estimated_revenue"] == round(price["market_price"] * .7 * 1.5, 2)
+    before = server.get_garden_status()["coins"]
+    sold = server.sell_fresh_flower(fresh_stem)
+    assert sold["revenue"] == price["estimated_revenue"]
+    assert sold["balance"] == round(before + price["estimated_revenue"], 2)
     assert not server.sell_fresh_flower(fresh_stem)["ok"]
+    assert server.get_transactions()[0]["amount"] == sold["revenue"]
+    with db.connect() as conn:
+        assert conn.execute("SELECT quantity FROM local_market_sales WHERE item='flower:marigold'").fetchone()[0] == 1
 
 
 def test_perennial_keeps_reblooming_as_sterile_f1(garden):

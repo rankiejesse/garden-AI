@@ -1267,7 +1267,7 @@ class World:
                     path=self._load(c,now,actor,folder)
                     with self._using(c,now,path),db.connect() as local:
                         row=local.execute("""SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL
-                            AND transferred=0 AND listing_id IS NULL AND cultivar_id IS NOT NULL""",(seed_id,)).fetchone()
+                            AND transferred=0 AND nursery_sown=0 AND listing_id IS NULL AND cultivar_id IS NOT NULL""",(seed_id,)).fetchone()
                         require(row is not None,"仅可上架已经检测、尚未播种且未上架的杂交种子")
                         origin=pro_breeding.seed_origin(local,row)
                         require("gift_from" not in origin,"获赠的杂交种子只能自己播种")
@@ -1410,7 +1410,7 @@ class World:
                 with db.using_database(source),db.connect() as src, db.using_database(destination),db.connect() as dst:
                     if item_kind=="hybrid_seed":
                         seed=src.execute("""SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL
-                            AND transferred=0 AND listing_id IS NULL""",(item_id,)).fetchone()
+                            AND transferred=0 AND nursery_sown=0 AND listing_id IS NULL""",(item_id,)).fetchone()
                         require(seed is not None,"种子不在背包、已播种或已上架")
                         with pro_breeding.using_world(c,pid):
                             origin=pro_breeding.seed_origin(src,seed)

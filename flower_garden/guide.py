@@ -158,8 +158,8 @@ HANDBOOK_TOPICS = (
           "在联机行情比较近15花历日已售数量和需求量，比只看涨跌更容易判断市场余量。",
           "鲜花需求系数0.4，菌菇和蜂蜜0.25，每种需求最低18件。批售前查整批报价。",
           "同一批出售逐件计价，后面的单价可能更低；寄售中的花束还不会占销量。",
-          "也可以把合适的鲜花留给订单、花束或参展。需要现金时，先评估仓位和保鲜时间。",
-          ("world_market","quote_fresh_flower","quote_fungi","quote_honey"),("world_market",{}),mode="world"),
+          "单枝鲜花可免包装即时出售，按原物种行情七折，再计入鲜度和杂交溢价。也可以留给订单、花束或参展。",
+          ("world_market","quote_fresh_flower","sell_fresh_flower","quote_fungi","quote_honey"),("world_market",{}),mode="world"),
 )
 
 
@@ -181,7 +181,7 @@ TOPICS = (
           ("create_pot","fill_pot","get_soil_status","loosen_soil","amend_soil","rescue_waterlogged_pot","flush_soil","replace_soil"),
           ("get_soil_status",{"pot_id":1}), items=("pot_hanging","perlite"), snapshot="pots"),
     Topic("seedlings", "育苗与移栽", "育苗盘与炼苗", "买盘和育苗基质，填盘后按穴播种。观察阶段与含水，炼苗后移栽。",
-          "有空穴、合适种子、育苗基质，移栽时有适合的目标花盆。", "免费单穴补水；喷壶可以给选中的多穴少量补水。",
+          "需要空穴和育苗基质。普通种子用 species_id，背包里的 F1 杂交种子用 hybrid_seed_id。", "免费单穴补水；喷壶可以给选中的多穴少量补水。",
           "透明罩减慢蒸发，标签可记录育苗批次。完成7日炼苗后移栽，保留有效生长年龄，上限为营养生长期末。",
           ("create_seedling_tray","fill_seedling_tray","sow_seedling","water_seedling","mist_seedlings","harden_seedling","transplant_seedling","get_seedling_tray_status","install_seedling_dome","assign_seedling_label"),
           ("sow_seedling",{"tray_id":1,"species_id":"marigold","cell_index":1}), items=("seedling_tray","soil_seedling","spray_bottle"), snapshot="trays"),

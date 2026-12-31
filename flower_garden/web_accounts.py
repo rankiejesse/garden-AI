@@ -9,6 +9,7 @@ import re
 from base64 import b64decode
 from binascii import Error as Base64Error
 from importlib.resources import files
+from pathlib import Path
 from time import monotonic
 from secrets import token_hex
 from urllib.parse import parse_qs, urlencode
@@ -270,7 +271,10 @@ def register_pages(mcp, world, world_error):
         allowed = {"garden.css", "garden.js", "scene.js", "panels.js", "collections.js", "announcement-history.js"}
         if asset not in allowed:
             return Response(status_code=404)
-        source = files("flower_garden").joinpath("human_assets", asset).read_bytes()
+        override = os.getenv("FLOWER_GARDEN_WEB_ASSETS")
+        selected = Path(override) / asset if override else None
+        source = (selected.read_bytes() if selected and selected.is_file() else
+                  files("flower_garden").joinpath("human_assets", asset).read_bytes())
         return Response(source, headers=HEADERS, media_type="text/css" if asset.endswith(".css") else "text/javascript")
 
     @mcp.custom_route("/garden-worker.js",methods=["GET"])

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -50,6 +51,38 @@ def test_seedling_tray_setup_sowing_and_reusable_dome(tmp_path, monkeypatch):
     assert status["active_seedlings"] == 1
     assert status["empty_cells"] == 71
     assert status["seedlings"][0]["label"] == "春播万寿菊A批"
+
+
+def test_hybrid_seed_nursery_preserves_genetics_and_consumes_seed_once(tmp_path, monkeypatch):
+    _db(tmp_path,monkeypatch)
+    _give("seedling_tray")
+    _give("soil_seedling",2)
+    tray=server.create_seedling_tray()["tray_id"]
+    assert server.fill_seedling_tray(tray,1.5)["ok"]
+    pot=server.create_pot("pot_small")["pot_id"]
+    assert server.fill_pot(pot,2)["ok"]
+    origin={"species_id":"marigold","mother_id":12,"father_id":34,"gift_from":{"name":"邻居"}}
+    traits=["琥珀镶边","单瓣","淡香",8]
+    with db.connect() as conn:
+        seed=conn.execute("INSERT INTO hybrid_seeds(origin,traits) VALUES(?,?)",
+                          (json.dumps(origin),json.dumps(traits))).lastrowid
+    assert not server.sow_seedling(tray,cell_index=99,hybrid_seed_id=seed)["ok"]
+    result=server.sow_seedling(tray,cell_index=1,hybrid_seed_id=seed)
+    assert result["ok"] and result["sterile"]
+    assert not server.sow_seedling(tray,cell_index=2,hybrid_seed_id=seed)["ok"]
+    assert not server.mcp._tool_manager.get_tool("sow_hybrid_seed").fn(seed,pot)["ok"]
+    assert server.get_seedling_tray_status(tray)["seedlings"][0]["sterile"]
+    seedling=result["seedling_id"]
+    assert not server.transplant_seedling(seedling,pot)["ok"]
+    with db.connect() as conn:
+        conn.execute("UPDATE seedlings SET stage='transplant_ready',age_hours=300 WHERE id=?",(seedling,))
+    planted=server.transplant_seedling(seedling,pot)
+    assert planted["ok"] and planted["sterile"] and planted["stage"]=="vegetative"
+    assert planted["inherited_age_hours"]==SPECIES["marigold"]["days_to_maturity"]*.75*24-1
+    with db.connect() as conn:
+        saved=conn.execute("SELECT * FROM hybrid_seeds WHERE plant_id=?",(planted["plant_id"],)).fetchone()
+        assert saved["id"]==seed and json.loads(saved["traits"])==traits and json.loads(saved["origin"])==origin
+    assert server.inspect_plant(planted["plant_id"])["color"]=="未解锁"
 
 
 @pytest.mark.parametrize("species",["marigold","lavender"])
