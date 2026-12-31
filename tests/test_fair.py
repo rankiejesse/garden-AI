@@ -80,7 +80,10 @@ class Fair(TestCase):
         self.now+=timedelta(hours=24)
         self.assertFalse(deliver([1,2,3]))
         self.now-=timedelta(hours=24)
-        self.assertTrue(deliver([1,2,3]))
+        result=self.tool("fulfill_rush_order",order_id=o["id"],flower_ids=[1,2,3])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["receipt"]["flowers_delta"],-3)
+        self.assertEqual(result["receipt"]["coins_delta"],result["reward"])
         self.assertFalse(deliver([1,2,3]))
         self.assertFalse(self.tool("get_season_board")["flowers"])
 
@@ -94,13 +97,47 @@ class Fair(TestCase):
         event_id=next(e["id"] for e in shows(self.now) if e["theme"]=="solo")
         def enter(i):
             return self.tool("enter_weekly_show",event_id=event_id,flower_ids=[i])["ok"]
-        self.assertTrue(enter(1))
+        result=self.tool("enter_weekly_show",event_id=event_id,flower_ids=[1])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["receipt"]["coins_delta"],result["prize"]-result["fee"])
+        self.assertEqual(result["receipt"]["flowers_delta"],0)
         self.assertFalse(enter(2))
         self.now+=timedelta(days=7)
         self.assertFalse(enter(1))
         self.now+=timedelta(days=30)
         self.assertFalse(s.make_bouquet([1],"single_statement")["ok"])
         self.assertEqual(len(self.tool("clear_wilted_flowers")["cleared"]),3)
+
+    def test_regular_order_and_classic_show_receipts(self):
+        self.cut()
+        with db.connect() as c:
+            c.execute("UPDATE flowers SET score=90")
+        board=self.tool("get_season_board")
+        order=board["orders"][0]
+        receipt=self.tool("deliver_order",order_id=order["id"],flower_id=1)["receipt"]
+        self.assertEqual(receipt["flower_ids"],[1])
+        self.assertEqual(receipt["flowers_delta"],-1)
+        self.assertEqual(receipt["bonus"],order["bonus"])
+        classic=s.enter_flower_exhibition(2)
+        self.assertEqual(classic["receipt"]["coins_delta"],-board["classic_show"]["fee"])
+        self.assertEqual(classic["receipt"]["flowers_delta"],0)
+
+    def test_final_bloom_notice_remains_after_harvest_and_stage_change(self):
+        with db.connect() as c:
+            c.execute("UPDATE plants SET stage='flowering',flower_count=2,age_hours=240,bloom_started_at=?",
+                      (self.now.isoformat(),))
+        self.assertNotIn("final_bloom_note",s.harvest_flowers(1,1))
+        result=s.harvest_flowers(1,1)
+        self.assertIn("不会再开花",result["final_bloom_note"])
+        def status():
+            return next(item for item in s.inspect_plant(1)["warnings"] if item["id"]=="final_bloom")
+        self.assertEqual(status()["phase"],"finished")
+        with db.connect() as c:
+            c.execute("UPDATE plants SET final_bloom_harvested=0")
+        self.assertEqual(status()["message"],result["final_bloom_note"])
+        with db.connect() as c:
+            c.execute("UPDATE plants SET stage='senescence',final_bloom_harvested=1")
+        self.assertEqual(status()["message"],result["final_bloom_note"])
 
     def test_perennial_lifespans_and_rush_frequency(self):
         from flower_garden.lifecycle import LIFESPANS, phase_for_age

@@ -33,7 +33,13 @@ def test_mcp_garden_flow_from_free_balcony_to_bouquet_sale(tmp_path, monkeypatch
 
     bouquet=server.make_bouquet(flower_ids,"florist_mix")
     assert bouquet["ok"]
-    expected=round(bouquet["market_price"]*1.2*bouquet["score"]/100,2)
+    from flower_garden import engine
+    from flower_garden.catalog import SPECIES
+    with db.connect() as conn:
+        stems=conn.execute("SELECT species_id,score FROM flowers WHERE plant_id=? ORDER BY id",(plant_id,)).fetchall()
+        expected=round(sum(engine.market_quote("flower:"+stem["species_id"],
+            SPECIES[stem["species_id"]]["base_flower_price"],conn=conn,offset=index)*stem["score"]/100
+            for index,stem in enumerate(stems))*1.2,2)
     assert bouquet["actual_price"] == expected
 
     sold=server.sell_bouquet(bouquet["bouquet_id"])

@@ -1,10 +1,32 @@
 """Permanent, spoiler-free discovery book. Counts derive from the existing catalogs."""
 from random import Random
 
+from . import fungi
 from .catalog import SPECIES
 from .fair import PALETTES, THEMES, RUSH_TEMPLATES
 from .bouquet_catalog import BOUQUETS
 from .plant_health import ISSUES
+
+BADGES = {
+    "flowers": ("花卉", "百花园丁", "✿"),
+    "fungi": ("菌菇", "菌林鉴赏家", "🍄"),
+    "colors": ("花色", "绘色大师", "◈"),
+    "rare_colors": ("稀有色", "寻珍园丁", "✦"),
+    "seasonal_cultivars": ("四季限定", "四时花使", "❋"),
+    "forms": ("花型", "花形鉴赏家", "❀"),
+    "scents": ("香气", "闻香识花", "≈"),
+    "bouquets": ("花束", "花束大师", "❧"),
+    "orders": ("订单", "金牌花店", "◆"),
+    "shows": ("花展", "花展常客", "✧"),
+    "medals": ("奖章", "三色桂冠", "★"),
+    "issues": ("病虫害", "花园医生", "✚"),
+}
+MAX_BADGES = 5
+
+
+def badge_info(key):
+    collection, title, symbol = BADGES[key]
+    return {"id": key, "collection": collection, "title": title, "symbol": symbol}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS flower_discoveries (
@@ -26,7 +48,7 @@ CREATE TABLE IF NOT EXISTS discovery_migrations (
 
 def record_bloom(conn, plant_id, at, source="bloom"):
     """Freeze actual traits at first bloom; a repeat never replaces the record."""
-    if has_bloom(conn, plant_id):
+    if has_bloom(conn, plant_id) or conn.execute("SELECT 1 FROM received_flower_origins WHERE plant_id=?", (plant_id,)).fetchone():
         return False
     from .seasons import genes, LIMITED
     p = conn.execute("SELECT species_id FROM plants WHERE id=?", (plant_id,)).fetchone()
@@ -48,6 +70,9 @@ def record_bloom(conn, plant_id, at, source="bloom"):
     conn.execute("""INSERT OR IGNORE INTO flower_discoveries
         VALUES(?,?,?,?,?,?,?,?,?,?)""",
         (plant_id, p["species_id"], color, form, scent, resistance, name, origin, stamp, source))
+    if origin == "hybrid":
+        from .pro_breeding import identify_plant
+        identify_plant(conn,plant_id,stamp)
     return True
 
 
@@ -60,7 +85,7 @@ def backfill(conn):
     rows = conn.execute("""SELECT p.id,p.last_simulated_at, MIN(f.harvested_at) AS harvested
         FROM plants p LEFT JOIN flowers f ON f.plant_id=p.id
         LEFT JOIN flower_discoveries d ON d.plant_id=p.id
-        WHERE d.plant_id IS NULL
+        WHERE d.plant_id IS NULL AND NOT EXISTS (SELECT 1 FROM received_flower_origins g WHERE g.plant_id=p.id)
         GROUP BY p.id HAVING harvested IS NOT NULL OR (p.alive=1 AND p.stage='flowering')
         ORDER BY p.id""").fetchall()
     for p in rows:
@@ -159,10 +184,21 @@ def summary(conn):
             key=lambda g:ranks.get(g,-1)),"best_score":max(r["score"] for r in entries),"entries":len(entries)})
     issues = {r["issue_id"] for r in conn.execute("SELECT issue_id FROM issue_discoveries")}
     cured = {r["issue_id"] for r in conn.execute("SELECT DISTINCT issue_id FROM plant_issues WHERE status='resolved'")}
-    hybrid_blooms = [{"name":p["cultivar_name"],"species_id":p["species_id"],
-                     "color":p["color"],"form":p["form"],"scent":p["scent"],
-                     "resistance":p["resistance"]} for p in rows if p["origin"]=="hybrid"]
+    from .breeding import provenance, seed_count
+    from .pro_breeding import plant_info
+    hybrid_blooms = []
+    for p in rows:
+        if p["origin"]!="hybrid":
+            continue
+        entry=plant_info(conn,p["plant_id"])
+        hybrid_blooms.append({
+            "name":(entry and entry["name"]) or p["cultivar_name"],"recorded_name":p["cultivar_name"],
+            "species_id":p["species_id"],"sterile":True,"breeding":provenance(conn,p["plant_id"]),
+            "color":p["color"],"form":p["form"],"scent":p["scent"],"resistance":p["resistance"],
+        })
+    mushrooms = fungi.collection(conn)
     return {"flowers":progress(len(SPECIES),species_entries),
+            "fungi":progress(mushrooms["total"],mushrooms["records"]),
             "colors":progress(len(all_colors),color_entries),
             "ordinary_colors":progress(len(normal),[e for e in color_entries if e["kind"]=="ordinary"]),
             "rare_colors":progress(len(rare),[e for e in color_entries if e.get("rare")]),
@@ -178,5 +214,6 @@ def summary(conn):
                 "SELECT (SELECT COUNT(*) FROM seedling_history WHERE outcome='transplanted') + (SELECT COUNT(*) FROM seedlings WHERE status='transplanted')").fetchone()[0],
                 "propagations":conn.execute("SELECT COALESCE(SUM(propagation_count),0) FROM plants").fetchone()[0],
                 "hybrids_created":conn.execute("SELECT COUNT(*) FROM cultivars WHERE parent_b IS NOT NULL").fetchone()[0],
+                "hybrid_seeds_in_bag":seed_count(conn),
                 "hybrids_bloomed":len(hybrid_blooms),"hybrids":hybrid_blooms,
                 "dried_flowers":conn.execute("SELECT COUNT(*) FROM dried_flowers").fetchone()[0]}}

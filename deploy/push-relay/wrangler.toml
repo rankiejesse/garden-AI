@@ -1,0 +1,10 @@
+name = "garden-push-relay"
+main = "worker.mjs"
+compatibility_date = "2025-10-01"
+workers_dev = true
+preview_urls = false
+
+[[ratelimits]]
+name = "PUSH_RATE_LIMIT"
+namespace_id = "83910"
+simple = { limit = 60, period = 60 }

@@ -1,0 +1,14 @@
+services:
+  garden:
+    build: .
+    restart: unless-stopped
+    environment:
+      FLOWER_GARDEN_PUBLIC_URL: ${FLOWER_GARDEN_PUBLIC_URL:-http://127.0.0.1:8765}
+      FLOWER_GARDEN_REGISTRATION_KEY: ${FLOWER_GARDEN_REGISTRATION_KEY:?Set a private MCP registration key in .env}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - garden-data:/data
+
+volumes:
+  garden-data:

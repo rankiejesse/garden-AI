@@ -36,6 +36,10 @@ PALETTES = {
 }
 
 
+def is_rare_color(species_id, color):
+    return PALETTES.get(species_id, {}).get(color, 100) <= 5
+
+
 def draw_color(species, rng, exclude=()):
     palette = PALETTES[species]
     choices = [k for k in palette if k not in exclude]
@@ -137,7 +141,7 @@ def qualifies(theme, flowers):
     return {
         "solo":True, "rainbow":len(colors)==3,
         "pure":len(colors)==1 and len(kinds)>=2,
-        "rare":PALETTES[f["species_id"]].get(f["color"],101)<=5,
+        "rare":is_rare_color(f["species_id"],f["color"]),
         "breed":bool(f["bred"]),
         "wild":len(kinds)==2 and all(SPECIES[k]["growth_type"]=="annual" for k in kinds),
         "pair":len(kinds)==1 and len(colors)==2, "mix":len(kinds)==4,

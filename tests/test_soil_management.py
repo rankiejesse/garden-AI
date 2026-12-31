@@ -19,7 +19,7 @@ def test_blending_substrates_is_volume_weighted_and_does_not_mutate_catalog():
         CREATE TABLE soil_batches(
             id INTEGER PRIMARY KEY, name TEXT, volume_l REAL, ph REAL,
             organic_matter REAL, drainage REAL, aeration REAL, nitrogen REAL,
-            phosphorus REAL, potassium REAL, salinity REAL, disease_load REAL,
+            phosphorus REAL, potassium REAL, salinity REAL, disease_load REAL, iron REAL DEFAULT 0,
             created_at TEXT);
     """)
     pot={"soil_l":1.0,"soil_batch_id":None}

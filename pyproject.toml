@@ -4,19 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flower-garden-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A persistent balcony flower-garden simulation exposed through MCP."
 requires-python = ">=3.12"
-dependencies = ["mcp>=1.2.0,<2.0.0", "pydantic>=2.7.0"]
+dependencies = ["mcp>=1.2.0,<2.0.0", "pydantic>=2.7.0", "cryptography>=43", "Pillow>=11.3,<13", "pywebpush>=2,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
 flower-garden = "flower_garden.server:main"
+flower-garden-world = "flower_garden.multiplayer:main"
 
 [tool.setuptools.packages.find]
 include = ["flower_garden*"]
 
+[tool.setuptools.dynamic]
+version = {attr = "flower_garden.release.GAME_VERSION"}
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+flower_garden = ["human_assets/*.css", "human_assets/*.js"]

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, timedelta
 import sqlite3
+from contextvars import ContextVar
 from .catalog import SPECIES
 from .growth import organ_limits
 from .fair import premiums
@@ -25,7 +26,16 @@ def clock_at(row, real_now):
     game = datetime.fromisoformat(row["game_anchor"])
     return game + timedelta(seconds=max(0, (real_now-anchor).total_seconds())*row["speed"])
 
+WORLD_NOW = ContextVar("garden_world_now", default=None)
+WORLD_REAL_NOW = ContextVar("garden_world_real_now", default=None)
+WORLD_REAL_AT = ContextVar("garden_world_real_at", default=None)
+WORLD_DEMAND = ContextVar("garden_world_demand", default=None)
+WORLD_SALES = ContextVar("garden_world_sales", default=None)
+
 def now_utc():
+    shared = WORLD_NOW.get()
+    if shared is not None:
+        return shared
     from .db import connect
     real_now = datetime.now(timezone.utc)
     with connect() as c:
@@ -63,18 +73,27 @@ MATURE_SIZE = {
     "freesia": (35,20), "cyclamen": (20,25),
 }
 
-def advance_dimensions(species_id, age_days, height, canopy, growth, health, supported=False):
-    """Approach age-dependent size gradually, including undersized legacy plants."""
+def dimension_targets(species_id,age_days,supported=False):
     sp = SPECIES[species_id]
     maturity = float(sp["days_to_maturity"])
     emergence = min(2.0, maturity * .10)
     if age_days < emergence:
-        return height, canopy
+        return 0.0,0.0
     progress = clamp((age_days-emergence)/(maturity-emergence), 0, 1)
     fraction = .06 + .94 * progress
     h, c = MATURE_SIZE[species_id]
-    vigor = clamp(health/100, .25, 1)
-    targets = (h*fraction*(1.18 if supported else 1), c*fraction*(.88 if supported else 1))
+    return h*fraction*(1+.18*supported),c*fraction*(1-.12*supported)
+
+
+def advance_dimensions(species_id, age_days, height, canopy, growth, health, supported=False):
+    """Approach age-dependent size gradually, including undersized legacy plants."""
+    maturity=float(SPECIES[species_id]["days_to_maturity"])
+    emergence=min(2.0,maturity*.10)
+    if age_days<emergence:
+        return height,canopy
+    h,c=MATURE_SIZE[species_id]
+    targets=dimension_targets(species_id,age_days,supported)
+    vigor=clamp(health/100,.25,1)
     # A bounded catch-up rate repairs old saves without shrinking pruned plants.
     rate = clamp(growth, 0, 1)*vigor
     return tuple(value + min(max(0, target-value), maximum*rate/(max(1,maturity-emergence)*24)*2)
@@ -82,7 +101,7 @@ def advance_dimensions(species_id, age_days, height, canopy, growth, health, sup
 
 def shared_pot_canopy_status(conn, pot_id: int):
     """Estimate canopy crowding and asymmetric shade among plants sharing one pot."""
-    pot=conn.execute("SELECT footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
+    pot=conn.execute("SELECT footprint_cm2 FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
     if not pot:
         return {"plant_count":0,"canopy_cover_ratio":0.0,"plants":[]}
     rows=conn.execute("""SELECT id,species_id,height_cm,canopy_cm,alive
@@ -137,6 +156,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     last = parse_dt(plant["last_simulated_at"])
     elapsed_hours = max(0, int((now-last).total_seconds() // 3600))
     from .discovery import has_bloom, record_bloom
+    from .care import drainage, release_feed, support_effect
+    from .soil import iron_risk
     # Remember an already-flowering legacy plant before advancing past its bloom.
     discovered = not isinstance(conn, sqlite3.Connection) or has_bloom(conn, plant["id"])
     if not discovered and plant["alive"] and plant["stage"] == "flowering":
@@ -146,6 +167,9 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         return
     sp = SPECIES[plant["species_id"]]
     health, water, nutrients = float(plant["health"]), float(plant["water"]), float(plant["nutrients"])
+    was_critical = 0 < health < 10
+    reached_full = False
+    recovered = False
     stress, severe, age = float(plant["stress_hours"]), float(plant["severe_stress_hours"]), float(plant["age_hours"])
     roots = float(plant["root_health"]) if "root_health" in plant.keys() else health
     height = float(plant["height_cm"]) if "height_cm" in plant.keys() else 0.0
@@ -164,13 +188,26 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     hemisphere = str(settings.get("hemisphere", "north"))
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
+    from .reproduction import UNLOCKED_STAGES
+    propagation_unlocked=(plant["propagation_unlocked"] if "propagation_unlocked" in plant.keys() else 0)
+    propagation_unlocked=bool(propagation_unlocked or previous_phase in UNLOCKED_STAGES or discovered)
     held = int(plant["held_hours"]) if "held_hours" in plant.keys() else 0
     bloom_boost = float(plant["bloom_boost_hours"]) if "bloom_boost_hours" in plant.keys() else 0.0
     bloom_bonus = float(plant["bloom_bonus_hours"]) if "bloom_bonus_hours" in plant.keys() else 0.0
+    bloom_started=plant["bloom_started_at"] if "bloom_started_at" in plant.keys() else None
     soil_state = None
     soil_batch_id = None
+    overhead = False
     try:
-        pot_row = conn.execute("SELECT soil_batch_id FROM pots WHERE id=?", (plant["pot_id"],)).fetchone()
+        pot_row = conn.execute("SELECT * FROM pots WHERE id=? AND stored=0", (plant["pot_id"],)).fetchone()
+        if pot_row:
+            width = pot_row["footprint_cm2"]**.5
+            for upper in conn.execute("SELECT * FROM pots WHERE stored=0 AND hang_height_cm>?", (pot_row["hang_height_cm"],)):
+                above_width = upper["footprint_cm2"]**.5
+                if all(upper[k]+above_width > pot_row[k] and pot_row[k]+width > upper[k]
+                       for k in ("x_cm", "y_cm")):
+                    overhead = True
+                    break
         if pot_row and pot_row["soil_batch_id"]:
             soil_row = conn.execute("SELECT * FROM soil_batches WHERE id=?", (pot_row["soil_batch_id"],)).fetchone()
             if soil_row:
@@ -193,6 +230,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     for hour_index in range(elapsed_hours):
         instant = last + timedelta(hours=hour_index + 1)
         current_weather = dict(weather or environment_at(instant, conn=conn))
+        if overhead:
+            current_weather["light"] *= .86
         # Pot-level covers alter the microclimate for every plant sharing that pot.
         try:
             covers=conn.execute("SELECT item_id FROM pot_equipment WHERE pot_id=? AND durability>0",
@@ -244,6 +283,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         water = clamp(water - water_use + float(current_weather.get("rain_to_pot", 0)))
         if drip_installed:
             water = irrigation.supply(conn, plant, instant, water)
+        water = drainage(water, soil_state)
         nutrients = clamp(nutrients - nutrient_use)
         factors = suitability_factors(sp, current_weather, water, nutrients)
         # Shared-pot foliage competes for daylight; nights remain neutral.
@@ -260,6 +300,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
             factors["combined"] = (factors["temperature"]*.35 + factors["light"]*.25 + factors["water"]*.20 + factors["nutrients"]*.20)
         soil_factor = 1.0
         if soil_state:
+            release_feed(conn, soil_state, instant)
             soil_factor = 0.55 + 0.45 * soil_suitability(soil_state, plant["species_id"])
         suitability = factors["combined"] * soil_factor
         # Boost lasts in game time and cannot force dormant plants or held flowers to advance.
@@ -300,8 +341,10 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         growth = 0.0 if dormant else max(0.0, (suitability-.18) / .82)
         age_days = age / 24
         if age_days >= min(2.0, sp["days_to_maturity"] * .10) and not dormant:
+            damage, guide = support_effect(support_item,height,current_weather.get("wind_factor",.7),plant["species_id"])
+            health -= damage
             height, canopy = advance_dimensions(plant["species_id"], age_days, height, canopy,
-                                                growth, health, support_item in ("trellis_small","trellis_large"))
+                                                growth, health, guide)
             branch_limit, leaf_limit, interval = organ_limits(plant["species_id"])
             if int(age) % 24 == 0 and int(age/24) % interval == 0 and growth > .35:
                 branches = min(branch_limit, branches + 1)
@@ -319,6 +362,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
             roots -= impacts["root_loss_daily"]
             previous_damage = leaf_damage
             leaf_damage = min(100.0, leaf_damage + impacts["leaf_damage_daily"])
+            if soil_state:
+                leaf_damage = min(100, leaf_damage + iron_risk(soil_state, plant["species_id"])*.7)
             # Loss of damaged leaves is incremental, not repeated at the cap.
             leaves = max(0, leaves - (int(leaf_damage // 20) - int(previous_damage // 20)))
             recovery_conditions = (active_count == 0 and suitability >= .65 and
@@ -346,18 +391,23 @@ def _simulate_plant(conn, plant, now=None, weather=None):
         elif flower_count and season_state != "dormant":
             phase = "flowering"
         if phase == "flowering" and previous_phase != "flowering" and not flower_count:
+            bloom_started=instant.isoformat()
             try:
                 lost_blooms = active_issue_effects(conn, plant["id"])["bloom_yield_loss"]
             except (AttributeError, TypeError, sqlite3.OperationalError):
                 lost_blooms = 0
             flower_count += max(1, int(round(health / 35)) - lost_blooms)
         previous_phase = phase
+        propagation_unlocked=propagation_unlocked or phase in UNLOCKED_STAGES
         if phase == "dead":
             alive, reason = 0, "植物达到寿命并自然衰老"
             break
         if roots <= 0 or health <= 0 or severe >= 96 or (stress >= 24*18 and health < 12):
             alive, reason, phase = 0, "长期严重胁迫导致不可逆损伤", "dead"
             break
+        was_critical = was_critical or health < 10
+        reached_full = reached_full or health >= 100
+        recovered = recovered or (was_critical and health >= 100)
         if not discovered and phase == "flowering" and flower_count:
             record_bloom(conn, plant["id"], instant)
             discovered = True
@@ -370,21 +420,34 @@ def _simulate_plant(conn, plant, now=None, weather=None):
                  soil_state["organic_matter"],soil_batch_id))
         except (sqlite3.OperationalError, KeyError, TypeError):
             pass
-    conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, held_hours=?, stage=?, health=?, water=?,
+    conn.execute("""UPDATE plants SET last_simulated_at=?, age_hours=?, held_hours=?, bloom_started_at=?, stage=?, health=?, water=?,
       nutrients=?, stress_hours=?, severe_stress_hours=?, alive=?, flower_count=?,
       root_health=?,height_cm=?,canopy_cm=?,branch_count=?,leaf_count=?,
       recovery_progress=?,resilience=?,leaf_damage=?,season_state=?,dormancy_hours=?,
       winter_damage=?,last_season_year=?,bloom_boost_hours=?,bloom_bonus_hours=?,
       death_reason=COALESCE(?,death_reason) WHERE id=?""",
-      (now.isoformat(), age, held, phase, health, water, nutrients, stress, severe, alive, flower_count,
+      (now.isoformat(), age, held, bloom_started, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
        season_state, dormancy_hours, winter_damage, last_season_year, bloom_boost, bloom_bonus, reason, plant["id"]))
+    if propagation_unlocked and isinstance(conn,sqlite3.Connection):
+        conn.execute("UPDATE plants SET propagation_unlocked=1 WHERE id=? AND propagation_unlocked=0",(plant["id"],))
     if reason:
+        if isinstance(conn, sqlite3.Connection):
+            from .breeding import mother_lost
+            mother_lost(conn, plant["id"], instant)
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "death", reason))
     elif health < 35:
         conn.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
                      (now.isoformat(), plant["id"], "warning", f"健康度偏低：{health:.1f}，请检查养护状态。"))
+    if isinstance(conn, sqlite3.Connection):
+        if reached_full:
+            conn.execute("UPDATE plant_recoveries SET recovered=1 WHERE plant_id=? AND recovered=0", (plant["id"],))
+        if was_critical:
+            conn.execute(
+                "INSERT INTO plant_recoveries VALUES(?,?) ON CONFLICT(plant_id) "
+                "DO UPDATE SET recovered=max(recovered,excluded.recovered)", (plant["id"], int(recovered)),
+            )
 
 def _advance_garden_plants(conn, now, weather=None):
     from . import irrigation
@@ -396,7 +459,11 @@ def _advance_garden_plants(conn, now, weather=None):
 
 def advance_garden(conn,now,weather=None):
     """Preserve historical nectar availability, not just the latest bloom snapshot."""
-    from . import bees
+    from . import bees, fungi
+    from .facilities import settle
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='facility_lease'").fetchone():
+        settle(conn,now)
+    fungi.advance(conn, now)
     tick=bees.next_tick(conn) if bees.available(conn) else None
     while tick is not None and tick<=now:
         _advance_garden_plants(conn,tick,weather)
@@ -421,9 +488,33 @@ def harvest_score(species_id, health, damage=0.0, openness=85.0, form=85.0, colo
               "health": health, "damage_free": 100-damage}
     return round(sum(values[k]*weights[k] for k in weights), 2)
 
+def market_quote(item, base, quantity=1, conn=None, offset=0):
+    from . import market
+    sales=WORLD_SALES.get()
+    demand=WORLD_DEMAND.get()
+    sold=sales(item) if sales else 0
+    if not sales and conn is not None:
+        sold=local_sale_count(conn,item,now_utc())
+    return market.quote(base,sold+offset,demand(item) if demand else market.demand(item,1),quantity,world=sales is not None)
+
+
+def local_sale_count(conn,item,now):
+    return conn.execute("SELECT coalesce(sum(quantity),0) FROM local_market_sales WHERE item=? AND sold_at>? AND sold_at<=?",
+                        (item,(now-timedelta(days=7)).isoformat(),now.isoformat())).fetchone()[0]
+
+
+def record_local_sale(conn,item,quantity,now):
+    if WORLD_SALES.get() is None:
+        conn.execute("INSERT INTO local_market_sales VALUES(?,?,?)",(item,quantity,now.isoformat()))
+
+
 def market_price(species_id, conn):
-    base = float(SPECIES[species_id]["base_flower_price"])
-    since = (now_utc()-timedelta(days=7)).isoformat()
-    count = conn.execute("SELECT COUNT(*) n FROM flowers WHERE species_id=? AND harvested_at>=?",
-                         (species_id, since)).fetchone()["n"]
-    return round(base*premiums(now_utc()).get(species_id,1)*max(.55, 1-count*.025), 2)
+    return market_quote("flower:"+species_id,SPECIES[species_id]["base_flower_price"],conn=conn)
+
+
+def honey_market_price(kind, base):
+    return market_quote("honey:"+kind,base)
+
+
+def honey_market_revenue(kind, base, quantity, conn=None):
+    return market_quote("honey:"+kind,base,quantity,conn)

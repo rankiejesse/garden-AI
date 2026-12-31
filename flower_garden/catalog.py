@@ -76,6 +76,8 @@ for species_id, data in SPECIES.items():
     }
 
 ITEMS.update({
+    "sketch_album": {"name":"写生画册","kind":"album","price":200,"unit":"本"},
+    "sketch_frame": {"name":"写生画框","kind":"frame","price":50,"unit":"个"},
     "pot_small": {"name":"小型塑料盆（2L）","kind":"pot","capacity_l":2.0,"footprint_cm2":225,"price":15,"durability":100,"unit":"个"},
     "pot_medium": {"name":"中型陶盆（8L）","kind":"pot","capacity_l":8.0,"footprint_cm2":900,"price":45,"durability":100,"unit":"个"},
     "pot_large": {"name":"大型树脂盆（15L）","kind":"pot","capacity_l":15.0,"footprint_cm2":1600,"price":75,"durability":100,"unit":"个"},
@@ -91,12 +93,17 @@ ITEMS.update({
     "fungicide_bio": {"name":"生物杀菌剂","kind":"treatment","price":18,"unit":"瓶","treats":["gray_mold"],"effectiveness":58},
     "fungicide_copper": {"name":"广谱杀菌剂","kind":"treatment","price":16,"unit":"瓶","treats":["leaf_spot"],"effectiveness":62},
     "biofungicide_trichoderma": {"name":"木霉菌生防制剂","kind":"treatment","price":20,"unit":"瓶","treats":["root_rot","damping_off"],"effectiveness":60},
-    "insecticidal_soap": {"name":"园艺杀虫皂","kind":"treatment","price":13,"unit":"瓶","treats":["aphids","whiteflies","thrips"],"effectiveness":62},
+    "insecticidal_soap": {"name":"园艺杀虫皂","kind":"treatment","price":13,"unit":"瓶","treats":["aphids","whiteflies","thrips","fungus_gnats"],"effectiveness":62},
     "miticide_soap": {"name":"叶螨防治剂","kind":"treatment","price":17,"unit":"瓶","treats":["spider_mites"],"effectiveness":65},
-    "sticky_traps": {"name":"黄色粘虫板（10片）","kind":"treatment","price":8,"unit":"包","treats":["fungus_gnats"],"effectiveness":38},
+    "sticky_traps": {"name":"黄色粘虫板（10片）","kind":"trap","price":8,"unit":"包"},
+    "perlite": {"name":"珍珠岩改良颗粒","kind":"amendment","price":6,"unit":"L"},
     "preventive_horticultural_oil": {"name":"园艺矿物油（预防护理）","kind":"prevention","price":16,"unit":"瓶","prevents":["aphids","spider_mites","whiteflies","thrips"],"duration_days":7,"prevention_strength":0.45},
     "preventive_soil_bio": {"name":"土壤生防菌剂（预防护理）","kind":"prevention","price":19,"unit":"包","prevents":["root_rot","damping_off","fungus_gnats"],"duration_days":10,"prevention_strength":0.5},
-    "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把"},
+    "pollination_brush": {"name":"授粉笔","kind":"tool","price":15,"unit":"支","durability":15},
+    "seed_trait_analyzer": {"name":"种子性状检测仪","kind":"tool","price":150,"unit":"台"},
+    "seed_trait_reagent": {"name":"检测试剂","kind":"tool","price":1,"unit":"份"},
+    "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把",
+                     "description":"单盆或全阳台自动补水，默认补到 75%，可自定 0～100%。达到目标的植株跳过。每实际浇灌一盆扣 1 点耐久，归零损坏。逐株手动浇水免费。"},
     "spray_bottle": {"name":"手压喷雾壶","kind":"tool","price":18,"durability":100,"unit":"把"},
     "soil_meter": {"name":"土壤pH/NPK检测仪","kind":"tool","price":58,"durability":100,"unit":"台"},
     "seedling_tray": {"name":"育苗盘（72穴）","kind":"tool","price":16,"durability":100,"unit":"个"},
@@ -120,3 +127,6 @@ ITEMS["drip_kit"] = DRIP_ITEM
 
 from .bees import HIVE_ITEM, SUGAR_ITEM, QUEEN_ITEM
 ITEMS.update({"beehive": HIVE_ITEM, "bee_sugar": SUGAR_ITEM, "bee_queen": QUEEN_ITEM})
+
+from .fungi_catalog import SHOP as FUNGI_SHOP
+ITEMS.update(FUNGI_SHOP)

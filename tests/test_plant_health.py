@@ -60,6 +60,40 @@ def _create_test_plant(conn, species_id, x=0, y=0):
     return plant.lastrowid
 
 
+def test_warnings_match_status_details_and_diagnosis(tmp_path,monkeypatch):
+    from flower_garden import engine
+
+    monkeypatch.setattr(db,"DB_PATH",tmp_path/"warnings.sqlite3")
+    now=datetime(2026,6,1,tzinfo=timezone.utc)
+    monkeypatch.setattr(server,"now_utc",lambda:now)
+    monkeypatch.setattr(engine,"now_utc",lambda:now)
+    db.init_db()
+    with db.connect() as c:
+        pid=_create_test_plant(c,"marigold")
+
+    def warnings(water):
+        with db.connect() as c:
+            c.execute("UPDATE plants SET water=? WHERE id=?",(water,pid))
+        result=server.inspect_plant(pid)["warnings"]
+        assert server.get_garden_status()["plants"][0]["warnings"]==result
+        assert server.diagnose_plant(pid)["warnings"]==result
+        return result
+
+    assert warnings(85)==[]
+    assert [item["id"] for item in warnings(85.01)]==["overwet"]
+    threshold=65+(18+12-2.25)*35/32
+    assert len(warnings(threshold-.001))==1
+    assert warnings(threshold)[-1]["status"]=="risk"
+    assert server.diagnose_plant(pid)["diagnosis"]=="未发现活动病虫害"
+    assert warnings(70)==[]
+    with db.connect() as c:
+        c.execute("""INSERT INTO plant_issues(plant_id,issue_id,issue_type,severity,status,onset_day,last_progress_day)
+            VALUES(?,'root_rot','disease',45,'active',1,1)""",(pid,))
+    diagnosed,=warnings(70)
+    assert diagnosed["status"]=="confirmed" and diagnosed["severity"]==45
+    assert diagnosed["treatment_name"]=="木霉菌生防制剂"
+
+
 def test_species_susceptibility_differs_by_family():
     from flower_garden.plant_health import susceptibility_multiplier
     assert susceptibility_multiplier("rose", "leaf_spot") > susceptibility_multiplier("marigold", "leaf_spot")

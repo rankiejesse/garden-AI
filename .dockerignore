@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!pyproject.toml
+!flower_garden/
+!flower_garden/**
+**/__pycache__/
+**/*.pyc

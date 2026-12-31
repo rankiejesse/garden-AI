@@ -9,6 +9,7 @@ from .seasons import WRAPS
 RENT = {60: 20, 150: 45, 400: 100}
 FREE = 20
 COTTAGE = 3000
+COTTAGE_SLOTS = 60
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS warehouse (
  id INTEGER PRIMARY KEY CHECK(id=1), capacity INTEGER NOT NULL DEFAULT 20,
@@ -35,6 +36,21 @@ def parse(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def real_sale_time(c,due):
+    from .engine import WORLD_REAL_AT
+    target=parse(due)
+    world_real_at=WORLD_REAL_AT.get()
+    if world_real_at:
+        return world_real_at(target).isoformat()
+    has_clock=c.execute("SELECT 1 FROM sqlite_master WHERE name='garden_clock'").fetchone()
+    clock=c.execute("SELECT * FROM garden_clock WHERE id=1").fetchone() if has_clock else None
+    if clock is None:
+        return target.isoformat()
+    if not clock["speed"]:
+        return None
+    return (parse(clock["real_anchor"])+(target-parse(clock["game_anchor"]))/clock["speed"]).isoformat()
+
+
 def grade(b, when):
     days = max(0, (when-parse(b["created_at"])).days)
     return max(0, round(b["score"]-3*days, 2))
@@ -43,16 +59,41 @@ def grade(b, when):
 def storage(c, now):
     w = c.execute("SELECT * FROM warehouse").fetchone()
     active = bool(w["expires"] and parse(w["expires"]) > now)
-    cap = (w["capacity"] if active else FREE) + 30*w["cottage"]
-    used = c.execute("""SELECT (SELECT COUNT(*) FROM flowers WHERE status='inventory')
-        + (SELECT COUNT(*) FROM bouquets WHERE status IN ('inventory','listed'))""").fetchone()[0]
-    return dict(capacity=cap, used=used, available=max(0,cap-used), cottage=bool(w["cottage"]),
-                expires=w["expires"] if active else None, rent_30_days=RENT, cottage_price=COTTAGE)
+    cap = (w["capacity"] if active else FREE) + COTTAGE_SLOTS*w["cottage"]
+    flowers, bouquets = c.execute("""SELECT (SELECT COUNT(*) FROM flowers WHERE status='inventory'),
+        (SELECT COUNT(*) FROM bouquets WHERE status IN ('inventory','listed'))""").fetchone()
+    used = flowers + bouquets
+    return dict(capacity=cap, used=used, fresh_flower_slots=flowers, bouquet_slots=bouquets, available=max(0,cap-used), cottage=bool(w["cottage"]),
+                expires=w["expires"] if active else None, rent_30_days=RENT, cottage_price=COTTAGE,
+                cottage_added_slots=COTTAGE_SLOTS)
+
+
+def bouquet_market_value(c,bouquet,offsets=None):
+    from .engine import market_quote
+    from .catalog import SPECIES
+    from .bouquet_catalog import BOUQUETS
+    from .breeding import flower_multiplier
+    offsets={} if offsets is None else offsets
+    stems=c.execute("""SELECT f.* FROM bouquet_flowers bf
+        JOIN flowers f ON f.id=bf.flower_id WHERE bf.bouquet_id=? ORDER BY f.id""",(bouquet["id"],)).fetchall()
+    if not stems:
+        return bouquet["actual_price"]
+    value=0
+    species=set()
+    for stem in stems:
+        key=stem["species_id"]
+        species.add(key)
+        price=market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=offsets.get(key,0))
+        offsets[key]=offsets.get(key,0)+1
+        value += price*stem["score"]/100*flower_multiplier(c,stem)
+    recipe=BOUQUETS.get(bouquet["recipe_id"],BOUQUETS["florist_mix"])
+    return round(value*recipe["market_multiplier"]*(1+min(3,len(species)-1)*.03),2)
 
 
 def settle(c, now, ledger):
     """Caller holds the write lock. Price offline sales at the promised sale time."""
     sales = []
+    offsets={}
     rows = c.execute("""SELECT b.*,s.due,s.bonus FROM bouquets b LEFT JOIN consignments s
         ON b.id=s.bouquet_id WHERE b.status IN ('inventory','listed') ORDER BY s.due,b.id""").fetchall()
     for b in rows:
@@ -64,7 +105,12 @@ def settle(c, now, ledger):
                 c.execute("UPDATE consignments SET settled=?,revenue=0 WHERE bouquet_id=?",
                           (now.isoformat(),b["id"]))
         elif due and now >= due:
-            value = round(b["actual_price"] * score / b["score"] * (1+b["bonus"]),2)
+            from .engine import WORLD_SALES
+            value=round(bouquet_market_value(c,b,offsets if WORLD_SALES.get() else None)*score/b["score"]*(1+b["bonus"]),2)
+            from .engine import record_local_sale
+            for stem in c.execute("""SELECT f.species_id,count(*) FROM bouquet_flowers bf
+                JOIN flowers f ON f.id=bf.flower_id WHERE bf.bouquet_id=? GROUP BY f.species_id""",(b["id"],)):
+                record_local_sale(c,"flower:"+stem[0],stem[1],due)
             ledger(c,"sale",f"寄售花束 #{b['id']}",value)
             c.execute("UPDATE bouquets SET status='sold',score=?,actual_price=? WHERE id=?",
                       (score,value,b["id"]))
@@ -98,13 +144,15 @@ def register(mcp, clock, ledger, balance):
             for row in c.execute("""SELECT b.*,s.due FROM bouquets b LEFT JOIN consignments s
                      ON b.id=s.bouquet_id WHERE status IN ('inventory','listed')"""):
                 bouquets.append(dict(id=row["id"],name=row["recipe_name"],status=row["status"],
-                                     score=grade(row,now),due=row["due"]))
+                                     score=grade(row,now),due=row["due"],
+                                     estimated_real_sale_at=real_sale_time(c,row["due"]) if row["due"] else None))
             gallery = [dict(k) for k in c.execute("SELECT * FROM keepsakes")]
             for k in gallery:
                 k["stems"] = [dict(r) for r in c.execute("""SELECT d.id,d.dedication,f.species_id,f.score
                     FROM keepsake_stems s JOIN dried_flowers d ON d.id=s.dried_id
                     JOIN flowers f ON f.id=d.flower_id WHERE s.keepsake_id=?""",(k["id"],))]
-            return dict(result, balance=balance(c), sales=sales, bouquets=bouquets, gallery=gallery)
+            return dict(result, balance=balance(c), sales=sales, bouquets=bouquets, gallery=gallery,
+                        game_time=now.isoformat())
 
     @mcp.tool()
     def rent_warehouse(capacity: int) -> dict:
@@ -132,15 +180,17 @@ def register(mcp, clock, ledger, balance):
 
     @mcp.tool()
     def buy_cottage() -> dict:
-        """一次支付3000花币购买永久小屋，增加30格并解锁干花束陈列。"""
+        """购买永久小屋，基础售价3000花币，增加60格并解锁干花束陈列。"""
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
             if storage(c,clock())["cottage"]:
                 return dict(ok=False,error="已拥有小屋")
-            if balance(c)<COTTAGE:
-                return dict(ok=False,error="花币不足",required=COTTAGE)
+            from . import festival
+            cost=festival.price(COTTAGE,festival.SHOP_FACTOR,clock())
+            if balance(c)<cost:
+                return dict(ok=False,error="花币不足",required=cost)
             c.execute("UPDATE warehouse SET cottage=1")
-            return dict(ok=True,balance=ledger(c,"purchase","花园小屋",-COTTAGE))
+            return dict(ok=True,balance=ledger(c,"purchase","花园小屋",-cost),cost=cost)
 
     @mcp.tool()
     def make_dried_bouquet(dried_ids: list[int], name: str) -> dict:

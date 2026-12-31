@@ -35,7 +35,11 @@ def describe(p, color):
         if p["water"] < 25: symptoms.append("叶片可能因缺水下垂")
         if p["nutrients"] < 25: symptoms.append("营养不足，叶色可能变浅")
         if p["health"] < 60: symptoms.append("植株状态较弱，注意检查病虫害")
+    age=float(p["age_hours"]) if "age_hours" in p.keys() else 0
+    maturity=24*SPECIES[p["species_id"]]["days_to_maturity"]
     return dict(stage=stage,description=scene,color=color,form=form,
+                growth_percent=round(min(100,age/maturity*100),1),
+                hours_to_first_bloom=round(max(0,maturity-age),1) if p["alive"] else None,
                 height_cm=round(p["height_cm"],2),leaves=p["leaf_count"],
                 branches=p["branch_count"],flowers=p["flower_count"],symptoms=symptoms)
 
@@ -60,7 +64,7 @@ def snapshot(c,p,color,now):
     return dict(current,changes=changes,first_view=previous is None)
 
 
-def illustration(p,color):
+def illustration(p,color, *, include_pot=True, pot_item=None):
     """Small SVG, generated from saved state. No scripts or external assets."""
     form=describe(p,color)["form"]
     stage=p["stage"]; alive=p["alive"]
@@ -69,11 +73,37 @@ def illustration(p,color):
     wilt=p["water"]<25
     leaf="#b4a16b" if not alive or stage=="senescence" else "#77934f"
     petal=COLORS.get(color,"#d998af")
-    parts=['<svg viewBox="0 0 140 155" role="img" aria-label="植株生长示意图" xmlns="http://www.w3.org/2000/svg">',
-           '<path d="M45 122 L51 149 Q70 154 89 149 L95 122Z" fill="#bf7959"/>',
-           '<rect x="43" y="120" width="54" height="7" rx="3" fill="#a9644a"/>']
+    young = alive and stage in {"seed","germination","germinating","seedling"}
+    viewport = "27 65 86 90" if pot_item and young else "12 9 116 146" if pot_item else "0 0 140 155"
+    parts=[f'<svg viewBox="{viewport}" role="img" aria-label="植株生长示意图" xmlns="http://www.w3.org/2000/svg">']
+    if include_pot:
+        body, rim = {"pot_small":("#82977a","#566f55"),"pot_large":("#bab0a3","#84796e"),
+                     "pot_hanging":("#bfa074","#91704c")}.get(pot_item,("#bf7959","#a9644a"))
+        parts.extend([f'<path d="M45 119L51 146Q70 156 89 146L95 119Z" fill="{body}"/>',
+                      f'<ellipse cx="70" cy="119" rx="27" ry="7" fill="{rim}"/>',
+                      '<ellipse cx="70" cy="118" rx="22" ry="4.6" fill="#775642"/>',
+                      f'<path d="M44 120Q70 131 96 120Q94 130 70 130Q46 130 44 120Z" fill="{rim}"/>'])
+    if stage == "seed":
+        parts.append('<ellipse cx="70" cy="118" rx="16" ry="5" fill="#8f6e55"/>'
+                     '<ellipse cx="70" cy="115" rx="5" ry="2.5" fill="#d9b678"/>')
+        return "".join(parts) + "</svg>"
+    if alive and stage in {"germination", "germinating", "seedling"}:
+        top = min(113, max(81, top))
+        if pot_item:
+            top = 117 - (15 if stage != "seedling" else min(33,22 + float(p["height_cm"])*2))
+        parts.append(f'<path d="M70 122Q68 110 70 {top:g}" fill="none" stroke="#52734a" stroke-width="3"/>'
+                     f'<ellipse cx="62" cy="{top+3:g}" rx="8" ry="4" fill="#8baa66"/>'
+                     f'<ellipse cx="77" cy="{top:g}" rx="8" ry="4" fill="#779b55"/>')
+        if pot_item and stage == "seedling" and p["leaf_count"] > 2:
+            parts.append(f'<path d="M70 {top+6:g}Q75 {top-12:g} 87 {top-10:g}Q83 {top+2:g} 70 {top+6:g}Z" fill="#527e4c"/>')
+        return "".join(parts) + "</svg>"
+    if stage == "dormancy":
+        leaf = "#aa875f"
+    if not alive:
+        top = max(77, top)
     parts.append(f'<path d="M70 123 Q{60 if wilt else 72} {(top+123)/2:g} 70 {top:g}" fill="none" stroke="#52734a" stroke-width="3"/>')
-    for i in range(min(10,max(1,int(p["leaf_count"])))):
+    leaves = min(3, int(p["leaf_count"])) if not alive or stage=="dormancy" else min(10,max(1,int(p["leaf_count"])))
+    for i in range(leaves):
         y=119-(i+1)*max(1,(119-top)/12)
         side=-1 if i%2 else 1
         parts.append(f'<ellipse cx="{70+side*11}" cy="{y:g}" rx="13" ry="5" fill="{leaf}" transform="rotate({side*(-25 if not wilt else 35)} {70+side*11} {y:g})"/>')

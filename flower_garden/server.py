@@ -1,22 +1,29 @@
 from . import storage as warehouse
-from .lifecycle import LIFESPANS
+from .lifecycle import LIFESPANS, growth_preview, shop_lifecycle
 from . import medicines, aid, discovery, irrigation, bees
 import math
 from .growth import snapshot as growth_snapshot
 from .fair import fresh
-from .seasons import register_seasons, WRAPS, genes
+from .seasons import CLASSIC_SHOW_FEE, CLASSIC_SHOW_THRESHOLDS, register_seasons, WRAPS, genes
+from . import breeding, festival, pro_breeding
 from mcp.server.fastmcp import FastMCP
 from datetime import datetime, timedelta
 import sqlite3
-from .facilities import FLOWERHOUSE_TIERS
-from .db import init_db, connect
+from .facilities import FLOWERHOUSE_TIERS, GRACE_DAYS, REMINDER_DAYS, settle as settle_rent
+from . import facilities
+from .db import init_db, connect, database_path
 from .catalog import SPECIES, ITEMS
-from .plant_health import ISSUES, active_issue_effects
+from .plant_health import ISSUES, active_issue_effects, plant_warnings
 from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden, BLOOM_BOOST_MAX_HOURS, BLOOM_BOOST_EXTRA_RATE
-from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
+from . import reproduction
 from .environment import environment_at, balcony_settings
-from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES
+from . import care, expansion, fungi, gallery, loads, shop_usage
+from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES, species_ph_range, species_drainage_range
+
+
+def soil_requirements(species_id):
+    return {"ph":species_ph_range(species_id),"drainage":species_drainage_range(species_id)}
 from .seedlings import advance_seedling, seedling_stage
 
 mcp = FastMCP("Flower Garden")
@@ -39,6 +46,8 @@ def accrue_facility_rent(conn, now=None):
     lease = conn.execute("SELECT * FROM facility_lease WHERE id=1 AND active=1").fetchone()
     if not lease:
         return 0.0
+    if "real_checkpoint" in lease.keys():
+        return settle_rent(conn,now) or 0.0
     last = datetime.fromisoformat(lease["last_accrued_at"])
     if last.tzinfo is None:
         last = last.replace(tzinfo=now.tzinfo)
@@ -53,16 +62,23 @@ def accrue_facility_rent(conn, now=None):
         (accrued,remainder,now.isoformat()))
     return accrued
 
-def facility_status(conn):
+def facility_status(conn, now=None):
     lease=conn.execute("SELECT * FROM facility_lease WHERE id=1").fetchone()
     if not lease:
         return {"kind":"free_balcony","name":"免费阳台","rent_due":0.0,"rent_per_day":0.0}
     tier=FLOWERHOUSE_TIERS[lease["tier"]]
+    from .engine import parse_dt
+    debt_at = lease["debt_at"] if "debt_at" in lease.keys() else None
+    days = max(0,((now or now_utc())-parse_dt(debt_at)).total_seconds()/86400) if debt_at else 0
     return {"kind":"leased","tier":lease["tier"],"name":tier["name"],
             "active":bool(lease["active"]),"rent_per_day":tier["rent_per_day"],
             "rent_due":round(float(lease["rent_due"]),2),
             "extra_area_m2":tier["extra_area_m2"],"extra_load_kg":tier["extra_load_kg"],
-            "started_at":lease["started_at"]}
+            "started_at":lease["started_at"], "arrears_flower_days":round(days,2),
+            "grace_flower_days":GRACE_DAYS,
+            "remaining_flower_days":round(max(0,GRACE_DAYS-days),2) if lease["active"] else 0,
+            "rent_reminder":max((day for day in REMINDER_DAYS if day <= days),default=None) if lease["active"] else None,
+            "terminated_at":lease["ended_at"] if "ended_at" in lease.keys() else None}
 
 @mcp.tool()
 def get_garden_status() -> dict:
@@ -80,25 +96,43 @@ def get_garden_status() -> dict:
     simulate_all()
     with connect() as c:
         pots=[]
-        for row in c.execute("SELECT * FROM pots ORDER BY id"):
+        capacity = loads.status(c)
+        for row in c.execute("SELECT * FROM pots WHERE id>0 AND stored=0 ORDER BY id"):
             item=dict(row)
+            item["weight_kg"]=round(capacity["pot_weights"][item["id"]],3)
+            item["overflow"]=item["id"] in capacity["overflow_pots"]
             used,count=_pot_root_space(c,item["id"])
             item["plant_count"]=count
             item["root_space_used_l"]=round(used,2)
             item["root_space_remaining_l"]=round(max(0,float(item["soil_l"])-used),2)
+            item["equipment"]=[dict(e) for e in c.execute("SELECT item_id,installed_at FROM pot_equipment WHERE pot_id=?", (item["id"],))]
+            item["slow_feed"]=care.feed_status(c,item["soil_batch_id"])
+            label=c.execute("SELECT label FROM garden_labels WHERE target='pot' AND target_id=?", (item["id"],)).fetchone()
+            item["label"]=label[0] if label else None
             item["plants"]=[{"id":p["id"],"species_id":p["species_id"],"alive":bool(p["alive"])}
                             for p in c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(item["id"],))]
             pots.append(item)
+        boxes=fungi.boxes(c,now_utc())
+        for box in boxes:
+            box["overflow"]=box["box_id"] in capacity["overflow_boxes"]
+        breeding_view=breeding.status(c,now_utc())
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
-          "plants":[dict(x) for x in c.execute("SELECT * FROM plants ORDER BY id")],
+          "festival":festival.status(now_utc()),
+          "breeding":{"has_brush":breeding_view["has_brush"],"brushes":breeding_view["brushes"],"pods":breeding_view["pods"],
+                      "seeds_in_bag":len(breeding_view["seeds"]),"first_discoveries":breeding_view["first_discoveries"]},
+          "plants":[{**dict(x),"warnings":plant_warnings(c,x,now_utc()),"sterile":breeding.sterile(c,x["id"])}
+                    for x in c.execute("SELECT * FROM plants WHERE pot_id>0 ORDER BY id")],
           "pots":pots, "irrigation":irrigation.status(c,now_utc()), "bees":bees.status(c,now_utc()),
           "seedling_trays":[dict(x) for x in c.execute("SELECT * FROM seedling_trays ORDER BY id")],
           "seedlings":[{"id":x["id"],"tray_id":x["tray_id"],"cell_index":x["cell_index"],
               "species_id":x["species_id"],"species":SPECIES[x["species_id"]]["name"],
               "stage":x["stage"],"age_days":round(float(x["age_hours"])/24,2),
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
-              "status":x["status"],"label":x["label"]} for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
-          "inventory":[dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]}
+              "status":x["status"],"label":x["label"],"sterile":x["hybrid_seed_id"] is not None}
+              for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
+          "inventory":get_inventory(), "fungus_boxes":boxes,
+          "balcony_expansion":expansion.status(c), "stored_pots":stored_pots(c),
+          "balcony_load":capacity, "stored_fungus_boxes":fungi.boxes(c,now_utc(),stored=True)}
 
 @mcp.tool()
 def get_collection() -> dict:
@@ -110,7 +144,7 @@ def get_collection() -> dict:
 
 @mcp.tool()
 def claim_gardener_aid() -> dict:
-    """查询并领取园丁低保：游戏日期每月5/15/25号，余额<3时40%概率得1花币。离线补算，每日一次。"""
+    """查询园丁低保。花历每月5/10/15/20/25/30日，余额严格低于10时有50%机会获得1花币，每个判定日仅一次。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         return {"ok": True, **aid.settle(c, now_utc())}
@@ -126,18 +160,20 @@ def _economy_table(c):
 @mcp.tool()
 def get_extra_spending_catalog() -> dict:
     """查看额外消费项目；原有免费养护和干花保存仍可使用。"""
-    return {"packaging_bonus":WRAPS,"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
-            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},
-            "memorial":{"干花相框":15,"纪念画框":25},
-            "market_report":8,"exhibition":20}
+    now=now_utc()
+    prices={"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
+            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},"memorial":{"干花相框":15,"纪念画框":25}}
+    discounts={group:{label:festival.price(amount,festival.PACKAGING_FACTOR if group=="packaging"
+                                           else festival.SHOP_FACTOR,now) for label,amount in items.items()}
+               for group,items in prices.items()}
+    return {"packaging_bonus":WRAPS,**discounts,"market_report":8,
+            "exhibition":festival.price(CLASSIC_SHOW_FEE,festival.SHOW_FACTOR,now)}
 
 @mcp.tool()
 def purchase_garden_extra(kind: str, name: str, target_id: int=0) -> dict:
     """购买装饰、花束包装或干花相框，永久保存购买记录。"""
-    prices={"decoration":{"灯串":25,"风铃":15,"花园铭牌":20},
-            "packaging":{"丝带":3,"礼盒":12,"花瓶":20},
-            "memorial":{"干花相框":15,"纪念画框":25}}
-    cost=prices.get(kind,{}).get(name)
+    prices=get_extra_spending_catalog()
+    cost=prices.get(kind,{}).get(name) if kind in {"decoration","packaging","memorial"} else None
     if cost is None: return {"ok":False,"error":"未知商品"}
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -163,6 +199,18 @@ def get_garden_extras() -> list[dict]:
         return [dict(x) for x in c.execute("SELECT * FROM economy_assets ORDER BY id")]
 
 @mcp.tool()
+def get_market_prices() -> dict:
+    """查看单机独立行情，包括需求容量、基价与近七花历日销量。"""
+    from . import market
+    from .engine import local_sale_count
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        warehouse.settle(c,now,ledger)
+        return {"ok":True,"items":market.rows(lambda item:local_sale_count(c,item,now),1)}
+
+
+@mcp.tool()
 def purchase_market_report() -> dict:
     """购买当前全部品种市场行情，不保证未来售价。"""
     with connect() as c:
@@ -183,18 +231,21 @@ def enter_flower_exhibition(flower_id: int) -> dict:
         if c.execute("SELECT 1 FROM economy_assets WHERE kind='exhibition' AND target_id=?",(flower_id,)).fetchone():
             return {"ok":False,"error":"已参展"}
         f=fresh(f,now_utc())
-        if balance(c)<20: return {"ok":False,"error":"花币不足"}
-        grade="金奖" if f["score"]>=95 else ("银奖" if f["score"]>=85 else ("铜奖" if f["score"]>=75 else "参展纪念"))
-        c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,20,?)",(grade,flower_id,now_utc().isoformat()))
-        ledger(c,"exhibition","花展报名",-20)
-        return {"ok":True,"grade":grade,"score":f["score"],"cost":20,"balance":balance(c)}
+        fee=festival.price(CLASSIC_SHOW_FEE,festival.SHOW_FACTOR,now_utc())
+        if balance(c)<fee: return {"ok":False,"error":"花币不足"}
+        grade=["金奖","银奖","铜奖","参展纪念"][sum(f["score"]<line for line in CLASSIC_SHOW_THRESHOLDS)]
+        c.execute("INSERT INTO economy_assets(kind,name,target_id,cost,created_at) VALUES('exhibition',?,?,?,?)",(grade,flower_id,fee,now_utc().isoformat()))
+        remaining=ledger(c,"exhibition","花展报名",-fee)
+        return {"ok":True,"grade":grade,"score":f["score"],"cost":fee,"balance":remaining,
+                "receipt":{"title":"单花纪念评定结果","grade":grade,"score":f["score"],"fee":fee,
+                           "coins_delta":-fee,"balance":remaining,"flower_ids":[flower_id],"flowers_delta":0}}
 
 @mcp.tool()
 def purchase_soil_analysis(pot_id: int) -> dict:
     """支付15花币获得专业盆土检测报告，无需自备检测仪。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot or not pot["soil_batch_id"]:
             return {"ok":False,"error":"花盆不存在或尚未装土"}
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
@@ -204,14 +255,16 @@ def purchase_soil_analysis(pot_id: int) -> dict:
             return {"ok":False,"error":"花币不足","required":15}
         ledger(c,"service","专业盆土检测", -15)
         return {"ok":True,"cost":15,"balance":balance(c),"pot_id":pot_id,
-                "soil":dict(batch)}
+                "soil":dict(batch), "analysis":care.soil_report(c,pot_id,batch),
+                "professional": {"rotation": [rotation_advice(c,pot_id,p[0]) for p in c.execute("SELECT DISTINCT species_id FROM plants WHERE pot_id=? AND alive=1", (pot_id,))],
+                                 "pathogen_load":batch["disease_load"]}}
 
 @mcp.tool()
 def purchase_soil_sanitation(pot_id: int) -> dict:
     """支付花币处理空盆旧土，降低病原负荷；不能用于有活株的花盆。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot or not pot["soil_batch_id"]:
             return {"ok":False,"error":"花盆不存在或尚未装土"}
         if c.execute("SELECT 1 FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchone():
@@ -227,7 +280,7 @@ def purchase_soil_sanitation(pot_id: int) -> dict:
 def get_pot_canopy_status(pot_id: int) -> dict:
     """查看同盆植株的冠幅占地、拥挤程度和逐株遮阴影响。"""
     with connect() as c:
-        pot=c.execute("SELECT id,item_id,footprint_cm2 FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT id,item_id,footprint_cm2 FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot:
             return {"ok":False,"error":"花盆不存在"}
         status=shared_pot_canopy_status(c,pot_id)
@@ -236,19 +289,31 @@ def get_pot_canopy_status(pot_id: int) -> dict:
 
 
 @mcp.tool()
-def install_pot_cover(pot_id: int, item_id: str) -> dict:
+def install_pot_cover(pot_id: int, item_id: str, replace_item_id: str = "") -> dict:
     """为花盆安装遮阳网、防寒罩或防虫网，并影响盆内所有植株。"""
     item=ITEMS.get(item_id)
     if not item or item.get("kind")!="pot_cover":
         return {"ok":False,"error":"该商品不是花盆防护罩"}
     with connect() as c:
-        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         if not inv or float(inv["quantity"])<1:
             return {"ok":False,"error":"防护用品库存不足"}
         if c.execute("SELECT id FROM pot_equipment WHERE pot_id=? AND item_id=?",(pot_id,item_id)).fetchone():
             return {"ok":False,"error":"该防护用品已经安装"}
+        if replace_item_id and not c.execute("SELECT 1 FROM pot_equipment WHERE pot_id=? AND item_id=?",
+                                           (pot_id, replace_item_id)).fetchone():
+            return {"ok":False,"error":"待换下的罩没有安装"}
+        advance_garden(c,now_utc())
+        error = loads.check(c,loads.weight(item_id)-loads.weight(replace_item_id))
+        if error:
+            return error
+        if replace_item_id:
+            c.execute("DELETE FROM pot_equipment WHERE pot_id=? AND item_id=?", (pot_id,replace_item_id))
+            c.execute("INSERT INTO inventory VALUES(?,1) ON CONFLICT(item_id) DO UPDATE SET quantity=quantity+1",
+                      (replace_item_id,))
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
         c.execute("INSERT INTO pot_equipment(pot_id,item_id,durability,installed_at) VALUES(?,?,100,?)",
                   (pot_id,item_id,now_utc().isoformat()))
@@ -256,21 +321,32 @@ def install_pot_cover(pot_id: int, item_id: str) -> dict:
 
 
 @mcp.tool()
-def install_plant_support(plant_id: int, item_id: str) -> dict:
+def install_plant_support(plant_id: int, item_id: str, replace: bool = False) -> dict:
     """给指定植株安装攀爬架或支撑杆，引导株型并提供直立支撑。"""
     item=ITEMS.get(item_id)
     if not item or item.get("kind")!="plant_support":
         return {"ok":False,"error":"该商品不是植株支架"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         plant=c.execute("SELECT id,alive FROM plants WHERE id=? AND uprooted=0",(plant_id,)).fetchone()
         if not plant or not plant["alive"]:
             return {"ok":False,"error":"找不到存活的在盆植株"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
-        if not inv or float(inv["quantity"])<1:
+        cost = .2 if item_id == "plant_stakes" else 1
+        if not inv or inv["quantity"]+1e-9<cost:
             return {"ok":False,"error":"支架库存不足"}
-        if c.execute("SELECT id FROM plant_equipment WHERE plant_id=?",(plant_id,)).fetchone():
+        previous = c.execute("SELECT item_id FROM plant_equipment WHERE plant_id=?",(plant_id,)).fetchone()
+        if previous and (not replace or previous["item_id"] == item_id):
             return {"ok":False,"error":"该植株已经安装支架"}
-        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        advance_garden(c,now_utc())
+        error = loads.check(c,loads.weight(item_id)-(loads.weight(previous["item_id"]) if previous else 0))
+        if error:
+            return error
+        if previous:
+            c.execute("DELETE FROM plant_equipment WHERE plant_id=?", (plant_id,))
+            c.execute("INSERT INTO inventory VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET quantity=quantity+excluded.quantity",
+                      (previous["item_id"], .2 if previous["item_id"] == "plant_stakes" else 1))
+        c.execute("UPDATE inventory SET quantity=MAX(0,quantity-?) WHERE item_id=?",(cost,item_id))
         c.execute("INSERT INTO plant_equipment(plant_id,item_id,durability,installed_at) VALUES(?,?,100,?)",
                   (plant_id,item_id,now_utc().isoformat()))
         return {"ok":True,"plant_id":plant_id,"item_id":item_id,"item":item["name"],
@@ -283,18 +359,26 @@ def apply_solid_fertilizer(pot_id: int, item_id: str, amount_g: float) -> dict:
     item=ITEMS.get(item_id)
     if not item or item.get("kind")!="solid_fertilizer":
         return {"ok":False,"error":"该商品不是颗粒肥"}
-    if amount_g<=0 or amount_g>float(item["grams"]):
+    if not 0 < amount_g <= float(item["grams"]):
         return {"ok":False,"error":f"单次用量必须在0至{item['grams']}g之间"}
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        c.execute("BEGIN IMMEDIATE")
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆尚未装入土壤"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         available=(float(inv["quantity"] or 0)*float(item["grams"])) if inv else 0
         if available+1e-9<amount_g: return {"ok":False,"error":"颗粒肥库存不足"}
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
+        now = now_utc()
+        advance_garden(c, now)
         dose=amount_g/100.0
         n,pv,k=item["npk"]
+        if item_id == "fertilizer_slow":
+            c.execute("INSERT INTO slow_feed(batch_id,started,ends,nitrogen,phosphorus,potassium) VALUES(?,?,?,?,?,?)",
+                      (batch["id"], now.isoformat(), (now+timedelta(days=25)).isoformat(), n*dose,pv*dose,k*dose))
+            n=pv=k=0
+
         iron=float(item.get("iron",0))*dose
         columns={row["name"] for row in c.execute("PRAGMA table_info(soil_batches)")}
         if "iron" in columns:
@@ -309,7 +393,7 @@ def apply_solid_fertilizer(pot_id: int, item_id: str, amount_g: float) -> dict:
                 (n*dose,pv*dose,k*dose,float(item["salinity"])*dose,batch["id"]))
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(amount_g/float(item["grams"]),item_id))
         plants=c.execute("SELECT id FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall()
-        gain=min(8.0,amount_g*.015)
+        gain=0 if item_id in ("fertilizer_slow","fertilizer_iron") else min(8.0,amount_g*.015)
         for plant in plants:
             c.execute("UPDATE plants SET nutrients=MIN(100,nutrients+?) WHERE id=?",(gain,plant["id"]))
         c.execute("""INSERT INTO soil_history(pot_id,soil_batch_id,event_type,volume_l,detail,created_at)
@@ -317,14 +401,14 @@ def apply_solid_fertilizer(pot_id: int, item_id: str, amount_g: float) -> dict:
             (pot_id,batch["id"],f"{item['name']} {amount_g:g}g；补充NPK/微量元素并增加盐分",now_utc().isoformat()))
         fresh=c.execute("SELECT nitrogen,phosphorus,potassium,salinity FROM soil_batches WHERE id=?",(batch["id"],)).fetchone()
         return {"ok":True,"pot_id":pot_id,"item":item["name"],"used_g":amount_g,
-                "plants_fed":len(plants),"per_plant_nutrient_gain":round(gain,2),"soil":dict(fresh)}
+                "plants_fed":len(plants),"per_plant_nutrient_gain":round(gain,2),"soil":dict(fresh),"slow_feed":care.feed_status(c,batch["id"])}
 
 
 @mcp.tool()
 def inspect_soil_with_meter(pot_id: int) -> dict:
     """使用土壤检测仪读取盆土pH、NPK、盐分、有机质和排水状态。"""
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         meter=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_meter'").fetchone()
         if not meter or float(meter["quantity"])<1:
@@ -334,6 +418,7 @@ def inspect_soil_with_meter(pot_id: int) -> dict:
         plants=c.execute("SELECT id,water,nutrients FROM plants WHERE pot_id=? AND alive=1 AND uprooted=0",(pot_id,)).fetchall()
         return {"ok":True,"pot_id":pot_id,"soil":{k:batch[k] for k in
             ("ph","nitrogen","phosphorus","potassium","iron","salinity","organic_matter","drainage","aeration","disease_load")},
+            "analysis":care.soil_report(c,pot_id,batch),
             "plants":[{"plant_id":p["id"],"water":p["water"],"nutrients":p["nutrients"]} for p in plants]}
 
 
@@ -341,41 +426,113 @@ def inspect_soil_with_meter(pot_id: int) -> dict:
 def get_pot_equipment(pot_id: int) -> dict:
     """查看花盆已安装的防护用品。"""
     with connect() as c:
-        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         rows=c.execute("SELECT item_id,durability,installed_at FROM pot_equipment WHERE pot_id=? ORDER BY id",(pot_id,)).fetchall()
         return {"ok":True,"pot_id":pot_id,"equipment":[{"item_id":r["item_id"],
             "name":ITEMS.get(r["item_id"],{}).get("name",r["item_id"]),
-            "durability":r["durability"],"installed_at":r["installed_at"]} for r in rows]}
+            "permanent":True,"installed_at":r["installed_at"]} for r in rows],
+            "sticky_trap":dict(trap) if (trap:=c.execute("SELECT expires,(expires>?) AS active FROM sticky_traps WHERE pot_id=?", (now_utc().isoformat(),pot_id)).fetchone()) else None}
 
 
 @mcp.tool()
 def get_species_catalog() -> list[dict]:
-    """查看可种植品种及偏好参数。"""
-    return [{"species_id":k,**v} for k,v in SPECIES.items()]
+    """查看植物品种、偏好和理想条件下首次开花及各阶段耗时（花历小时）。"""
+    return [{"species_id":k,**v,"growth_preview":growth_preview(k)} for k,v in SPECIES.items()]
+
+def shop_catalog(assets=None, *, now=None):
+    products = [{"item_id":k,**v,"weight_kg":loads.weight(k),**shop_usage.usage(k,v,mcp._tool_manager)} for k,v in ITEMS.items()]
+    for product in products:
+        if preview := shop_usage.product_growth(product):
+            product["growth_preview"] = preview
+        if species_id := product.get("species_id"):
+            product["lifecycle"] = shop_lifecycle(species_id)
+    entries=products + (expansion.shop_entries() if assets is None else assets)
+    if now is None:
+        return entries
+    return [{**item,"base_price":item["price"],"price":festival.price(item["price"],festival.SHOP_FACTOR,now)}
+            for item in entries]
+
 
 @mcp.tool()
-def get_shop_catalog() -> list[dict]:
-    """查看商店商品、价格和单位。"""
-    return [{"item_id":k,**v} for k,v in ITEMS.items()]
+def get_shop_catalog(lifecycle: str = "all") -> list[dict] | dict:
+    """查看商店；lifecycle 可选 all、annual 或 perennial，后两项只返回对应种子、种苗和种球。"""
+    if lifecycle not in {"all","annual","perennial"}:
+        return {"ok":False,"error":"生命周期筛选须为 all、annual 或 perennial"}
+    if lifecycle!="all":
+        return [item for item in shop_catalog([],now=now_utc()) if item.get("lifecycle",{}).get("type")==lifecycle]
+    if database_path().is_file():
+        with connect() as c:
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='warehouse'").fetchone():
+                owned = warehouse.storage(c,now_utc())["cottage"]
+                return shop_catalog(expansion.shop_entries(expansion.status(c)["tiers"], cottage_owned=owned),now=now_utc())
+    return shop_catalog(now=now_utc())
+
 
 @mcp.tool()
 def get_inventory() -> list[dict]:
     """查看库存。"""
     with connect() as c:
-        return [dict(x) for x in c.execute("SELECT * FROM inventory WHERE quantity>0 ORDER BY item_id")]
+        items = [dict(x) for x in c.execute("SELECT i.*,coalesce(o.remaining,0) AS opened_units FROM inventory i LEFT JOIN opened_supplies o USING(item_id) WHERE i.quantity>0 OR o.remaining>0 ORDER BY item_id")]
+        owned, mounted = c.execute("SELECT count(*),count(sketch_id) FROM sketch_frames").fetchone()
+        if owned:
+            items.append({"item_id":"sketch_frame","quantity":owned,"mounted":mounted,"available":owned-mounted})
+        seeds = breeding.seed_count(c)
+        if seeds:
+            items.append({"item_id":"hybrid_seed","name":"杂交种子（F1，不可育）","quantity":seeds,
+                          "unit":"颗","usage":"get_breeding_status 查询种子，sow_hybrid_seed 播种"})
+        for item in items:
+            definition = ITEMS.get(item["item_id"])
+            if definition:
+                if item["item_id"] == fungi.FRESH_COVER:
+                    cutoff=(now_utc()-timedelta(days=fungi.COVER_DAYS)).isoformat()
+                    expired=c.execute("SELECT count(*) FROM stored_fungus_covers WHERE installed_at<=?",
+                                      (cutoff,)).fetchone()[0]
+                    item["quantity"]=max(0,item["quantity"]-expired)
+                if item["item_id"] == "plant_stakes":
+                    item["stakes_available"] = round(item["quantity"]*5)
+                item.update(name=definition["name"], **shop_usage.usage(item["item_id"], definition, mcp._tool_manager))
+            if item["item_id"] == "watering_can" and item["quantity"] >= 1:
+                row = c.execute("SELECT durability FROM watering_can_state WHERE id=1").fetchone()
+                item["durability"] = row["durability"] if row else ITEMS["watering_can"]["durability"]
+            if item["item_id"] == breeding.BRUSH:
+                item["brushes"] = breeding.brush_stock(c)
+        return [item for item in items if item["item_id"]!=fungi.FRESH_COVER or item["quantity"]>0]
 
 @mcp.tool()
 def buy_item(item_id: str, quantity: float=1) -> dict:
-    """购买种子、花盆、土壤或营养液。土壤按升购买。"""
+    """购买商店里的商品。土壤和改良颗粒按升，其他商品按整件；使用时按各商品单位消耗。"""
     if item_id not in ITEMS or not math.isfinite(quantity) or quantity<=0:
         return {"ok":False,"error":"商品不存在或数量无效"}
     item=ITEMS[item_id]
     if item["kind"] in ("water_tank", "drip_kit", "beehive", "bee_sugar", "bee_queen") and quantity != int(quantity):
         return {"ok":False,"error":"水箱、滴灌、蜂箱、蜂王与养蜂糖须按整件购买"}
-    cost=round(float(item["price"])*quantity,2)
+    if item["kind"] not in ("soil", "amendment") and quantity != int(quantity):
+        return {"ok":False,"error":"此商品须按整件购买"}
+    cost=festival.price(float(item["price"])*quantity,festival.SHOP_FACTOR,now_utc())
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        if item_id == "sketch_frame":
+            owned = c.execute("SELECT count(*) FROM sketch_frames").fetchone()[0]
+            if owned + quantity > gallery.MAX_FRAMES:
+                return {"ok": False, "error": "每座阳台最多额外购买10个写生画框"}
+            if balance(c) < cost:
+                return {"ok": False, "error": "花币不足", "required": cost, "balance": balance(c)}
+            c.executemany("INSERT INTO sketch_frames(id) VALUES(?)",
+                          [(number,) for number in range(owned+1,owned+int(quantity)+1)])
+            coins = ledger(c, "purchase", f"购买写生画框 × {quantity:g}", -cost)
+            return {"ok": True, "balance": coins, "cost": cost, "frame_count": owned+int(quantity)}
+        if item_id == "sketch_album":
+            owned = c.execute("SELECT count(*) FROM sketch_albums").fetchone()[0]
+            if owned + quantity > 2:
+                return {"ok": False, "error": "每座阳台最多购买两本额外画册"}
+            if balance(c) < cost:
+                return {"ok": False, "error": "花币不足", "required": cost, "balance": balance(c)}
+            c.executemany("INSERT INTO sketch_albums VALUES(?)",
+                          [(number,) for number in range(2+owned, 2+owned+int(quantity))])
+            coins = ledger(c, "purchase", f"购买写生画册 × {quantity:g}", -cost)
+            return {"ok": True, "balance": coins, "cost": cost, "album_count": 1+owned+int(quantity),
+                    "capacity": 100*(1+owned+int(quantity))}
         if item["kind"]=="beehive" and (quantity!=1 or c.execute("SELECT 1 FROM bee_hive").fetchone()
                 or c.execute("SELECT 1 FROM inventory WHERE item_id='beehive' AND quantity>=1").fetchone()):
             return {"ok":False,"error":"每座花园只需一个永久蜂箱；蜂群离开后可重新引入"}
@@ -388,6 +545,8 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         ledger(c,"purchase",f"购买 {item['name']} × {quantity:g}",-cost)
         c.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES(?,0)",(item_id,))
         c.execute("UPDATE inventory SET quantity=quantity+? WHERE item_id=?",(quantity,item_id))
+        if item_id == breeding.BRUSH:
+            breeding.add_brushes(c, int(quantity))
         if item.get("kind")=="treatment":
             medicines.sync(c,now_utc())
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
@@ -401,7 +560,7 @@ def _settle_irrigation(c, now):
 
 @mcp.tool()
 def get_bee_status() -> dict:
-    """查看可用蜜蜂、蜂群、糖的剩余期限、采蜜条件、捕捉冷却；补算离线养蜂。"""
+    """补算离线养蜂，查看蜜蜂、糖、捕捉冷却，以及当前产蜜倍率、进度和预计产出时间。"""
     simulate_all()
     with connect() as c:
         return {"ok":True,**bees.status(c,now_utc())}
@@ -434,6 +593,9 @@ def install_beehive(x_cm: float | None = None, y_cm: float | None = None) -> dic
             return {"ok":False,"error":"请先购买蜂箱"}
         location=bees.choose_hive_position(c,x_cm,y_cm)
         if location is None:return {"ok":False,"error":"蜂箱需40×40cm空地；坐标无效、越界或与花盆重叠"}
+        error = loads.new_placement_error(c,loads.weight("beehive"))
+        if error:
+            return error
         food,until=_start_bee_food(c,now)
         if not food:return {"ok":False,"error":"没有正在开花的花或库存糖，无法安置蜂群"}
         _consume_bee_item(c,"beehive")
@@ -451,24 +613,51 @@ def move_beehive(x_cm: float | None = None,y_cm: float | None = None) -> dict:
         c.execute("BEGIN IMMEDIATE")
         hive=c.execute("SELECT * FROM bee_hive WHERE id=1").fetchone()
         if not hive:return {"ok":False,"error":"尚未部署蜂箱"}
+        accrue_facility_rent(c)
+        error = loads.new_placement_error(c,loads.weight("beehive")) if hive["stored"] else None
+        if error:
+            return error
         loc=bees.choose_hive_position(c,x_cm,y_cm)
         if loc is None:return {"ok":False,"error":"蜂箱位置无效、越界或与花盆重叠"}
         advance_garden(c,now)
-        if hive["x_cm"] is None or hive["y_cm"] is None:
-            c.execute("UPDATE bee_hive SET x_cm=?,y_cm=?,last_checked_at=? WHERE id=1",(*loc,now.isoformat()))
+        if hive["stored"] or hive["x_cm"] is None or hive["y_cm"] is None:
+            c.execute("UPDATE bee_hive SET stored=0,x_cm=?,y_cm=?,last_checked_at=? WHERE id=1",(*loc,now.isoformat()))
         else:
             c.execute("UPDATE bee_hive SET x_cm=?,y_cm=? WHERE id=1",loc)
         return {"ok":True,**bees.status(c,now)}
 
 
 @mcp.tool()
+def store_beehive() -> dict:
+    """收纳蜂箱，保留蜂群和产蜜进度；收纳期间停止生产，糖的期限照常流逝。用 move_beehive 重新部署。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now_utc())
+        if not c.execute("UPDATE bee_hive SET stored=1 WHERE id=1 AND stored=0").rowcount:
+            return {"ok":False,"error":"没有可收纳的蜂箱"}
+        return {"ok":True}
+
+
+@mcp.tool()
 def get_honey_catalog() -> list[dict]:
-    """查看可生产的蜂蜜种类、每罐固定售价与已有库存。"""
+    """查看可生产的蜂蜜种类、当前每罐售价与已有库存（单机固定价、联机共享市场浮动）。"""
     simulate_all()
     with connect() as c:
         stocks={r["honey_type"]:r["quantity"] for r in bees.honey_inventory(c)}
-        return [{"honey_type":kind,**item,"quantity":stocks.get(kind,0)}
+        from .engine import market_quote
+        return [{"honey_type":kind,**item,"price":market_quote("honey:"+kind,item["price"],conn=c),"quantity":stocks.get(kind,0)}
                 for kind,item in bees.honey_catalog().items()]
+
+
+@mcp.tool()
+def quote_honey(honey_type:str,quantity:int=1)->dict:
+    """预估整批蜂蜜收益。确认出售时重新计算。"""
+    from .engine import market_quote
+    item=bees.honey_catalog().get(honey_type)
+    if not item or not 1<=quantity<=100000:
+        return {"ok":False,"error":"蜂蜜种类或数量无效"}
+    with connect() as c:
+        return {"ok":True,"estimated_revenue":market_quote("honey:"+honey_type,item["price"],quantity,c)}
 
 
 @mcp.tool()
@@ -484,35 +673,30 @@ def sell_honey(honey_type: str,quantity: int=1) -> dict:
         changed=c.execute("UPDATE bee_honey_stock SET quantity=quantity-? WHERE honey_type=? AND quantity>=?",
                          (quantity,honey_type,quantity)).rowcount
         if not changed:return {"ok":False,"error":"库存蜂蜜不足"}
+        c.execute("""UPDATE received_honey SET quantity=min(quantity,
+            (SELECT quantity FROM bee_honey_stock WHERE honey_type=?)) WHERE honey_type=?""",(honey_type,honey_type))
         item=catalog[honey_type]
-        revenue=item["price"]*quantity
+        from .engine import honey_market_revenue, record_local_sale
+        revenue=honey_market_revenue(honey_type,item["price"],quantity,c)
+        record_local_sale(c,"honey:"+honey_type,quantity,now)
         coins=ledger(c,"honey_sale",f"出售 {item['name']} × {quantity}",revenue)
         return {"ok":True,"honey_type":honey_type,"name":item["name"],"quantity":quantity,
                 "revenue":revenue,"balance":coins}
 
 
 @mcp.tool()
-def feed_bees() -> dict:
-    """使用一份商店糖，蜂群续食5游戏日；糖仍有效时不扣第二份。"""
-    from .engine import parse_dt
+def feed_bees(quantity: int = 1) -> dict:
+    """提前或批量喂糖。默认1份，每份续5花历日，最多储备30花历日。超过上限或库存不足时整笔拒绝。"""
     now=now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        advance_garden(c,now)
-        h=bees.active_hive(c)
-        if not h:return {"ok":False,"error":"无活跃蜂群；先安装或重新引入"}
-        if h["sugar_until"] and now<parse_dt(h["sugar_until"]):
-            return {"ok":False,"error":"上次喂糖仍有效，无需重复喂养","sugar_until":h["sugar_until"]}
-        if not _consume_bee_item(c,"bee_sugar"):
-            return {"ok":False,"error":"糖库存不足，请先购买 bee_sugar"}
-        until=(now+timedelta(hours=bees.FOOD_HOURS)).isoformat()
-        c.execute("UPDATE bee_hive SET sugar_until=? WHERE id=1",(until,))
-        return {"ok":True,**bees.status(c,now)}
+        result=bees.renew_sugar(c,now,quantity)
+        return {**result,**bees.status(c,now)} if result["ok"] else result
 
 
 @mcp.tool()
 def capture_bee() -> dict:
-    """有实际开放花朵时免费捕捉：成功概率30%；一旦尝试，无论成败冷却5个游戏日。"""
+    """有开放花朵时免费捕捉，通常成功率30%，园丁节50%。尝试后冷却5花历日。"""
     from .engine import parse_dt
     now=now_utc()
     with connect() as c:
@@ -527,7 +711,8 @@ def capture_bee() -> dict:
         if not bees.has_nectar(c):
             return {"ok":False,"error":"需要至少一株仍有开放鲜花的存活植物"}
         attempt=stock["capture_attempts"]+1
-        caught=bees.capture_roll(c,attempt)
+        caught=(bees.capture_roll(c,attempt,festival.CAPTURE_CHANCE) if festival.active(now)
+                else bees.capture_roll(c,attempt))
         queen=caught and bees.capture_queen_roll(c,attempt)
         c.execute("""UPDATE bee_stock SET capture_attempts=?,last_capture_at=?,wild_bees=wild_bees+?
             WHERE id=1""",(attempt,now.isoformat(),int(caught and not queen)))
@@ -537,6 +722,8 @@ def capture_bee() -> dict:
         kind="queen" if queen else "worker" if caught else None
         message="成功捕获一只蜂王！" if queen else "成功捕获一只工蜂" if caught else "蜜蜂飞走了，捕捉失败"
         return {"ok":True,"caught":caught,"caught_kind":kind,"message":message,
+                "receipt":{"title":message,"wild_bees_delta":int(caught and not queen),"queen_delta":int(queen),
+                           "next_capture_at":(now+timedelta(hours=bees.FOOD_HOURS)).isoformat()},
                 **bees.status(c,now)}
 
 
@@ -572,9 +759,10 @@ def _wish_options(c,plant_id):
     if bees.wish_status(c,plant_id):
         return {"ok":False,"error":"本株已经许愿，不可叠加或更换代号"}
     n=len(bees.ranked_palette(p["species_id"]))
+    bonus=festival.WISH_BONUS if festival.active(now_utc()) else bees.WISH_BONUS
     return {"ok":True,"plant_id":plant_id,"color_codes":list(range(1,n+1)),
-            "rule":f"此品种普通自然花色共{n}种。代号1最常见，{n}最稀有；同概率按固定顺序编号。不显示具体花色与原始概率；选择一个代号，其概率增加2个百分点，其他颜色按比例减少；开花后自然揭晓。",
-            "bonus_percentage_points":bees.WISH_BONUS}
+            "rule":f"此品种普通自然花色共{n}种。代号1最常见，{n}最稀有；同概率按固定顺序编号。所选代号增加{bonus:g}个百分点，开花后揭晓。",
+            "bonus_percentage_points":bonus}
 
 
 @mcp.tool()
@@ -589,7 +777,7 @@ def get_bee_wish_options(plant_id: int) -> dict:
 
 @mcp.tool()
 def use_bee(plant_id: int, color_code: int | None = None) -> dict:
-    """首次开花前，每株消耗一只蜜蜂，指定颜色代号增加2个百分点；省略代号仅查看规则。"""
+    """首次开花前每株可许愿一次。通常增加2个百分点，园丁节增加4；省略代号查看规则。"""
     now=now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -605,10 +793,13 @@ def use_bee(plant_id: int, color_code: int | None = None) -> dict:
         species=c.execute("SELECT species_id FROM plants WHERE id=?",(plant_id,)).fetchone()[0]
         target=bees.ranked_palette(species)[color_code-1]
         c.execute("INSERT INTO bee_wishes VALUES(?,?,?,?,?)",(plant_id,color_code,target,now.isoformat(),source))
+        if festival.active(now):
+            c.execute("INSERT INTO bee_festival_wishes VALUES(?,?)",(plant_id,festival.WISH_BONUS))
         column="raised_bees" if source=="raised" else "wild_bees"
         c.execute(f"UPDATE bee_stock SET {column}={column}-1 WHERE id=1")
         return {**options,"color_code":color_code,"source":source,
                 "available_bees":stock["raised_bees"]+stock["wild_bees"]-1,
+                "hive":bees.status(c,now)["hive"],
                 "message":"已许愿；具体花色开花后才揭晓，不保证获得目标花色"}
 
 
@@ -634,6 +825,9 @@ def install_water_tank(item_id: str) -> dict:
     now = now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        error = loads.new_placement_error(c,loads.weight(item_id))
+        if error:
+            return error
         if not _consume_irrigation_item(c, item_id):
             return {"ok": False, "error": "水箱库存不足，先 buy_item"}
         cur = c.execute("INSERT INTO irrigation_tanks(item_id,capacity_ml,installed_at) VALUES(?,?,?)",
@@ -649,16 +843,64 @@ def refill_water_tank(tank_id: int, amount_ml: float | None = None) -> dict:
     now = now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?", (tank_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=? AND stored=0", (tank_id,)).fetchone():
             return {"ok":False,"error":"水箱不存在"}
         _settle_irrigation(c,now)
         row=c.execute("SELECT * FROM irrigation_tanks WHERE id=?", (tank_id,)).fetchone()
         added=min(row["capacity_ml"]-row["water_ml"],
                   amount_ml if amount_ml is not None else row["capacity_ml"])
+        accrue_facility_rent(c)
+        added=min(added,loads.status(c)["remaining_kg"]*1000)
+        if not added and row["water_ml"] < row["capacity_ml"]:
+            return {"ok":False,"error":"阳台承重不足，无法补水"}
         value=row["water_ml"]+added
         c.execute("UPDATE irrigation_tanks SET water_ml=? WHERE id=?",(value,tank_id))
         return {"ok":True,"tank_id":tank_id,"added_ml":round(added,3),"water_ml":round(value,3),
-                "capacity_ml":row["capacity_ml"]}
+                "capacity_ml":row["capacity_ml"],"weight_kg":round(loads.weight(row["item_id"])+value/1000,3)}
+
+
+@mcp.tool()
+def drain_water_tank(tank_id: int, amount_ml: float | None = None) -> dict:
+    """排出水箱的部分或全部储水，减轻承重。"""
+    if amount_ml is not None and (not math.isfinite(amount_ml) or amount_ml <= 0):
+        return {"ok":False,"error":"排水量必须为有限正数"}
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _settle_irrigation(c,now_utc())
+        row=c.execute("SELECT water_ml FROM irrigation_tanks WHERE id=? AND stored=0",(tank_id,)).fetchone()
+        if not row:
+            return {"ok":False,"error":"找不到已部署的水箱"}
+        kept=max(0,row["water_ml"]-amount_ml) if amount_ml is not None else 0
+        c.execute("UPDATE irrigation_tanks SET water_ml=? WHERE id=?",(kept,tank_id))
+        return {"ok":True,"water_ml":kept,"drained_ml":row["water_ml"]-kept}
+
+
+@mcp.tool()
+def store_water_tank(tank_id: int) -> dict:
+    """收纳未连接滴灌的水箱，保留储水。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _settle_irrigation(c,now_utc())
+        if c.execute("SELECT 1 FROM pot_drips WHERE tank_id=?",(tank_id,)).fetchone():
+            return {"ok":False,"error":"请先拆卸滴灌或改接其他水箱"}
+        if not c.execute("UPDATE irrigation_tanks SET stored=1 WHERE id=? AND stored=0",(tank_id,)).rowcount:
+            return {"ok":False,"error":"找不到已部署的水箱"}
+        return {"ok":True}
+
+
+@mcp.tool()
+def place_stored_water_tank(tank_id: int) -> dict:
+    """重新部署水箱，按空载加储水的实际重量校验。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT * FROM irrigation_tanks WHERE id=? AND stored=1",(tank_id,)).fetchone()
+        if not row:
+            return {"ok":False,"error":"找不到已收纳的水箱"}
+        error=loads.new_placement_error(c,loads.tank_weight(row))
+        if error:
+            return error
+        c.execute("UPDATE irrigation_tanks SET stored=0 WHERE id=?",(tank_id,))
+        return {"ok":True}
 
 
 @mcp.tool()
@@ -668,13 +910,16 @@ def install_drip(pot_id: int, tank_id: int) -> dict:
     now=now_utc()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
-        if not c.execute("SELECT 1 FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
-        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?",(tank_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=? AND stored=0",(tank_id,)).fetchone():
             return {"ok":False,"error":"水箱不存在"}
         old=c.execute("SELECT * FROM pot_drips WHERE pot_id=?",(pot_id,)).fetchone()
         if old and now < parse_dt(old["expires_at"]):
             return {"ok":False,"error":"已有未到期的滴灌；可用 configure_drip 更换水箱或调整设置"}
+        error = loads.check(c,0 if old else loads.weight("drip_kit"))
+        if error:
+            return error
         if not _consume_irrigation_item(c,"drip_kit"):
             return {"ok":False,"error":"滴灌库存不足，先 buy_item('drip_kit')"}
         # Settle the old system and unconnected plants before installation.
@@ -707,7 +952,7 @@ def configure_drip(pot_id: int, tank_id: int | None = None,
         target=row["target_pct"] if target_pct is None else target_pct
         if not irrigation.valid_thresholds(trigger,target):
             return {"ok":False,"error":"需要 0≤启动阈值<目标水分≤100"}
-        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=?",(tank_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM irrigation_tanks WHERE id=? AND stored=0",(tank_id,)).fetchone():
             return {"ok":False,"error":"水箱不存在"}
         _settle_irrigation(c,now)
         c.execute("UPDATE pot_drips SET tank_id=?,trigger_pct=?,target_pct=?,enabled=? WHERE pot_id=?",
@@ -715,8 +960,47 @@ def configure_drip(pot_id: int, tank_id: int | None = None,
         return {"ok":True,**next(d for d in irrigation.status(c,now)["drips"] if d["pot_id"]==pot_id)}
 
 
+def pot_placement_error(c, item_id, footprint_cm2, placement_load, x_cm, y_cm, hang_height_cm, *, moving_id=None):
+    accrue_facility_rent(c)
+    settings=balcony_settings(c)
+    side=(float(settings["floor_area_m2"])*10000)**0.5
+    width=footprint_cm2**0.5
+    if not math.isfinite(x_cm) or not math.isfinite(y_cm) or x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
+        return {"ok":False,"error":"花盆超出阳台可用边界"}
+    if not math.isfinite(hang_height_cm) or (hang_height_cm != 0 and (
+        item_id != "pot_hanging" or not 100 <= hang_height_cm <= settings["height_m"]*100-25
+    )):
+        return {"ok":False,"error":"仅吊盆可在100cm以上悬挂，且须保留顶部净距"}
+    if hang_height_cm == 0 and (bees.overlaps_hive(c,x_cm,y_cm,width) or fungi.overlaps(c,x_cm,y_cm,width)):
+        return {"ok":False,"error":"与现有蜂箱或菌菇培养箱空间重叠"}
+    overlap=c.execute("""SELECT id FROM pots WHERE
+        id>0 AND stored=0 AND id<>? AND abs(hang_height_cm-?)<100 AND
+        NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
+        (moving_id or 0,hang_height_cm,width,x_cm,x_cm,width,width,y_cm,y_cm,width)).fetchone()
+    if overlap:
+        return {"ok":False,"error":f"与现有花盆 #{overlap['id']} 空间重叠"}
+    return loads.new_placement_error(c,placement_load) if moving_id is None else None
+
+
 @mcp.tool()
-def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
+def move_pot(pot_id: int, x_cm: float, y_cm: float, hang_height_cm: float | None = None) -> dict:
+    """移动已摆放的花盆，保留盆土、所有植株及设备。可将超额花盆搬回合法区域。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND id>0 AND stored=0",(pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False,"error":"找不到已摆放的花盆"}
+        height=pot["hang_height_cm"] if hang_height_cm is None else hang_height_cm
+        error=pot_placement_error(c,pot["item_id"],pot["footprint_cm2"],0,x_cm,y_cm,height,moving_id=pot_id)
+        if error:
+            return error
+        advance_garden(c,now_utc())
+        c.execute("UPDATE pots SET x_cm=?,y_cm=?,hang_height_cm=? WHERE id=?",(x_cm,y_cm,height,pot_id))
+        return {"ok":True,"pot_id":pot_id}
+
+
+@mcp.tool()
+def create_pot(item_id: str, x_cm: float=0, y_cm: float=0, hang_height_cm: float=0) -> dict:
     """将库存花盆部署到阳台。"""
     item=ITEMS.get(item_id)
     if not item or item["kind"]!="pot":
@@ -726,26 +1010,66 @@ def create_pot(item_id: str, x_cm: float=0, y_cm: float=0) -> dict:
         row=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
         if not row or row["quantity"]<1:
             return {"ok":False,"error":"花盆库存不足"}
-        settings=balcony_settings(c)
-        side=(float(settings["floor_area_m2"])*10000)**0.5
-        width=item["footprint_cm2"]**0.5
-        if not math.isfinite(x_cm) or not math.isfinite(y_cm) or x_cm<0 or y_cm<0 or x_cm+width>side or y_cm+width>side:
-            return {"ok":False,"error":"花盆超出阳台可用边界"}
-        if bees.overlaps_hive(c,x_cm,y_cm,width):
-            return {"ok":False,"error":"与现有蜂箱空间重叠"}
-        overlap=c.execute("""SELECT id FROM pots WHERE
-            NOT (x_cm+?<=? OR ?+?<=x_cm OR y_cm+?<=? OR ?+?<=y_cm)""",
-            (width,x_cm,x_cm,width,width,y_cm,y_cm,width)).fetchone()
-        if overlap:
-            return {"ok":False,"error":f"与现有花盆 #{overlap['id']} 空间重叠"}
-        load=c.execute("SELECT COALESCE(SUM(weight_kg+soil_l*1.3),0) total FROM pots").fetchone()["total"]
-        if load+item["capacity_l"]*1.3>float(settings["load_limit_kg"]):
-            return {"ok":False,"error":"预计湿土承重将超过阳台上限"}
+        error = pot_placement_error(c, item_id, item["footprint_cm2"], loads.weight(item_id),
+                                    x_cm, y_cm, hang_height_cm)
+        if error:
+            return error
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
-        cur=c.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm)
-            VALUES(?,?,?,?,?,?,?)""",
-          (item_id,item["capacity_l"],0,item["durability"],item["footprint_cm2"],x_cm,y_cm))
-        return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"]}
+        cur=c.execute("""INSERT INTO pots(item_id,capacity_l,soil_l,durability,footprint_cm2,x_cm,y_cm,hang_height_cm)
+            VALUES(?,?,?,?,?,?,?,?)""",
+          (item_id,item["capacity_l"],0,item["durability"],item["footprint_cm2"],x_cm,y_cm,hang_height_cm))
+        return {"ok":True,"pot_id":cur.lastrowid,"capacity_l":item["capacity_l"],"hang_height_cm":hang_height_cm}
+
+def stored_pots(c):
+    rows = c.execute("""SELECT p.id AS pot_id,p.item_id,p.soil_l,p.capacity_l,p.footprint_cm2,
+        p.hang_height_cm,p.durability,l.label
+        FROM pots p LEFT JOIN garden_labels l ON l.target='pot' AND l.target_id=p.id
+        WHERE p.id>0 AND p.stored=1 ORDER BY p.id""")
+    return [{**dict(row), "name":ITEMS[row["item_id"]]["name"]} for row in rows]
+
+
+@mcp.tool()
+def list_stored_pots() -> dict:
+    """查看已收起的花盆及随盆保存的原土，使用 place_stored_pot 重新摆放。"""
+    with connect() as c:
+        return {"ok":True, "pots":stored_pots(c)}
+
+
+@mcp.tool()
+def store_pot(pot_id: int) -> dict:
+    """收起没有植株的花盆，同时保留原土、花盆标签和防护罩。先拆下滴灌。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        pot = c.execute("SELECT soil_l,stored FROM pots WHERE id=? AND id>0", (pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False, "error":"找不到花盆"}
+        if pot["stored"]:
+            return {"ok":False, "error":"花盆已经收起"}
+        if c.execute("SELECT 1 FROM plants WHERE pot_id=? AND uprooted=0", (pot_id,)).fetchone():
+            return {"ok":False, "error":"盆里还有植株，清空后才能收起"}
+        if c.execute("SELECT 1 FROM pot_drips WHERE pot_id=?", (pot_id,)).fetchone():
+            return {"ok":False, "error":"请先拆下这个花盆的滴灌"}
+        c.execute("DELETE FROM drip_pulses WHERE pot_id=?", (pot_id,))
+        c.execute("UPDATE pots SET stored=1,occupied_by=NULL WHERE id=?", (pot_id,))
+        return {"ok":True, "pot_id":pot_id, "soil_l":pot["soil_l"]}
+
+
+@mcp.tool()
+def place_stored_pot(pot_id: int, x_cm: float, y_cm: float, hang_height_cm: float | None = None) -> dict:
+    """把收起的花盆连同原土放到新位置。默认保留原来的悬挂高度。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        pot = c.execute("SELECT * FROM pots WHERE id=? AND id>0 AND stored=1", (pot_id,)).fetchone()
+        if not pot:
+            return {"ok":False, "error":"找不到已收起的花盆"}
+        height = pot["hang_height_cm"] if hang_height_cm is None else hang_height_cm
+        load = loads.pot_weight(c,pot)
+        error = pot_placement_error(c,pot["item_id"],pot["footprint_cm2"],load,x_cm,y_cm,height)
+        if error:
+            return error
+        c.execute("UPDATE pots SET stored=0,x_cm=?,y_cm=?,hang_height_cm=? WHERE id=?", (x_cm,y_cm,height,pot_id))
+        return {"ok":True, "pot_id":pot_id, "soil_l":pot["soil_l"], "hang_height_cm":height}
+
 
 @mcp.tool()
 def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict:
@@ -753,13 +1077,17 @@ def fill_pot(pot_id: int, soil_l: float, soil_item_id: str="soil_basic") -> dict
     if soil_l<=0: return {"ok":False,"error":"土壤量必须大于零"}
     if soil_item_id not in SOIL_PROFILES: return {"ok":False,"error":"未知基质类型"}
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        c.execute("BEGIN IMMEDIATE")
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(soil_item_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         # Adding a small top-dressing layer is allowed around established plants;
         # replacing/removing the root-zone batch remains a separate empty-pot operation.
         if soil_l>pot["capacity_l"]-pot["soil_l"]+1e-9: return {"ok":False,"error":"超过花盆剩余容量"}
         if not inv or inv["quantity"]<soil_l: return {"ok":False,"error":"该类基质库存不足"}
+        error = loads.check(c,soil_l*loads.SOIL_KG_L)
+        if error:
+            return error
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id=?",(soil_l,soil_item_id))
         batch_id=blend_soil_batch(c,pot,soil_item_id,soil_l)
         total=pot["soil_l"]+soil_l
@@ -790,8 +1118,11 @@ def plant_seed(species_id: str, pot_id: int) -> dict:
 def _plant(c, species_id, pot_id, consume_seed):
     sp = SPECIES[species_id]
     root_space = sp["root_volume_l"] * .7
-    pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+    pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
     if not pot: return {"ok":False,"error":"花盆不存在"}
+    error = loads.planting_error(c,pot_id)
+    if error:
+        return error
     used,count=_pot_root_space(c,pot_id)
     if float(pot["soil_l"])+1e-9 < used+root_space:
         return {"ok":False,"error":f"根系空间不足：当前已使用{used:.2f}L，本株需要{root_space:.2f}L，花盆土壤共{pot['soil_l']:.2f}L"}
@@ -806,7 +1137,7 @@ def _plant(c, species_id, pot_id, consume_seed):
                   (species_id,pot_id,now,now,sp["root_volume_l"]))
     c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(cur.lastrowid,pot_id))
     advice=rotation_advice(c,pot_id,species_id)
-    pot_batch=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(pot_id,)).fetchone()
+    pot_batch=c.execute("SELECT soil_batch_id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
     if advice["risk"]=="high" and pot_batch and pot_batch["soil_batch_id"]:
         c.execute("UPDATE soil_batches SET disease_load=MIN(100,disease_load+6) WHERE id=?",
                   (pot_batch["soil_batch_id"],))
@@ -821,13 +1152,45 @@ def _plant(c, species_id, pot_id, consume_seed):
 def create_seedling_tray() -> dict:
     """消耗一个72穴育苗盘库存，创建可重复使用的育苗盘实例。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id='seedling_tray'").fetchone()
         if not inv or float(inv["quantity"])<1:
             return {"ok":False,"error":"育苗盘库存不足"}
+        error = loads.new_placement_error(c,loads.weight("seedling_tray"))
+        if error:
+            return error
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='seedling_tray'")
         now=now_utc().isoformat()
         cur=c.execute("INSERT INTO seedling_trays(cell_count,created_at) VALUES(72,?)",(now,))
         return {"ok":True,"tray_id":cur.lastrowid,"cell_count":72,"reusable":True}
+
+
+@mcp.tool()
+def store_seedling_tray(tray_id: int) -> dict:
+    """收纳育苗盘，保留基质和保湿罩；有活苗须先移栽或清理。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        advance_garden(c,now_utc())
+        if c.execute("SELECT 1 FROM seedlings WHERE tray_id=? AND status='active'",(tray_id,)).fetchone():
+            return {"ok":False,"error":"先移栽或清理仍在育苗的植株"}
+        if not c.execute("UPDATE seedling_trays SET stored=1 WHERE id=? AND stored=0",(tray_id,)).rowcount:
+            return {"ok":False,"error":"找不到已部署的育苗盘"}
+        return {"ok":True}
+
+
+@mcp.tool()
+def place_stored_seedling_tray(tray_id: int) -> dict:
+    """按实际重量重新部署已收纳的育苗盘。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=? AND stored=1",(tray_id,)).fetchone()
+        if not tray:
+            return {"ok":False,"error":"找不到已收纳的育苗盘"}
+        error=loads.new_placement_error(c,loads.tray_weight(c,tray))
+        if error:
+            return error
+        c.execute("UPDATE seedling_trays SET stored=0 WHERE id=?",(tray_id,))
+        return {"ok":True}
 
 
 @mcp.tool()
@@ -836,7 +1199,8 @@ def fill_seedling_tray(tray_id: int, soil_l: float=1.5) -> dict:
     if soil_l<=0 or soil_l>2.0:
         return {"ok":False,"error":"育苗基质用量需大于0且不超过2L"}
     with connect() as c:
-        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        c.execute("BEGIN IMMEDIATE")
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=? AND stored=0",(tray_id,)).fetchone()
         if not tray: return {"ok":False,"error":"育苗盘不存在"}
         if float(tray["substrate_l"])>0:
             return {"ok":False,"error":"育苗盘已有基质，请先清理已完成的育苗盘"}
@@ -845,6 +1209,9 @@ def fill_seedling_tray(tray_id: int, soil_l: float=1.5) -> dict:
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id='soil_seedling'").fetchone()
         if not inv or float(inv["quantity"])<soil_l:
             return {"ok":False,"error":"无菌育苗基质库存不足"}
+        error = loads.check(c,soil_l*loads.SOIL_KG_L)
+        if error:
+            return error
         c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='soil_seedling'",(soil_l,))
         c.execute("UPDATE seedling_trays SET substrate_l=? WHERE id=?",(soil_l,tray_id))
         return {"ok":True,"tray_id":tray_id,"substrate_l":soil_l,
@@ -855,11 +1222,15 @@ def fill_seedling_tray(tray_id: int, soil_l: float=1.5) -> dict:
 def install_seedling_dome(tray_id: int) -> dict:
     """为育苗盘安装保湿透明罩，降低育苗期水分蒸发。"""
     with connect() as c:
-        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        c.execute("BEGIN IMMEDIATE")
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=? AND stored=0",(tray_id,)).fetchone()
         if not tray: return {"ok":False,"error":"育苗盘不存在"}
         if tray["dome_installed"]: return {"ok":False,"error":"育苗盘已经安装保湿罩"}
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id='seedling_dome'").fetchone()
         if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"保湿罩库存不足"}
+        error = loads.check(c,loads.weight("seedling_dome"))
+        if error:
+            return error
         c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id='seedling_dome'")
         c.execute("UPDATE seedling_trays SET dome_installed=1 WHERE id=?",(tray_id,))
         return {"ok":True,"tray_id":tray_id,"dome_installed":True,
@@ -880,35 +1251,47 @@ def remove_seedling_dome(tray_id: int) -> dict:
 
 
 @mcp.tool()
-def sow_seedling(tray_id: int, species_id: str, cell_index: int) -> dict:
-    """在育苗盘指定穴位播种一粒种子；每穴独立记录品种、时间和幼苗状态。"""
-    if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
-    if SPECIES[species_id]["propagation"]!="seed":
-        return {"ok":False,"error":"该品种当前采用扦插或球根繁殖，不能使用种子育苗盘"}
+def sow_seedling(tray_id: int, species_id: str | None = None, cell_index: int = 0,
+                 hybrid_seed_id: int | None = None) -> dict:
+    """在育苗盘播种。指定 cell_index 和普通种子的 species_id，或以 hybrid_seed_id 选择背包中的 F1 种子。"""
+    if (species_id is None)==(hybrid_seed_id is None):
+        return {"ok":False,"error":"请选择一种普通种子或一颗杂交种子"}
     if cell_index<1 or cell_index>72: return {"ok":False,"error":"穴位编号必须在1至72之间"}
     with connect() as c:
-        tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
+        c.execute("BEGIN IMMEDIATE")
+        tray=c.execute("SELECT * FROM seedling_trays WHERE id=? AND stored=0",(tray_id,)).fetchone()
         if not tray: return {"ok":False,"error":"育苗盘不存在"}
         if float(tray["substrate_l"])<1.0: return {"ok":False,"error":"请先填充至少1L无菌育苗基质"}
         occupied=c.execute("SELECT id FROM seedlings WHERE tray_id=? AND cell_index=? AND status='active'",
                            (tray_id,cell_index)).fetchone()
         if occupied: return {"ok":False,"error":f"第{cell_index}穴已有生长中的幼苗"}
-        item_id=f"seed_{species_id}"
-        inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
-        if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"对应品种种子库存不足"}
-        c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
+        if hybrid_seed_id is not None:
+            hybrid=breeding.available_seed(c,hybrid_seed_id)
+            if hybrid is None:
+                return {"ok":False,"error":"这颗杂交种子不在背包，或仍在市场上架"}
+            species_id=pro_breeding.seed_origin(c,hybrid)["species_id"]
+            c.execute("UPDATE hybrid_seeds SET nursery_sown=1 WHERE id=?",(hybrid_seed_id,))
+        else:
+            if species_id not in SPECIES: return {"ok":False,"error":"未知品种"}
+            if SPECIES[species_id]["propagation"]!="seed":
+                return {"ok":False,"error":"该品种当前采用扦插或球根繁殖，不能使用种子育苗盘"}
+            item_id=f"seed_{species_id}"
+            inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(item_id,)).fetchone()
+            if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"对应品种种子库存不足"}
+            c.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?",(item_id,))
         now=now_utc().isoformat()
         cur=c.execute("""INSERT INTO seedlings(tray_id,cell_index,species_id,sown_at,last_simulated_at,
-            stage,health,moisture,vigor) VALUES(?,?,?,?,?,'germinating',100,65,60)""",
-            (tray_id,cell_index,species_id,now,now))
+            stage,health,moisture,vigor,hybrid_seed_id) VALUES(?,?,?,?,?,'germinating',100,65,60,?)""",
+            (tray_id,cell_index,species_id,now,now,hybrid_seed_id))
         return {"ok":True,"seedling_id":cur.lastrowid,"tray_id":tray_id,
                 "cell_index":cell_index,"species":SPECIES[species_id]["name"],
-                "stage":"germinating","estimated_germination_days":SPECIES[species_id]["germination_days"]}
+                "stage":"germinating","sterile":hybrid_seed_id is not None,
+                "estimated_germination_days":SPECIES[species_id]["germination_days"]}
 
 
 @mcp.tool()
 def water_seedling(seedling_id: int, amount_ml: float) -> dict:
-    """为单穴幼苗补水；每毫升约提升5点基质含水状态，建议少量多次。"""
+    """为单穴幼苗补水；每毫升提升2.5点基质含水状态，建议少量多次。"""
     if amount_ml<=0 or amount_ml>30: return {"ok":False,"error":"单次补水需在0至30ml之间"}
     with connect() as c:
         seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
@@ -926,10 +1309,17 @@ def assign_seedling_label(seedling_id: int, label: str) -> dict:
     label=(label or "").strip()
     if not label or len(label)>60: return {"ok":False,"error":"标签内容需为1至60个字符"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         seedling=c.execute("SELECT * FROM seedlings WHERE id=? AND status='active'",(seedling_id,)).fetchone()
         if not seedling: return {"ok":False,"error":"找不到生长中的幼苗"}
         tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(seedling["tray_id"],)).fetchone()
         remaining=int(tray["labels_remaining"])
+        if seedling["label"]:
+            c.execute("UPDATE seedlings SET label=? WHERE id=?", (label, seedling_id))
+            return {"ok": True, "seedling_id": seedling_id, "label": label, "labels_remaining": remaining}
+        error=loads.check(c,loads.weight("plant_labels"))
+        if error:
+            return error
         if remaining<=0:
             inv=c.execute("SELECT quantity FROM inventory WHERE item_id='plant_labels'").fetchone()
             if not inv or float(inv["quantity"])<1: return {"ok":False,"error":"标签牌库存不足"}
@@ -950,6 +1340,7 @@ def get_seedling_status(seedling_id: int) -> dict:
         seedling=advance_seedling(c,seedling)
         return {"ok":True,"seedling_id":seedling_id,"species":SPECIES[seedling["species_id"]]["name"],
             "tray_id":seedling["tray_id"],"cell_index":seedling["cell_index"],
+            "sterile":seedling["hybrid_seed_id"] is not None,
             "stage":seedling["stage"],"age_days":round(float(seedling["age_hours"])/24,2),
             "health":round(float(seedling["health"]),2),"moisture":round(float(seedling["moisture"]),2),
             "vigor":round(float(seedling["vigor"]),2),"hardening_sessions":seedling["hardening_sessions"],
@@ -970,7 +1361,7 @@ def get_seedling_tray_status(tray_id: int) -> dict:
             result.append({"seedling_id":fresh["id"],"cell_index":fresh["cell_index"],
                 "species":SPECIES[fresh["species_id"]]["name"],"stage":fresh["stage"],
                 "health":round(float(fresh["health"]),1),"moisture":round(float(fresh["moisture"]),1),
-                "status":fresh["status"],"label":fresh["label"]})
+                "status":fresh["status"],"label":fresh["label"],"sterile":fresh["hybrid_seed_id"] is not None})
         active=sum(1 for x in result if x["status"]=="active")
         return {"ok":True,"tray_id":tray_id,"cell_count":tray["cell_count"],
             "empty_cells":int(tray["cell_count"])-active,"substrate_l":tray["substrate_l"],
@@ -1014,6 +1405,7 @@ def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
 def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
     """将完成7日炼苗的幼苗移栽到阳台花盆；保留育苗年龄、健康和品种历史。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
         if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
         seedling=advance_seedling(c,seedling)
@@ -1022,21 +1414,33 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
                 "hardening_sessions":seedling["hardening_sessions"],"hardening_hours":seedling["hardening_hours"]}
         species_id=seedling["species_id"]
         sp=SPECIES[species_id]
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(destination_pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"目标花盆不存在"}
         if not pot["soil_batch_id"] or float(pot["soil_l"])<=0:
             return {"ok":False,"error":"目标花盆尚未装土"}
+        error = loads.planting_error(c,destination_pot_id)
+        if error:
+            return error
         used,count=_pot_root_space(c,destination_pot_id)
         root_space=float(sp["root_volume_l"])*.7
         if float(pot["soil_l"])+1e-9<used+root_space:
             return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，幼苗需要{root_space:.2f}L"}
         now=now_utc().isoformat()
+        from .lifecycle import transplant_age, phase_for_age
+        from .engine import dimension_targets
+        age=transplant_age(species_id,seedling["age_hours"])
+        stage=phase_for_age(species_id,age/24)
+        height,canopy=dimension_targets(species_id,age/24)
         cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,age_hours,
-            seeded_at,seedling_age_hours,stage,health,water,nutrients,root_volume_l)
-            VALUES(?,?,?,?,?,?,?,'seedling',?,?,?,?)""",
-            (species_id,destination_pot_id,now,now,0.0,seedling["sown_at"],seedling["age_hours"],
-             seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"]))
+            seeded_at,seedling_age_hours,stage,health,water,nutrients,root_volume_l,height_cm,canopy_cm)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (species_id,destination_pot_id,now,now,age,seedling["sown_at"],seedling["age_hours"],stage,
+             seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"],height,canopy))
         plant_id=cur.lastrowid
+        hybrid_info={}
+        if seedling["hybrid_seed_id"] is not None:
+            hybrid=c.execute("SELECT * FROM hybrid_seeds WHERE id=?",(seedling["hybrid_seed_id"],)).fetchone()
+            hybrid_info=breeding.link_hybrid_plant(c,hybrid,plant_id)
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(plant_id,destination_pot_id))
         advice=rotation_advice(c,destination_pot_id,species_id)
         if advice["risk"]=="high":
@@ -1048,7 +1452,7 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
         return {"ok":True,"seedling_id":seedling_id,"plant_id":plant_id,
             "species":sp["name"],"age_days":round(float(seedling["age_hours"])/24,2),
             "health":round(float(seedling["health"]),2),"destination_pot_id":destination_pot_id,
-            "rotation":advice}
+            "rotation":advice,"inherited_age_hours":age,"stage":stage,"height_cm":height,"canopy_cm":canopy,**hybrid_info}
 
 
 @mcp.tool()
@@ -1105,50 +1509,42 @@ def get_seedling_history(tray_id: int) -> dict:
 def get_propagation_status(plant_id: int) -> dict:
     """查看母株繁殖评分、繁殖方式和冷却剩余时间。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p:
             return {"ok":False,"error":"植物不存在"}
-        sp=SPECIES[p["species_id"]]
-        score=mother_plant_score(p)
-        remaining=cooldown_remaining(p["last_propagated_at"])
-        method=sp["propagation"]
-        supported=method in ("cutting","bulb","corm","tuber")
-        return {"ok":True,"plant_id":plant_id,"species":sp["name"],"propagation_method":method,
-                "mother_score":score,"required_score":MIN_MOTHER_SCORE,
-                "eligible":bool(p["alive"] and supported and score>=MIN_MOTHER_SCORE and remaining==0),
-                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,
-                "cooldown_remaining_seconds":remaining,
-                "propagation_count":p["propagation_count"]}
+        now=now_utc()
+        simulate_plant(c,p,now)
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        return reproduction.status(c,p,now)
 
 @mcp.tool()
 def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
-    """用高品质母株繁殖一株同品种后代。母株评分至少95分，成功后进入90天冷却。"""
+    """母株首次进入花苞期后解锁，存活且非休眠、评分至少92才可繁殖。成功后按品种进入冷却。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
         if not mother:
             return {"ok":False,"error":"母株不存在"}
-        simulate_plant(c,mother)
+        timestamp=now_utc()
+        simulate_plant(c,mother,timestamp)
         mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
-        if not mother["alive"]:
-            return {"ok":False,"error":"母株已死亡，不能繁殖"}
+        eligibility=reproduction.status(c,mother,timestamp)
+        if not eligibility["eligible"]:
+            return {**eligibility,"ok":False,"error":"；".join(eligibility["unmet_conditions"])}
         sp=SPECIES[mother["species_id"]]
-        method=sp["propagation"]
-        if method not in ("cutting","bulb","corm","tuber"):
-            return {"ok":False,"error":"该品种当前设定为播种繁殖，尚未开放营养繁殖"}
-        score=mother_plant_score(mother)
-        if score < MIN_MOTHER_SCORE:
-            return {"ok":False,"error":"母株评分不足95分，暂不能繁殖","mother_score":score,"required_score":MIN_MOTHER_SCORE}
-        remaining=cooldown_remaining(mother["last_propagated_at"])
-        if remaining>0:
-            return {"ok":False,"error":"母株仍在繁殖冷却期","cooldown_remaining_seconds":remaining}
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(destination_pot_id,)).fetchone()
+        days=eligibility["cooldown_days"]
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(destination_pot_id,)).fetchone()
         if not pot:
             return {"ok":False,"error":"目标花盆不存在"}
+        error = loads.planting_error(c,destination_pot_id)
+        if error:
+            return error
         used,count=_pot_root_space(c,destination_pot_id)
         root_space=sp["root_volume_l"]*.7
         if float(pot["soil_l"])+1e-9 < used+root_space:
             return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，后代需要{root_space:.2f}L"}
-        now=now_utc().isoformat()
+        now=timestamp.isoformat()
         cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,stage,health,water,nutrients,root_volume_l)
                          VALUES(?,?,?,?,?,?,?,?,?)""",
                       (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0,sp["root_volume_l"]))
@@ -1160,19 +1556,20 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
                       (child_id,sp["name"],*genes(c,mother_plant_id),mother_plant_id))
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(child_id,destination_pot_id))
         # Successful propagation costs the mother a little condition and starts a long recovery period.
-        c.execute("UPDATE plants SET last_propagated_at=?,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
+        c.execute("UPDATE plants SET last_propagated_at=?,propagation_unlocked=1,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
                   (now,mother_plant_id))
         c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
-                  (now,mother_plant_id,"propagation",f"繁殖成功，后代植株 #{child_id}；母株进入{PROPAGATION_COOLDOWN_DAYS}天冷却期"))
+                  (now,mother_plant_id,"propagation",f"繁殖成功，后代植株 #{child_id}；母株进入{days}天冷却期"))
         return {"ok":True,"mother_plant_id":mother_plant_id,"offspring_plant_id":child_id,
-                "species":sp["name"],"method":method,"mother_score":score,
-                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,"next_available_at":(now_utc()+__import__("datetime").timedelta(days=PROPAGATION_COOLDOWN_DAYS)).isoformat()}
+                "species":sp["name"],"method":eligibility["propagation_method"],"mother_score":eligibility["mother_score"],
+                "cooldown_days":days,"next_available_at":(timestamp+timedelta(days=days)).isoformat()}
 
 @mcp.tool()
 def water_plant(plant_id: int, amount_ml: float) -> dict:
-    """浇水；水免费，但不能无限提高土壤水分。"""
-    if amount_ml<=0: return {"ok":False,"error":"浇水量必须大于零"}
+    """免费手动给一株植物浇水，指定毫升数，不消耗浇水壶耐久。"""
+    if not math.isfinite(amount_ml) or amount_ml<=0: return {"ok":False,"error":"浇水量必须是大于零的有限数值"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p: return {"ok":False,"error":"植物不存在"}
         simulate_plant(c,p)
@@ -1181,6 +1578,64 @@ def water_plant(plant_id: int, amount_ml: float) -> dict:
         value=min(100,float(p["water"])+amount_ml*irrigation.WATER_PER_ML)
         c.execute("UPDATE plants SET water=? WHERE id=?",(value,plant_id))
         return {"ok":True,"plant_id":plant_id,"water":round(value,2)}
+
+
+@mcp.tool()
+def water_with_can(target_pct: float = 75, pot_id: int | None = None) -> dict:
+    """用长嘴浇水壶自动补到目标湿度 0–100%，默认 75%。传 pot_id 只浇一盆，省略则浇全阳台。每盆只扣 1 点耐久。"""
+    if not math.isfinite(target_pct) or not 0 <= target_pct <= 100:
+        return {"ok": False, "error": "目标湿度须在 0～100%"}
+    capacity = ITEMS["watering_can"]["durability"]
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if pot_id is not None and (pot_id <= 0 or not c.execute("SELECT 1 FROM pots WHERE id=? AND stored=0", (pot_id,)).fetchone()):
+            return {"ok": False, "error": "花盆不存在"}
+        stock = c.execute("SELECT quantity FROM inventory WHERE item_id='watering_can'").fetchone()
+        cans = int(stock["quantity"]) if stock else 0
+        state = c.execute("SELECT durability FROM watering_can_state WHERE id=1").fetchone()
+        durability = (state["durability"] if state else capacity) if cans else 0
+        advance_garden(c, now_utc())
+        plants = c.execute(
+            "SELECT p.id,p.pot_id,p.water,b.capacity_l FROM plants p JOIN pots b ON b.id=p.pot_id "
+            "WHERE p.alive=1 AND p.uprooted=0 AND p.pot_id>0 "
+            "AND (? IS NULL OR p.pot_id=?) ORDER BY p.pot_id,p.id", (pot_id, pot_id),
+        ).fetchall()
+        by_pot = {}
+        for plant in plants:
+            if plant["water"] < target_pct:
+                by_pot.setdefault(plant["pot_id"], []).append(plant)
+        if by_pot and cans == 0:
+            return {"ok": False, "error": "没有可用的长嘴浇水壶，请先购买"}
+
+        available = durability + capacity * (cans - 1) if cans else 0
+        watered, pots_watered, skipped, pot_water = [], [], [], []
+        for index, (pid, rows) in enumerate(by_pot.items()):
+            if index >= available:
+                skipped.append(pid)
+                continue
+            pots_watered.append(pid)
+            inputs = []
+            for plant in rows:
+                amount = (target_pct - plant["water"]) / irrigation.WATER_PER_ML
+                c.execute("UPDATE plants SET water=? WHERE id=?", (target_pct, plant["id"]))
+                watered.append({"plant_id": plant["id"], "pot_id": pid, "water": target_pct,
+                                "amount_ml": round(amount, 2)})
+                inputs.append(amount)
+            pot_water.append({"pot_id": pid, "amount_ml": round(max(inputs)*max(1, rows[0]["capacity_l"]/2), 2)})
+        spent = len(pots_watered)
+        broken = 0
+        if spent:
+            if spent >= durability:
+                broken = 1 + (spent - durability) // capacity
+            cans -= broken
+            remaining = available - spent
+            durability = remaining - capacity * (cans - 1) if cans else 0
+            c.execute("UPDATE inventory SET quantity=quantity-? WHERE item_id='watering_can'", (broken,))
+            c.execute("INSERT INTO watering_can_state VALUES(1,?) ON CONFLICT(id) "
+                      "DO UPDATE SET durability=excluded.durability", (durability if cans else capacity,))
+        return {"ok": True, "target_pct": target_pct, "watered": watered, "pots_watered": pots_watered, "pot_water": pot_water,
+                "durability_spent": spent, "durability": durability, "cans_left": cans,
+                "broken_cans": broken, "skipped_pot_ids": skipped}
 
 @mcp.tool()
 def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutrient_balanced") -> dict:
@@ -1196,7 +1651,7 @@ def apply_nutrient(plant_id: int, amount_ml: float, nutrient_item_id: str="nutri
         inv=c.execute("SELECT quantity FROM inventory WHERE item_id=?",(nutrient_item_id,)).fetchone()
         available=(inv["quantity"] if inv else 0)*100
         if available<amount_ml: return {"ok":False,"error":"对应营养液库存不足"}
-        pot=c.execute("SELECT soil_batch_id FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
+        pot=c.execute("SELECT soil_batch_id FROM pots WHERE id=? AND stored=0",(p["pot_id"],)).fetchone()
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot and pot["soil_batch_id"] else None
         dose=amount_ml/100.0
         n,pv,k,plant_gain=(2.8,1.8,2.6,.12) if nutrient_item_id=="nutrient_balanced" else (1.2,3.2,3.8,.10)
@@ -1226,7 +1681,7 @@ def flush_soil(pot_id: int, water_l: float) -> dict:
     """用清水淋洗花盆降低盐分，同时少量淋失氮钾；排水差时效果较弱。"""
     if water_l<=0: return {"ok":False,"error":"淋洗水量必须大于零"}
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         if not pot["soil_batch_id"]: return {"ok":False,"error":"花盆没有土壤批次"}
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone()
@@ -1249,7 +1704,7 @@ def flush_soil(pot_id: int, water_l: float) -> dict:
 def replace_soil(pot_id: int) -> dict:
     """清理空花盆中的旧土壤批次；有植物时必须先拔除，旧土不返还库存。"""
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         plant_count=c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND uprooted=0",(pot_id,)).fetchone()["n"]
         if plant_count: return {"ok":False,"error":"花盆仍有植物；请先逐株拔除，不能清空仍在生长的根区"}
@@ -1271,6 +1726,14 @@ def inspect_plant(plant_id: int) -> dict:
         simulate_plant(c,p)
         result=dict(c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone())
         result["color"]=discovery.public_color(c,plant_id)
+        result["sterile"]=breeding.sterile(c,plant_id)
+        result["registered_cultivar"]=pro_breeding.plant_info(c,plant_id) if result["sterile"] and discovery.has_bloom(c,plant_id) else None
+        result["breeding"]=breeding.provenance(c,plant_id)
+        result["seed_pods"]=breeding.status(c,now_utc(),plant_id)["pods"]
+        result["warnings"]=plant_warnings(c,result,now_utc())
+        result["support"]=care.support_status(c,plant_id).get("support")
+        label=c.execute("SELECT label FROM garden_labels WHERE target='plant' AND target_id=?", (plant_id,)).fetchone()
+        result["label"]=label[0] if label else None
         result["bee_wish"]=bees.wish_status(c,plant_id)
         result["growth_feedback"]=growth_snapshot(c,result,result["color"],now_utc())
         result["lifespan_days"]=LIFESPANS.get(result["species_id"])
@@ -1348,8 +1811,10 @@ def get_dried_flower_album(limit: int = 100) -> list[dict]:
     limit=max(1,min(500,int(limit)))
     with connect() as c:
         rows=c.execute("""SELECT d.id AS dried_flower_id,d.flower_id,d.preserved_at,
-            d.dedication,d.image_url,f.plant_id,f.species_id,f.harvested_at,f.score
+            d.dedication,d.image_url,f.plant_id,f.species_id,f.harvested_at,f.score,
+            g.source_garden,g.sender_garden,g.transfer_kind
             FROM dried_flowers d JOIN flowers f ON f.id=d.flower_id
+            LEFT JOIN received_flower_origins g ON g.plant_id=f.plant_id
             ORDER BY d.preserved_at DESC,d.id DESC LIMIT ?""",(limit,)).fetchall()
         return [dict(row) for row in rows]
 
@@ -1384,13 +1849,19 @@ def harvest_flowers(plant_id: int, flower_count: int=1) -> dict:
             c.execute("INSERT INTO flowers(plant_id,species_id,harvested_at,score) VALUES(?,?,?,?)",
                       (plant_id,p["species_id"],now_utc().isoformat(),score))
             flower_ids.append(c.execute("SELECT last_insert_rowid()").fetchone()[0])
-        c.execute("UPDATE plants SET flower_count=flower_count-? WHERE id=?",(flower_count,plant_id))
-        return {"ok":True,"flower_ids":flower_ids,"plant_id":plant_id,"flowers_harvested":flower_count,"individual_scores":scores}
+        from .lifecycle import FINAL_BLOOM_HARVESTED, is_final_bloom
+        last_harvest=flower_count==p["flower_count"] and is_final_bloom(p)
+        c.execute("""UPDATE plants SET flower_count=flower_count-?,
+                     final_bloom_harvested=MAX(final_bloom_harvested,?) WHERE id=?""",
+                  (flower_count,int(last_harvest),plant_id))
+        return {"ok":True,"flower_ids":flower_ids,"plant_id":plant_id,"flowers_harvested":flower_count,
+                "individual_scores":scores,**({"final_bloom_note":FINAL_BLOOM_HARVESTED} if last_harvest else {})}
 
 @mcp.tool()
 def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
     """清理死亡植株，或使用 confirm=True 主动拔除存活植株；操作不可逆，损耗部分土壤，保留同盆其他植株。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p:
             return {"ok":False,"error":"植物不存在"}
@@ -1401,10 +1872,11 @@ def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
         was_alive=bool(p["alive"])
         if was_alive and not confirm:
             return {"ok":False,"confirmation_required":True,"error":"植株仍然存活，拔除不可逆；确认后请传入 confirm=True"}
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(p["pot_id"],)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(p["pot_id"],)).fetchone()
         lost=min(float(pot["soil_l"]),max(.05,float(pot["soil_l"])*.12))
         remaining=max(0,float(pot["soil_l"])-lost)
         c.execute("UPDATE plants SET uprooted=1, alive=0 WHERE id=?",(plant_id,))
+        breeding.mother_lost(c,plant_id,now_utc())
         other=c.execute("SELECT id FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0 ORDER BY id LIMIT 1",
                          (p["pot_id"],plant_id)).fetchone()
         c.execute("UPDATE pots SET occupied_by=?,soil_l=? WHERE id=?",
@@ -1422,9 +1894,55 @@ def uproot_plant(plant_id: int, confirm: bool = False) -> dict:
                 "pot_released":other is None,"remaining_plants":int(c.execute("SELECT COUNT(*) n FROM plants WHERE pot_id=? AND id<>? AND alive=1 AND uprooted=0",(p["pot_id"],plant_id)).fetchone()["n"]),"history_preserved":True,"was_alive":was_alive}
 
 @mcp.tool()
+def get_gardener_festival() -> dict:
+    """查看园丁节的花历日期、剩余时间与优惠。每月18日零点开始，21日零点结束。"""
+    return {"ok":True,**festival.status(now_utc())}
+
+@mcp.tool()
 def get_bouquet_catalog() -> list[dict]:
     """查看可制作的花束款式、花材要求和描述。"""
-    return [{"recipe_id": key, **value} for key, value in BOUQUETS.items()]
+    now=now_utc()
+    return [{"recipe_id":key, **value, "base_packaging_cost":value["packaging_cost"],
+             "packaging_cost":festival.price(value["packaging_cost"],festival.PACKAGING_FACTOR,now)}
+            for key,value in BOUQUETS.items()]
+
+@mcp.tool()
+def quote_fresh_flower(flower_id: int) -> dict:
+    """预览单枝鲜花直售收入。按该物种当前行情七折，再按鲜度及杂交溢价结算。"""
+    with connect() as c:
+        return _fresh_flower_quote(c,flower_id,now_utc())
+
+FRESH_FLOWER_SALE_FACTOR = 0.70
+
+
+def _fresh_flower_quote(c,flower_id,now):
+    row=c.execute("SELECT * FROM flowers WHERE id=? AND status='inventory'",(flower_id,)).fetchone()
+    if not row or (flower:=fresh(row,now))["score"]<=0:
+        return {"ok":False,"error":"鲜花不存在、已被使用或已经枯萎"}
+    species=row["species_id"]
+    multiplier=breeding.flower_multiplier(c,row)
+    current_price=market_price(species,c)
+    value=round(current_price*FRESH_FLOWER_SALE_FACTOR*flower["score"]/100*multiplier,2)
+    return {"ok":True,"flower_id":flower_id,"species_id":species,
+            "market_price":current_price,"direct_sale_factor":FRESH_FLOWER_SALE_FACTOR,
+            "breeding_multiplier":multiplier,"estimated_revenue":value}
+
+@mcp.tool()
+def sell_fresh_flower(flower_id: int) -> dict:
+    """免包装直售一枝库存鲜花，即时到账。按原物种行情七折结算并计入销量。"""
+    from .engine import record_local_sale
+    now=now_utc()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        quote=_fresh_flower_quote(c,flower_id,now)
+        if not quote["ok"]:
+            return quote
+        c.execute("UPDATE flowers SET status='sold' WHERE id=?",(flower_id,))
+        record_local_sale(c,"flower:"+quote["species_id"],1,now)
+        amount=quote["estimated_revenue"]
+        new_balance=ledger(c,"sale",f"出售鲜花 #{flower_id}",amount)
+        return {**quote,"revenue":amount,"balance":new_balance,"receipt":{
+            "title":"鲜花已售出","coins_delta":amount,"balance":new_balance,"flowers_delta":-1}}
 
 @mcp.tool()
 def make_bouquet(flower_ids: list[int], recipe_id: str = "florist_mix") -> dict:
@@ -1456,12 +1974,21 @@ def _assemble(flower_ids, recipe_id, commit):
         rows = [fresh(r,now) for r in rows]
         if any(r["score"]<=0 for r in rows):
             return dict(ok=False,error="花材已枯萎")
-        prices = {key:market_price(key,c) for key in {r["species_id"] for r in rows}}
+        from .engine import market_quote
+        offsets={}
+        prices=[]
+        for row in rows:
+            key=row["species_id"]
+            count=offsets.get(key,0)
+            prices.append(market_quote("flower:"+key,SPECIES[key]["base_flower_price"],conn=c,offset=count)
+                          * breeding.flower_multiplier(c,row))
+            offsets[key]=count+1
         colors = [genes(c,r["plant_id"])[0] for r in rows] if recipe["colors"] else []
-        quote = bouquet_quote(rows, recipe, prices, colors)
+        quote = bouquet_quote(rows, recipe, {}, colors, stem_prices=prices)
         if not quote["ok"]:
             return quote
-        cost = quote["packaging_cost"]
+        cost = festival.price(quote["packaging_cost"],festival.PACKAGING_FACTOR,now)
+        quote.update(packaging_cost=cost,after_packaging=round(quote["actual_price"]-cost,2))
         quote.update(recipe_id=recipe_id, recipe_name=recipe["name"], flower_count=len(rows),
                      affordable=balance(c)>=cost)
         if not commit:
@@ -1479,6 +2006,17 @@ def _assemble(flower_ids, recipe_id, commit):
         return dict(quote, bouquet_id=bid)
 
 @mcp.tool()
+def quote_bouquet_sale(bouquet_id:int)->dict:
+    """按当前市场预估寄售收益。成交时按供需、花束鲜度和包装重新结算。"""
+    with connect() as c:
+        row=c.execute("SELECT * FROM bouquets WHERE id=? AND status='inventory'",(bouquet_id,)).fetchone()
+        if not row or not warehouse.grade(row,now_utc()):
+            return {"ok":False,"error":"没有可寄售的花束"}
+        value=warehouse.bouquet_market_value(c,row)*warehouse.grade(row,now_utc())/row["score"]
+        return {"ok":True,"estimated_revenue":round(value,2)}
+
+
+@mcp.tool()
 def sell_bouquet(bouquet_id: int) -> dict:
     """寄售鲜花束，随机1至3天后成交。用 get_warehouse 查询和结算。"""
     with connect() as c:
@@ -1489,14 +2027,57 @@ def sell_bouquet(bouquet_id: int) -> dict:
         return warehouse.consign(c,bouquet_id,now)
 
 @mcp.tool()
-def get_transactions(limit: int=20) -> list[dict]:
-    """查看最近经营流水。"""
+def get_transactions(limit: int=20, sales_only: bool=False, before_id: int | None=None,
+                     direction: str="all") -> list[dict] | dict:
+    """查看所有资金变动。direction 可选 all、income、expense 或 sales，按记录 ID 向前翻页。"""
+    if direction not in {"all","income","expense","sales"}:
+        return {"ok":False,"error":"请选择全部、收入、支出或出售"}
     limit=max(1,min(100,limit))
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         warehouse.settle(c,now_utc(),ledger)
-        return [dict(x) for x in c.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT ?",(limit,))]
+        return [dict(x) for x in c.execute("""SELECT * FROM transactions
+            WHERE (? IS NULL OR id<?)
+              AND (?<>'income' OR amount>0) AND (?<>'expense' OR amount<0)
+              AND (NOT ? OR (amount>0 AND kind IN ('sale','fungus_sale','honey_sale','seed_sale')))
+            ORDER BY id DESC LIMIT ?""",(before_id,before_id,direction,direction,sales_only or direction=="sales",limit))]
 
+
+
+def expansion_overview(conn):
+    settings = balcony_settings(conn)
+    purchased = expansion.status(conn)
+    return {**purchased, "floor_area_m2":settings["floor_area_m2"], "load_limit_kg":settings["load_limit_kg"]}
+
+
+@mcp.tool()
+def get_balcony_expansion() -> dict:
+    """查看本阳台的永久外围扩容、售价、购买条件、总使用面积与承重。"""
+    with connect() as c:
+        return {"ok":True, **expansion_overview(c)}
+
+
+@mcp.tool()
+def buy_balcony_expansion(tier: int) -> dict:
+    """一次性购买永久阳台扩容。tier=1 或 2，必须依次购买。无需租金，不退款。"""
+    if type(tier) is not int or tier not in (1, 2):
+        return {"ok":False, "error":"请选择第一层或第二层扩容"}
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        selected = expansion.status(c)["tiers"][tier - 1]
+        if selected["state"] == "owned":
+            return {"ok":False, "error":"已购买这一层扩容"}
+        if selected["state"] == "locked":
+            return {"ok":False, "error":"请先购买阳台外围第一层"}
+        now = now_utc()
+        price = festival.price(selected["price"],festival.SHOP_FACTOR,now)
+        if balance(c) < price:
+            return {"ok":False, "error":"花币不足", "required":price, "balance":balance(c)}
+        # Complete elapsed cultivation using the previous layout before changing the boundary.
+        fungi.advance(c, now)
+        c.execute("INSERT INTO balcony_expansions VALUES (?,?)", (tier, now.isoformat()))
+        remaining = ledger(c, "purchase", f'购买{selected["name"]}', -price)
+        return {"ok":True, "cost":price, "balance":remaining, **expansion_overview(c)}
 
 
 @mcp.tool()
@@ -1513,17 +2094,20 @@ def lease_flowerhouse(tier: str) -> dict:
         return {"ok":False,"error":"可选 small、medium、greenhouse"}
     spec=FLOWERHOUSE_TIERS[tier]
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         accrue_facility_rent(c)
         existing=c.execute("SELECT * FROM facility_lease WHERE id=1").fetchone()
-        if existing:
-            return {"ok":False,"error":"已有花房租约；暂不支持重复租赁或直接换档"}
+        if existing and (existing["active"] or existing["rent_due"] > 0):
+            return {"ok":False,"error":"已有花房租约，或仍有欠租需要结清"}
         if balance(c)<spec["setup_fee"]:
             return {"ok":False,"error":"花币不足以支付花房启用费",
                     "required":spec["setup_fee"],"balance":balance(c)}
         now=now_utc().isoformat()
+        real_now=facilities.real_clock().isoformat()
         ledger(c,"facility_setup",f"租赁{spec['name']}启用费", -spec["setup_fee"])
-        c.execute("""INSERT INTO facility_lease(id,tier,active,started_at,last_accrued_at,rent_due)
-                     VALUES(1,?,1,?,?,0)""",(tier,now,now))
+        c.execute("""INSERT OR REPLACE INTO facility_lease
+            (id,tier,active,started_at,last_accrued_at,rent_due,real_checkpoint,game_checkpoint)
+            VALUES(1,?,1,?,?,0,?,?)""",(tier,now,now,real_now,now))
         return {"ok":True,"facility":spec["name"],"setup_fee":spec["setup_fee"],
                 "rent_per_day":spec["rent_per_day"],"extra_area_m2":spec["extra_area_m2"],
                 "extra_load_kg":spec["extra_load_kg"],"rent_due":0}
@@ -1531,7 +2115,10 @@ def lease_flowerhouse(tier: str) -> dict:
 @mcp.tool()
 def pay_facility_rent(amount: float=None) -> dict:
     """偿还已累计花房租金；可部分支付，不足余额不会导致自动破产。"""
+    if amount is not None and (not math.isfinite(amount) or amount <= 0):
+        return {"ok":False,"error":"支付金额必须为有限正数"}
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         accrue_facility_rent(c)
         lease=c.execute("SELECT * FROM facility_lease WHERE id=1").fetchone()
         if not lease:
@@ -1542,12 +2129,14 @@ def pay_facility_rent(amount: float=None) -> dict:
         requested=due if amount is None else min(due,max(0,float(amount)))
         if requested<=0:
             return {"ok":False,"error":"支付金额必须大于零"}
-        paid=min(requested,balance(c))
+        paid=math.floor(min(requested,balance(c))*100+1e-8)/100
         if paid<=0:
             return {"ok":False,"error":"花币余额不足","rent_due":due,"balance":balance(c)}
         ledger(c,"rent_payment","支付花房租金", -paid)
         remaining=round(due-paid,2)
-        c.execute("UPDATE facility_lease SET rent_due=? WHERE id=1",(remaining,))
+        debt_at, intervals=facilities.oldest_after_payment(lease,paid,remaining)
+        c.execute("""UPDATE facility_lease SET rent_due=?,debt_at=?,rent_intervals=?,
+            rent_fraction=CASE WHEN ?=0 THEN 0 ELSE rent_fraction END WHERE id=1""",(remaining,debt_at,intervals,remaining))
         return {"ok":True,"paid":paid,"rent_due":remaining,"balance":balance(c)}
 
 @mcp.tool()
@@ -1571,11 +2160,25 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         position=bees.hive_position(c)
+        facility=facility_status(c)
+        permanent = expansion.status(c)
+        active_lease = bool(facility.get("active"))
+        extra_area = permanent["extra_area_m2"] + (facility.get("extra_area_m2",0) if active_lease else 0)
+        extra_load = permanent["extra_load_kg"] + (facility.get("extra_load_kg",0) if active_lease else 0)
+        side=math.sqrt((floor_area_m2+extra_area)*10000)
+        if c.execute("SELECT 1 FROM fungus_boxes WHERE x+?>? OR y+?>?",(fungi.WIDTH_CM,side,fungi.WIDTH_CM,side)).fetchone():
+            return {"ok":False,"error":"缩小后的阳台无法容纳现有菌菇培养箱"}
+        if loads.status(c)["used_kg"] > load_limit_kg+extra_load:
+            return {"ok":False,"error":"承重低于现有花盆和菌菇培养箱总量"}
+        for x, y, footprint, height in c.execute(
+            "SELECT x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0 AND stored=0"
+        ):
+            if max(x,y) + math.sqrt(footprint) > side or (height and height > height_m*100 - 25):
+                return {"ok":False,"error":"缩小后的阳台无法容纳现有花盆"}
         if position:
-            extra=facility_status(c).get("extra_area_m2",0) if facility_status(c).get("active") else 0
-            side=math.sqrt((floor_area_m2+extra)*10000)
             if any(v+bees.HIVE_WIDTH_CM>side for v in position):
                 return {"ok":False,"error":"缩小后的阳台无法容纳现有蜂箱，请先移动蜂箱"}
+        fungi.advance(c,now_utc())
         c.execute("""UPDATE garden_settings SET orientation=?,shade_factor=?,ventilation=?,
             rain_exposure=?,floor_area_m2=?,height_m=?,load_limit_kg=? WHERE id=1""",
             (orientation,shade_factor,ventilation,rain_exposure,floor_area_m2,height_m,load_limit_kg))
@@ -1585,10 +2188,18 @@ def configure_balcony(orientation: str="south", shade_factor: float=0.15,
 def get_soil_status(pot_id: int) -> dict:
     """查看土壤体积、NPK、pH、盐分、轮作历史及当前植物适配度。"""
     with connect() as c:
-        pot=c.execute("SELECT * FROM pots WHERE id=?",(pot_id,)).fetchone()
+        pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone()
         if not pot: return {"ok":False,"error":"花盆不存在"}
         history=[dict(x) for x in c.execute("SELECT * FROM soil_history WHERE pot_id=? ORDER BY id DESC LIMIT 20",(pot_id,))]
         batch=c.execute("SELECT * FROM soil_batches WHERE id=?",(pot["soil_batch_id"],)).fetchone() if pot["soil_batch_id"] else None
+        if batch:
+            now=now_utc()
+            advance_garden(c,now)
+            updated=care.pot_soil(c,pot_id)
+            batch=dict(updated)
+            care.release_feed(c,batch,now)
+            c.execute("UPDATE soil_batches SET nitrogen=?,phosphorus=?,potassium=? WHERE id=?",
+                      (batch["nitrogen"],batch["phosphorus"],batch["potassium"],batch["id"]))
         data=dict(batch) if batch else None
         plants=c.execute("SELECT id,species_id,alive FROM plants WHERE pot_id=? AND uprooted=0 ORDER BY id",(pot_id,)).fetchall()
         suitability=[{"plant_id":p["id"],"species_id":p["species_id"],
@@ -1601,7 +2212,8 @@ def get_soil_status(pot_id: int) -> dict:
                 "root_space_remaining_l":round(max(0,float(pot["soil_l"])-used),2),
                 "soil_batch":data,"condition_score":soil_condition(batch) if batch else None,
                 "plant_soil_suitability":(suitability[0]["suitability"] if suitability else None),
-                "plant_soil_suitabilities":suitability,"history":history}
+                "plant_soil_suitabilities":suitability,"history":history,
+                "slow_feed":care.feed_status(c,pot["soil_batch_id"])}
 
 @mcp.tool()
 def check_crop_rotation(pot_id: int, species_id: str) -> dict:
@@ -1609,7 +2221,7 @@ def check_crop_rotation(pot_id: int, species_id: str) -> dict:
     if species_id not in SPECIES:
         return {"ok":False,"error":"未知品种"}
     with connect() as c:
-        if not c.execute("SELECT id FROM pots WHERE id=?",(pot_id,)).fetchone():
+        if not c.execute("SELECT id FROM pots WHERE id=? AND stored=0",(pot_id,)).fetchone():
             return {"ok":False,"error":"花盆不存在"}
         return {"ok":True,**rotation_advice(c,pot_id,species_id)}
 
@@ -1732,8 +2344,8 @@ def diagnose_plant(plant_id: int) -> dict:
     issues=result.get("active_issues",[])
     if not issues:
         return {"ok":True,"plant_id":plant_id,"diagnosis":"未发现活动病虫害",
-                "health":result["health"],"message":"继续观察叶片正反面、嫩梢、花苞和盆土。"}
-    return {"ok":True,"plant_id":plant_id,"diagnosis":"发现病虫害","issues":issues,
+                "health":result["health"],"warnings":result["warnings"],"message":"继续观察叶片正反面、嫩梢、花苞和盆土。"}
+    return {"ok":True,"plant_id":plant_id,"diagnosis":"发现病虫害","issues":issues,"warnings":result["warnings"],
             "message":"按诊断结果选择对应药剂；先隔离患株，按商品标签使用并观察复查。"}
 
 
@@ -1830,34 +2442,55 @@ def _sketch_table(c):
     c.execute("""CREATE TABLE IF NOT EXISTS garden_sketches (
         id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
         svg TEXT NOT NULL, note TEXT NOT NULL, plant_id INTEGER REFERENCES plants(id),
-        created_at TEXT NOT NULL)""")
+        created_at TEXT NOT NULL, album INTEGER NOT NULL DEFAULT 1)""")
+    if "album" not in {row["name"] for row in c.execute("PRAGMA table_info(garden_sketches)")}:
+        c.execute("ALTER TABLE garden_sketches ADD COLUMN album INTEGER NOT NULL DEFAULT 1")
+
+
+def _album_numbers(c):
+    return [1, *(row[0] for row in c.execute("SELECT id FROM sketch_albums ORDER BY id"))]
 
 @mcp.tool()
-def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | None=None) -> dict:
-    """保存自己绘制的静态SVG花园写生。每幅16KB，最多100幅，可关联植株。"""
+def upload_garden_sketch(title: str, svg: str, note: str="", plant_id: int | None=None, fungus_box_id: int | None=None) -> dict:
+    """保存自己绘制的静态SVG花园写生。每幅16KB，可关联植株；从第一本有空位的画册开始填。"""
     try:
         clean = _safe_sketch(svg)
     except (ValueError, SyntaxError) as exc:
         return {"ok":False,"error":str(exc)}
-    if len(clean.encode("utf-8"))>16384 or not title.strip() or len(title)>80 or len(note)>500:
-        return {"ok":False,"error":"标题1至80字，寄语最多500字，SVG最多16KB"}
+    return store_sketch(title, note, plant_id, fungus_box_id, clean=clean)
+
+
+def store_sketch(title, note="", plant_id=None, fungus_box_id=None, *, clean="", image_data=None):
+    if len(clean.encode("utf-8")) > 16384 or not isinstance(title, str) or not isinstance(note, str) or not title.strip() or len(title)>80 or len(note)>500:
+        return {"ok":False,"error":"标题1至80字，题记最多500字"}
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         _sketch_table(c)
         if plant_id is not None and not c.execute("SELECT id FROM plants WHERE id=?",(plant_id,)).fetchone():
             return {"ok":False,"error":"植株不存在"}
-        if c.execute("SELECT COUNT(*) FROM garden_sketches").fetchone()[0]>=100:
-            return {"ok":False,"error":"画册已满，请先删除旧画"}
-        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at) VALUES(?,?,?,?,?)",
-                      (title.strip(),clean,note,plant_id,now_utc().isoformat()))
-        return {"ok":True,"sketch_id":cur.lastrowid}
+        fungus_species = None
+        if fungus_box_id is not None:
+            bag = fungi.last_bag(c,fungus_box_id)
+            if not bag or plant_id is not None:
+                return {"ok":False,"error":"请选择有菌包的培养箱，或单独关联植株"}
+            fungus_species = bag["species"]
+        counts = dict(c.execute("SELECT album,count(*) FROM garden_sketches GROUP BY album"))
+        album = next((number for number in _album_numbers(c) if counts.get(number, 0)<100), None)
+        if album is None:
+            return {"ok":False,"error":"画册已满，可购买额外画册或删除旧画"}
+        cur=c.execute("INSERT INTO garden_sketches(title,svg,note,plant_id,created_at,album,fungus_species,image_data) VALUES(?,?,?,?,?,?,?,?)",
+                      (title.strip(),clean,note,plant_id,now_utc().isoformat(),album,fungus_species,image_data))
+        return {"ok":True,"sketch_id":cur.lastrowid,"album":album,"position":counts.get(album,0)+1}
 
 @mcp.tool()
 def list_garden_sketches() -> dict:
     """查看写生画册目录，不返回SVG正文。"""
     with connect() as c:
         _sketch_table(c)
-        return {"ok":True,"sketches":[dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at FROM garden_sketches ORDER BY id DESC")]}
+        rows = [dict(r) for r in c.execute("SELECT id,title,note,plant_id,created_at,album,fungus_species, CASE WHEN image_data IS NULL THEN 'image/svg+xml' ELSE 'image/webp' END AS mime_type FROM garden_sketches ORDER BY id DESC")]
+        albums = [{"album": number, "capacity": 100, "used": sum(row["album"]==number for row in rows)}
+                  for number in _album_numbers(c)]
+        return {"ok":True,"sketches":rows,"albums":albums}
 
 @mcp.tool()
 def get_garden_sketch(sketch_id: int) -> dict:
@@ -1865,7 +2498,9 @@ def get_garden_sketch(sketch_id: int) -> dict:
     with connect() as c:
         _sketch_table(c)
         row=c.execute("SELECT * FROM garden_sketches WHERE id=?",(sketch_id,)).fetchone()
-        return {"ok":True,"mime_type":"image/svg+xml",**dict(row)} if row else {"ok":False,"error":"画作不存在"}
+        if not row:
+            return {"ok":False,"error":"画作不存在"}
+        return {"ok":True, **gallery.art_content(dict(row))}
 
 @mcp.tool()
 def delete_garden_sketch(sketch_id: int, confirm: bool=False) -> dict:
@@ -1876,6 +2511,39 @@ def delete_garden_sketch(sketch_id: int, confirm: bool=False) -> dict:
         _sketch_table(c)
         cur=c.execute("DELETE FROM garden_sketches WHERE id=?",(sketch_id,))
         return {"ok":bool(cur.rowcount),"sketch_id":sketch_id}
+
+
+@mcp.tool()
+def list_sketch_frames() -> dict:
+    """查看本阳台所有写生画框，包括空框、已装裱的画和剩余购买数量。"""
+    with connect() as c:
+        frames = gallery.frames(c)
+        return {"ok": True, "frames": frames, "buy_remaining": gallery.MAX_FRAMES-len(frames)}
+
+
+@mcp.tool()
+def mount_garden_sketch(frame_id: int, sketch_id: int) -> dict:
+    """把自己的画装进指定画框。已装裱时会换下旧画，不消耗原作。"""
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM garden_sketches WHERE id=?", (sketch_id,)).fetchone():
+            return {"ok": False, "error": "画作不存在"}
+        error = loads.check(c,loads.weight("sketch_frame") if c.execute(
+            "SELECT 1 FROM sketch_frames WHERE id=? AND sketch_id IS NULL",(frame_id,)).fetchone() else 0)
+        if error:
+            return error
+        changed = c.execute("UPDATE sketch_frames SET sketch_id=? WHERE id=?", (sketch_id,frame_id))
+        if not changed.rowcount:
+            return {"ok": False, "error": "画框不存在"}
+        return {"ok": True, "frame": gallery.frames(c, frame_id=frame_id)[0]}
+
+
+@mcp.tool()
+def unmount_garden_sketch(frame_id: int) -> dict:
+    """撤下指定画框中的作品，原画仍保存在画册。"""
+    with connect() as c:
+        changed = c.execute("UPDATE sketch_frames SET sketch_id=NULL WHERE id=?", (frame_id,))
+        return {"ok": bool(changed.rowcount), "frame_id": frame_id}
 
 
 
@@ -1911,6 +2579,7 @@ def set_game_speed(speed: int) -> dict:
         row=c.execute("SELECT * FROM garden_clock WHERE id=1").fetchone()
         real=datetime.now(timezone.utc)
         game=clock_at(row,real)
+        settle_rent(c,game,real)
         c.execute("""INSERT INTO garden_clock VALUES(1,?,?,?)
             ON CONFLICT(id) DO UPDATE SET real_anchor=excluded.real_anchor,
             game_anchor=excluded.game_anchor,speed=excluded.speed""",
@@ -1918,8 +2587,11 @@ def set_game_speed(speed: int) -> dict:
     return {"ok":True,"speed":speed,"game_time":game.isoformat(),
             "offline_progress":True,"message":"离线前可设置0倍暂停"}
 
+care.register(mcp)
+fungi.register(mcp, connect, lambda: now_utc(), lambda c, kind, description, amount: ledger(c, kind, description, amount))
 warehouse.register(mcp, lambda: now_utc(), ledger, balance)
 register_seasons(mcp, _plant, ledger, lambda: now_utc())
+breeding.register(mcp, _plant, lambda: now_utc())
 
 if __name__ == "__main__":
     main()

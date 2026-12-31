@@ -2,6 +2,8 @@
 from datetime import timezone
 from math import cos, pi, sin
 
+from . import expansion
+
 DEFAULT_BALCONY = {
     "latitude": 34.2, "longitude": 108.9, "hemisphere": "north",
     "orientation": "south", "shade_factor": 0.15, "ventilation": 0.7,
@@ -9,7 +11,7 @@ DEFAULT_BALCONY = {
     "load_limit_kg": 180.0,
 }
 
-def balcony_settings(conn=None):
+def base_balcony_settings(conn=None):
     settings = dict(DEFAULT_BALCONY)
     if conn is not None:
         try:
@@ -20,7 +22,15 @@ def balcony_settings(conn=None):
                         settings[key] = row[key]
         except Exception:
             pass
+    return settings
+
+
+def balcony_settings(conn=None):
+    settings = base_balcony_settings(conn)
     if conn is not None:
+        permanent = expansion.status(conn)
+        settings["floor_area_m2"] += permanent["extra_area_m2"]
+        settings["load_limit_kg"] += permanent["extra_load_kg"]
         try:
             lease = conn.execute("SELECT tier,active FROM facility_lease WHERE id=1").fetchone()
             if lease and lease["active"]:

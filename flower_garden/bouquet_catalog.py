@@ -76,7 +76,7 @@ for recipe in BOUQUETS.values():
     recipe.setdefault("colors", [])
 
 
-def bouquet_quote(rows, recipe, prices, colors):
+def bouquet_quote(rows, recipe, prices, colors, *, stem_prices=None):
     species = {r["species_id"] for r in rows}
     allowed = recipe["allowed_species"]
     if allowed is not None and not species.issubset(allowed):
@@ -87,8 +87,9 @@ def bouquet_quote(rows, recipe, prices, colors):
     if recipe["colors"] and not set(colors).issubset(recipe["colors"]):
         return {"ok":False,"error":"该款式仅接受："+"、".join(recipe["colors"])}
     diversity = min(len(species)-1, 3) * .03
-    value = sum(prices[r["species_id"]] * r["score"] / 100 for r in rows)
-    total = round(sum(prices[r["species_id"]] for r in rows), 2)
+    quoted = stem_prices if stem_prices is not None else [prices[row["species_id"]] for row in rows]
+    value = sum(price*row["score"]/100 for price,row in zip(quoted,rows))
+    total = round(sum(quoted),2)
     actual = round(value * recipe["market_multiplier"] * (1+diversity), 2)
     cost = recipe["packaging_cost"]
     return dict(ok=True, score=round(sum(r["score"] for r in rows)/len(rows),2),

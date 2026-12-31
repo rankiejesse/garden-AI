@@ -12,7 +12,7 @@ ISSUES = {
     "spider_mites": {"name":"红蜘蛛（叶螨）","type":"pest","symptoms":["叶片出现密集失绿小点","叶背可见细网和微小螨体"],"risk":"高温、干燥、空气流动差","treatment":"miticide_soap","progress":3.5,"health_loss":0.8},
     "whiteflies": {"name":"白粉虱","type":"pest","symptoms":["触碰植株时有白色小虫飞起","叶背有若虫并伴随蜜露"],"risk":"温暖、植株密集、通风差","treatment":"insecticidal_soap","progress":2.8,"health_loss":0.6},
     "thrips": {"name":"蓟马","type":"pest","symptoms":["花瓣出现褪色擦伤状斑纹","嫩叶畸形、花苞受损"],"risk":"温暖干燥、花苞密集","treatment":"insecticidal_soap","progress":2.6,"health_loss":0.7},
-    "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"sticky_traps","progress":2.2,"health_loss":0.5},
+    "fungus_gnats": {"name":"蕈蚊（小黑飞）","type":"pest","symptoms":["盆土表面有小型黑色飞虫","幼虫可能危害细根和幼苗"],"risk":"盆土长期潮湿、有机质丰富","treatment":"insecticidal_soap","progress":2.2,"health_loss":0.5},
 }
 
 # Daily organ damage at severity 100, plus current bloom quality penalty.
@@ -145,6 +145,88 @@ def _debris_pressure(conn, plant_id, issue_id, day):
         return 0.0
 
 
+def sticky_trap_risk(conn, pot_id, timestamp, risk):
+    active = conn.execute("SELECT 1 FROM sticky_traps WHERE pot_id=? AND expires>?",
+                          (pot_id, timestamp)).fetchone()
+    return risk*.55 if active else risk
+
+
+ISSUE_RISK_THRESHOLD = 18
+OVERWET_THRESHOLD = 85
+
+
+def plant_warnings(conn, plant, now):
+    from .catalog import ITEMS
+    from .lifecycle import FINAL_BLOOM_LABEL, final_bloom_note
+
+    warnings = []
+    if note:=final_bloom_note(plant,conn):
+        warnings.append({"id":"final_bloom","message":note,
+                         "phase":"flowering" if note==FINAL_BLOOM_LABEL else "finished",
+                         "reason":"按生命周期，这轮结束后将不会再开花","topic":"handbook_health"})
+    if not plant["alive"] or plant["uprooted"]:
+        return warnings
+    if plant["water"] > OVERWET_THRESHOLD:
+        warnings.append({"id":"overwet", "message":"土壤过湿，建议暂停浇水","reason":f"水分高于{OVERWET_THRESHOLD}%",
+                         "advice":"先让盆土排水，再看根系和排水状况","topic":"handbook_water"})
+    elif plant["water"] < 25:
+        warnings.append({"id":"dry","message":"水分偏低","reason":"当前水分低于养护提醒线",
+                         "advice":"对照品种需求，少量补水后复查","topic":"handbook_water"})
+    if plant["nutrients"] < 25:
+        warnings.append({"id":"low_nutrients","message":"营养偏低","reason":"当前植株营养偏低",
+                         "advice":"查盆土和肥料用量，按需少量补给","topic":"handbook_water"})
+    issue = conn.execute("SELECT severity FROM plant_issues WHERE plant_id=? AND issue_id='root_rot' AND status='active'",
+                         (plant["id"],)).fetchone()
+    if issue:
+        treatment = ISSUES["root_rot"]["treatment"]
+        warnings.append({"id":"root_rot", "status":"confirmed", "message":"已患根腐病",
+                         "severity":round(issue["severity"],1), "treatment_id":treatment,
+                         "treatment_name":ITEMS[treatment]["name"],"topic":"handbook_health",
+                         "reason":"已有活动病害记录","advice":"按诊断选药，并复查根系、排水和水分"})
+        return warnings
+    soil = conn.execute("""SELECT s.drainage,s.disease_load FROM pots p JOIN soil_batches s ON p.soil_batch_id=s.id
+                           WHERE p.id=?""", (plant["pot_id"],)).fetchone()
+    raw = issue_risk("root_rot",{},plant["water"],.7,dict(soil) if soil else None,plant["age_hours"])
+    trait = conn.execute("SELECT resistance FROM cultivars WHERE plant_id=?", (plant["id"],)).fetchone()
+    context = {**dict(plant), "isolated":plant["is_isolated"]}
+    risk = _adjusted_risk(conn,plant["id"],"root_rot",raw,context,int(plant["age_hours"]//24),
+                          now.isoformat(),1-trait[0]/100 if trait else 1)
+    if risk >= ISSUE_RISK_THRESHOLD:
+        warnings.append({"id":"root_rot", "status":"risk", "message":"存在根腐病风险","topic":"handbook_health",
+                         "reason":"当前水分、排水及病原等因素达到风险门槛",
+                         "advice":"先排查盆土状况，通过诊断确认是否已患病"})
+    return warnings
+
+
+def _adjusted_risk(conn, plant_id, issue_id, risk, plant, day, timestamp, resistance_factor):
+    species_id=plant["species_id"] if plant else ""
+    isolated=bool(plant["isolated"]) if plant else False
+    resilience=float(plant["resilience"]) if plant else 100.0
+    if ISSUES[issue_id]["type"]=="pest":
+        try:
+            net=conn.execute("SELECT 1 FROM pot_equipment WHERE pot_id=? AND item_id='insect_net' AND durability>0",
+                             (plant["pot_id"],)).fetchone()
+            if net:
+                risk*=.55
+        except (sqlite3.OperationalError,TypeError,KeyError):
+            pass
+    risk*=susceptibility_multiplier(species_id,issue_id)
+    risk *= resistance_factor
+    risk*=1+max(0.0,100-resilience)*.0035
+    previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
+                           (plant_id,issue_id)).fetchone()["n"]
+    risk*=1+min(.6,int(previous)*.2)
+    risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
+    risk+=_debris_pressure(conn,plant_id,issue_id,day)
+    if issue_id == "fungus_gnats" and plant:
+        risk = sticky_trap_risk(conn, plant["pot_id"], timestamp, risk)
+    protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
+    risk*=1-min(.85,protection)
+    if isolated:
+        risk*=.75
+    return min(90.0,max(0.0,risk))
+
+
 def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, ventilation, health):
     """Daily deterministic progression, recurrence, prevention and nearby transmission."""
     day=int(age_hours//24)
@@ -156,9 +238,6 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         active=conn.execute("SELECT * FROM plant_issues WHERE plant_id=? AND status='active' ORDER BY id",(plant_id,)).fetchall()
     except (AttributeError, TypeError):
         return health
-    species_id=plant["species_id"] if plant else ""
-    isolated=bool(plant["isolated"]) if plant else False
-    resilience=float(plant["resilience"]) if plant else 100.0
     active_ids={row["issue_id"] for row in active}
     for row in active:
         definition=ISSUES[row["issue_id"]]
@@ -174,29 +253,9 @@ def advance_plant_health(conn, plant_id, age_hours, weather, water, soil_state, 
         if issue_id in active_ids:
             continue
         risk=issue_risk(issue_id,weather,water,ventilation,soil_state,age_hours)
-        if ISSUES[issue_id]["type"]=="pest":
-            try:
-                net=conn.execute("SELECT 1 FROM pot_equipment WHERE pot_id=? AND item_id='insect_net' AND durability>0",
-                                 (plant["pot_id"],)).fetchone()
-                if net:
-                    risk*=.55
-            except (sqlite3.OperationalError,TypeError,KeyError):
-                pass
-        risk*=susceptibility_multiplier(species_id,issue_id)
-        risk *= resistance_factor
-        risk*=1+max(0.0,100-resilience)*.0035
-        previous=conn.execute("SELECT COUNT(*) n FROM plant_issues WHERE plant_id=? AND issue_id=? AND status='resolved'",
-                               (plant_id,issue_id)).fetchone()["n"]
-        risk*=1+min(.6,int(previous)*.2)
-        risk+=_transmission_pressure(conn,plant_id,issue_id,day,isolated)
-        risk+=_debris_pressure(conn,plant_id,issue_id,day)
-        protection=_prevention_strength(conn,plant_id,issue_id,timestamp)
-        risk*=1-min(.85,protection)
-        if isolated:
-            risk*=.75
-        risk=min(90.0,max(0.0,risk))
+        risk=_adjusted_risk(conn,plant_id,issue_id,risk,plant,day,timestamp,resistance_factor)
         roll=((plant_id*37+day*53+sum(ord(ch) for ch in issue_id)*7)%100)
-        if risk>=18 and roll<risk:
+        if risk>=ISSUE_RISK_THRESHOLD and roll<risk:
             candidates.append((risk-roll,issue_id))
     if candidates:
         _,issue_id=max(candidates)

@@ -1,4 +1,6 @@
 import sqlite3
+from contextvars import ContextVar
+from contextlib import contextmanager
 from .config import DB_PATH, STARTING_COINS
 from .catalog import ITEMS
 
@@ -6,6 +8,26 @@ SCHEMA = """
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY CHECK(id=1), coins REAL NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inventory (item_id TEXT PRIMARY KEY, quantity REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sketch_albums (id INTEGER PRIMARY KEY CHECK(id BETWEEN 2 AND 3));
+CREATE TABLE IF NOT EXISTS watering_can_state (id INTEGER PRIMARY KEY CHECK(id=1), durability INTEGER NOT NULL CHECK(durability BETWEEN 0 AND 100));
+CREATE TABLE IF NOT EXISTS pollination_brushes (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, durability INTEGER NOT NULL CHECK(durability>0)
+);
+CREATE TABLE IF NOT EXISTS slow_feed (
+ id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES soil_batches(id),
+ started TEXT NOT NULL, ends TEXT NOT NULL, released REAL NOT NULL DEFAULT 0,
+ nitrogen REAL NOT NULL, phosphorus REAL NOT NULL, potassium REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sticky_traps (
+ pot_id INTEGER PRIMARY KEY REFERENCES pots(id), expires TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS opened_supplies (item_id TEXT PRIMARY KEY, remaining INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS garden_labels (
+ target TEXT NOT NULL, target_id INTEGER NOT NULL, label TEXT NOT NULL, PRIMARY KEY(target,target_id)
+);
+CREATE TABLE IF NOT EXISTS drip_pulses (
+ pot_id INTEGER PRIMARY KEY REFERENCES pots(id), instant TEXT NOT NULL, amount_ml REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pot_equipment (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  pot_id INTEGER NOT NULL REFERENCES pots(id),
@@ -69,7 +91,7 @@ CREATE TABLE IF NOT EXISTS pots (
  soil_l REAL NOT NULL DEFAULT 0, durability REAL NOT NULL, footprint_cm2 REAL NOT NULL,
  occupied_by INTEGER, soil_batch_id INTEGER, x_cm REAL NOT NULL DEFAULT 0,
  y_cm REAL NOT NULL DEFAULT 0, height_cm REAL NOT NULL DEFAULT 20,
- weight_kg REAL NOT NULL DEFAULT 0
+ weight_kg REAL NOT NULL DEFAULT 0, stored INTEGER NOT NULL DEFAULT 0 CHECK(stored IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS plants (
  id INTEGER PRIMARY KEY AUTOINCREMENT, species_id TEXT NOT NULL, pot_id INTEGER NOT NULL REFERENCES pots(id),
@@ -106,6 +128,21 @@ CREATE TABLE IF NOT EXISTS plant_debris (
  issue_id TEXT NOT NULL, severity REAL NOT NULL, created_at TEXT NOT NULL, cleaned_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_plant_debris_active ON plant_debris(issue_id,cleaned_at);
+CREATE TABLE IF NOT EXISTS pollinated_flowers (
+ id INTEGER PRIMARY KEY, species_id TEXT NOT NULL,
+ mother_id INTEGER NOT NULL REFERENCES plants(id), father_id INTEGER NOT NULL REFERENCES plants(id),
+ pollinated_at TEXT NOT NULL, ready_at TEXT NOT NULL, parent_traits TEXT NOT NULL,
+ seed_count INTEGER NOT NULL, failed INTEGER NOT NULL DEFAULT 0, harvested_at TEXT
+);
+CREATE INDEX IF NOT EXISTS pollinated_flowers_mother ON pollinated_flowers(mother_id, ready_at);
+CREATE TABLE IF NOT EXISTS hybrid_seeds (
+ id INTEGER PRIMARY KEY, pollination_id INTEGER REFERENCES pollinated_flowers(id),
+ traits TEXT NOT NULL, plant_id INTEGER UNIQUE REFERENCES plants(id),
+ origin TEXT, cultivar_id INTEGER, listing_id INTEGER, transferred INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS plant_registry (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id), cultivar_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cultivars (
  plant_id INTEGER PRIMARY KEY REFERENCES plants(id), name TEXT NOT NULL,
  color TEXT NOT NULL, form TEXT NOT NULL, scent TEXT NOT NULL,
@@ -128,7 +165,16 @@ CREATE TABLE IF NOT EXISTS fulfilled_orders (
 CREATE TABLE IF NOT EXISTS flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL REFERENCES plants(id),
  species_id TEXT NOT NULL, harvested_at TEXT NOT NULL, score REAL NOT NULL,
- freshness REAL NOT NULL DEFAULT 100, status TEXT NOT NULL DEFAULT 'inventory', bouquet_id INTEGER
+ freshness REAL NOT NULL DEFAULT 100, status TEXT NOT NULL DEFAULT 'inventory', bouquet_id INTEGER,
+ breeding_multiplier REAL
+);
+CREATE TABLE IF NOT EXISTS received_flower_origins (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id),
+ source_garden TEXT NOT NULL, source_flower_id INTEGER NOT NULL, transfer_kind TEXT NOT NULL,
+ sender_garden TEXT NOT NULL, received_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS received_honey (
+ honey_type TEXT PRIMARY KEY, quantity INTEGER NOT NULL CHECK(quantity>=0)
 );
 CREATE TABLE IF NOT EXISTS dried_flowers (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -147,6 +193,8 @@ CREATE TABLE IF NOT EXISTS bouquet_flowers (
  bouquet_id INTEGER NOT NULL REFERENCES bouquets(id), flower_id INTEGER NOT NULL REFERENCES flowers(id),
  PRIMARY KEY (bouquet_id, flower_id)
 );
+CREATE TABLE IF NOT EXISTS local_market_sales (item TEXT NOT NULL, quantity INTEGER NOT NULL, sold_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS local_market_window ON local_market_sales(item,sold_at);
 CREATE TABLE IF NOT EXISTS transactions (
  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, kind TEXT NOT NULL,
  description TEXT NOT NULL, amount REAL NOT NULL, balance_after REAL NOT NULL
@@ -154,6 +202,9 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE TABLE IF NOT EXISTS events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, plant_id INTEGER,
  event_type TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plant_recoveries (
+ plant_id INTEGER PRIMARY KEY REFERENCES plants(id), recovered INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS garden_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), latitude REAL NOT NULL DEFAULT 34.2,
@@ -185,11 +236,38 @@ CREATE TABLE IF NOT EXISTS facility_lease (
 from .discovery import SCHEMA as discovery_schema
 from .irrigation import SCHEMA as irrigation_schema
 from .bees import SCHEMA as bee_schema
-SCHEMA += discovery_schema + irrigation_schema + bee_schema
+from .gallery import SCHEMA as gallery_schema
+from .fungi import SCHEMA as fungi_schema
+SCHEMA += discovery_schema + irrigation_schema + bee_schema + gallery_schema + fungi_schema
+
+# Multiplayer gateway binds one isolated save per request; the standalone default is unchanged.
+_ACTIVE_DB = ContextVar("flower_garden_db", default=None)
+
+@contextmanager
+def using_database(path):
+    token = _ACTIVE_DB.set(path)
+    try:
+        yield
+    finally:
+        _ACTIVE_DB.reset(token)
+
+class GardenConnection(sqlite3.Connection):
+    """Commit or roll back, then release the snapshot before its directory is removed."""
+    def __exit__(self, error_type, error, traceback):
+        try:
+            return super().__exit__(error_type, error, traceback)
+        finally:
+            self.close()
+
+
+def database_path():
+    return _ACTIVE_DB.get() or DB_PATH
+
 
 def connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, factory=GardenConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
@@ -200,13 +278,57 @@ def init_db():
         from .storage import SCHEMA as storage_schema
         from .aid import SCHEMA as aid_schema
         from .discovery import backfill, backfill_legacy_issues
-        conn.executescript(SCHEMA + storage_schema + aid_schema)
+        from .expansion import SCHEMA as expansion_schema
+        from .pro_breeding import REGISTRY_SCHEMA
+        conn.executescript(SCHEMA + storage_schema + aid_schema + expansion_schema + REGISTRY_SCHEMA)
+        seed_columns={row["name"] for row in conn.execute("PRAGMA table_info(hybrid_seeds)")}
+        if "origin" not in seed_columns:
+            conn.executescript("""BEGIN IMMEDIATE;
+                ALTER TABLE hybrid_seeds RENAME TO hybrid_seeds_before_inspection;
+                CREATE TABLE hybrid_seeds (
+                    id INTEGER PRIMARY KEY, pollination_id INTEGER REFERENCES pollinated_flowers(id),
+                    traits TEXT NOT NULL, plant_id INTEGER UNIQUE REFERENCES plants(id),
+                    origin TEXT, cultivar_id INTEGER, listing_id INTEGER, transferred INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO hybrid_seeds(id,pollination_id,traits,plant_id)
+                    SELECT id,pollination_id,traits,plant_id FROM hybrid_seeds_before_inspection;
+                DROP TABLE hybrid_seeds_before_inspection;
+                COMMIT;""")
+        if "nursery_sown" not in seed_columns:
+            conn.execute("ALTER TABLE hybrid_seeds ADD COLUMN nursery_sown INTEGER NOT NULL DEFAULT 0")
+        if "hybrid_seed_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(seedlings)")}:
+            conn.execute("ALTER TABLE seedlings ADD COLUMN hybrid_seed_id INTEGER REFERENCES hybrid_seeds(id)")
+        if "breeding_multiplier" not in {row["name"] for row in conn.execute("PRAGMA table_info(flowers)")}:
+            conn.execute("ALTER TABLE flowers ADD COLUMN breeding_multiplier REAL")
+        if "festival_hours" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_bags)")}:
+            conn.execute("ALTER TABLE fungus_bags ADD COLUMN festival_hours INTEGER NOT NULL DEFAULT 0")
+        if "stored" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_boxes)")}:
+            conn.execute("ALTER TABLE fungus_boxes ADD COLUMN stored INTEGER NOT NULL DEFAULT 0")
+        for table in ("irrigation_tanks","seedling_trays","bee_hive"):
+            if "stored" not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN stored INTEGER NOT NULL DEFAULT 0")
+        if "picked" not in {row["name"] for row in conn.execute("PRAGMA table_info(fungus_bags)")}:
+            conn.execute("ALTER TABLE fungus_bags ADD COLUMN picked INTEGER NOT NULL DEFAULT 0")
+        for table,column in (("fungus_boxes","cover_installed_at"),("fungus_boxes","cover_mounted_at"),("fungus_bags","fresh_until")):
+            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        lease_columns = {row["name"] for row in conn.execute("PRAGMA table_info(facility_lease)")}
+        for column in ("real_checkpoint", "game_checkpoint", "debt_at", "ended_at", "rent_intervals"):
+            if column not in lease_columns:
+                conn.execute(f"ALTER TABLE facility_lease ADD COLUMN {column} TEXT")
+        if "image_data" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:
+            conn.execute("ALTER TABLE garden_sketches ADD COLUMN image_data TEXT")
+        if "fungus_species" not in {row["name"] for row in conn.execute("PRAGMA table_info(garden_sketches)")}:
+            conn.execute("ALTER TABLE garden_sketches ADD COLUMN fungus_species TEXT")
         # Additive migrations preserve existing gardens and their history.
         plant_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plants)").fetchall()}
         plant_additions = {
             "held_hours": "INTEGER NOT NULL DEFAULT 0",
             "bloom_boost_hours": "REAL NOT NULL DEFAULT 0",
             "bloom_bonus_hours": "REAL NOT NULL DEFAULT 0",
+            "bloom_started_at": "TEXT",
+            "final_bloom_harvested": "INTEGER NOT NULL DEFAULT 0",
+            "propagation_unlocked": "INTEGER NOT NULL DEFAULT 0",
             "last_propagated_at": "TEXT",
             "seeded_at": "TEXT",
             "seedling_age_hours": "REAL NOT NULL DEFAULT 0",
@@ -237,7 +359,8 @@ def init_db():
                          (species_data["root_volume_l"], species_id))
         pot_columns = {row["name"] for row in conn.execute("PRAGMA table_info(pots)").fetchall()}
         for column, definition in {
-            "soil_batch_id": "INTEGER", "x_cm": "REAL NOT NULL DEFAULT 0",
+            "soil_batch_id": "INTEGER", "stored": "INTEGER NOT NULL DEFAULT 0 CHECK(stored IN (0,1))",
+            "x_cm": "REAL NOT NULL DEFAULT 0",
             "y_cm": "REAL NOT NULL DEFAULT 0", "height_cm": "REAL NOT NULL DEFAULT 20",
             "weight_kg": "REAL NOT NULL DEFAULT 0"
         }.items():
@@ -246,6 +369,18 @@ def init_db():
         soil_columns = {row["name"] for row in conn.execute("PRAGMA table_info(soil_batches)").fetchall()}
         if "iron" not in soil_columns:
             conn.execute("ALTER TABLE soil_batches ADD COLUMN iron REAL NOT NULL DEFAULT 0")
+        if "hang_height_cm" not in {row["name"] for row in conn.execute("PRAGMA table_info(pots)")}:
+            conn.execute("ALTER TABLE pots ADD COLUMN hang_height_cm REAL NOT NULL DEFAULT 0")
+        legacy = conn.execute("SELECT 1 FROM sqlite_master WHERE name='medicine_bottles'").fetchone()
+        if legacy:
+            # Sealed bottles already exist in inventory; only opened uses need conversion.
+            count = conn.execute("SELECT coalesce(sum(uses_left),0) FROM medicine_bottles "
+                                 "WHERE item_id='sticky_traps' AND status='open'").fetchone()[0]
+            if count:
+                conn.execute("INSERT INTO opened_supplies VALUES('sticky_traps',?) ON CONFLICT(item_id) "
+                             "DO UPDATE SET remaining=remaining+excluded.remaining", (count,))
+            conn.execute("UPDATE medicine_bottles SET status='migrated',uses_left=0 "
+                         "WHERE item_id='sticky_traps' AND status IN ('sealed','open')")
         bouquet_columns = {row["name"] for row in conn.execute("PRAGMA table_info(bouquets)").fetchall()}
         if "recipe_id" not in bouquet_columns:
             conn.execute("ALTER TABLE bouquets ADD COLUMN recipe_id TEXT NOT NULL DEFAULT 'florist_mix'")
@@ -269,6 +404,10 @@ def init_db():
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='nutrient_balanced'")
 
         from .bees import migrate as migrate_bees
+        from .breeding import migrate_brushes
         migrate_bees(conn)
+        migrate_brushes(conn)
         backfill(conn)
+        from .pro_breeding import backfill as backfill_cultivars
+        backfill_cultivars(conn)
         backfill_legacy_issues(conn)

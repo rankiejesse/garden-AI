@@ -12,6 +12,7 @@ def _prepare_scenario(tmp_path, monkeypatch, species_id, days, lease=False):
     clock=[datetime(2026,6,1,tzinfo=timezone.utc)]
     monkeypatch.setattr(server,"now_utc",lambda:clock[0])
     monkeypatch.setattr(engine,"now_utc",lambda:clock[0])
+    monkeypatch.setattr(server.facilities,"real_clock",lambda:clock[0])
 
     if lease:
         assert server.lease_flowerhouse("small")["ok"]
@@ -125,7 +126,7 @@ def test_90_day_mini_rose_rebloom_and_rent_cashflow(tmp_path,monkeypatch):
     print("P3_90_DAY_REPORT="+json.dumps(report,ensure_ascii=False,sort_keys=True))
     assert report["harvests"],report
     assert len(report["harvests"])>=2,report
-    assert report["rent_due"]==360.0,report
+    assert report["rent_due"]==240.0,report
     assert report["revenue"]>0
     assert report["cash_expenses"]>0
     assert report["soil_condition"]>0
