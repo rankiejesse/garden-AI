@@ -81,14 +81,16 @@ def test_human_and_ai_use_same_world_show_calendar(garden):
     assert ai["classic_show"]["title"] in dashboard
 
 
-def test_board_self_note_is_unique_and_only_one_message_can_be_pinned(garden):
+def test_board_accepts_multiple_self_notes_and_only_one_can_be_pinned(garden):
     world,_=garden
     _,host,host_id=world.open_browser_account("写置顶的园丁","sample-password")
     _,visitor,_=world.open_browser_account("来看的园丁","sample-password")
     note=world.leave_message(host,host_id,"花"*100)["message_id"]
     with pytest.raises(mp.WorldError,match="100"):
         world.leave_message(host,host_id,"花"*101)
-    assert world.leave_message(host,host_id,"更新公告")["message_id"]==note
+    another=world.leave_message(host,host_id,"更新公告","self-note")["message_id"]
+    assert another!=note
+    assert world.leave_message(host,host_id,"更新公告","self-note")["message_id"]==another
     assert world.message_board(host)["owner_note"]=="更新公告"
     assert world.message_board(visitor,host_id)["messages"][0]["body"]=="更新公告"
     assert not world.notifications(host)["events"]
@@ -96,6 +98,7 @@ def test_board_self_note_is_unique_and_only_one_message_can_be_pinned(garden):
     world.pin_message(host,other)
     world.pin_message(host,note)
     messages=world.message_board(visitor,host_id)["messages"]
+    assert [row["id"] for row in messages]==[note,other,another]
     assert [row["id"] for row in messages if row["pinned"]]==[note]
 
 

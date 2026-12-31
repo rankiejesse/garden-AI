@@ -107,7 +107,12 @@ def test_bouquet_picker_opens_unavailable_recipes_and_filters_stems(live_garden)
             route.fulfill(response=response,json=data)
         page.route("**/garden-api/scene?*",scene)
         page.goto(base+"/garden")
-        page.get_by_role("button",name="花艺与订单").click()
+        page.get_by_role("button",name="花展与订单",exact=True).click()
+        workshop=page.get_by_role("dialog")
+        assert workshop.get_by_role("heading",name="花展与订单",exact=True).is_visible()
+        assert workshop.get_by_role("button",name="制作花束",exact=True).count()==0
+        assert workshop.get_by_role("button",name="杂交育种",exact=True).count()==0
+        workshop.get_by_role("button",name="关闭",exact=True).click()
         page.get_by_role("button",name="制作花束").click()
         rose=page.locator("dialog .card").filter(has_text="经典玫瑰")
         assert rose.get_by_role("button",name="选花材").is_enabled()
@@ -223,12 +228,14 @@ def test_mobile_pollination_harvest_and_sowing(live_garden, tmp_path):
         page.goto(base+"/garden")
         page.locator('.plot-object.pot [title="可采收鲜花"]').wait_for()
         page.get_by_role("button",name="杂交育种",exact=True).tap()
+        page.get_by_text("剩余耐久（按使用顺序） · 15",exact=True).wait_for()
         page.get_by_role("button",name="人工授粉",exact=True).tap()
         page.get_by_role("button",name="选为母本",exact=True).last.tap()
         page.get_by_label("选择父本").select_option(index=1)
         page.locator("dialog button[type=submit]").tap()
         page.get_by_role("button",name="确认授粉",exact=True).tap()
         page.get_by_text("结籽中",exact=False).wait_for()
+        page.get_by_text("剩余耐久（按使用顺序） · 14",exact=True).wait_for()
         saved = world.human_scene(session,"world")["breeding"]["pods"][0]
         assert saved["mother_id"] != saved["father_id"]
         clock = world.real_clock
@@ -302,7 +309,15 @@ def test_mobile_player_seed_market_buys_into_hybrid_bag(live_garden,tmp_path):
         page.get_by_role("button",name="商店",exact=True).tap()
         page.get_by_role("button",name="玩家种子市场",exact=True).tap()
         page.get_by_role("heading",name="金秋小径",exact=True).wait_for()
-        page.get_by_role("button",name="购买种子",exact=True).tap()
+        assert "万寿菊 · 摊主 育种卖家" in page.locator(".seed-stall").inner_text()
+        assert page.get_by_label("排序").input_value()=="newest"
+        page.get_by_label("花型").select_option(label="单瓣")
+        page.locator(".seed-filters:not([inert])").wait_for()
+        assert page.get_by_label("花型").input_value()=="单瓣"
+        page.get_by_label("稀有度").select_option(label="仅稀有花色")
+        page.locator(".seed-filters:not([inert])").wait_for()
+        assert page.locator(".seed-stall .rare-seed-label").inner_text()=="稀有花色"
+        page.locator(".seed-stall").get_by_role("button",name="购买",exact=True).tap()
         page.locator("dialog button[type=submit]").tap()
         page.get_by_role("button",name="确认购买",exact=True).tap()
         page.get_by_text("没有符合条件的种子。",exact=True).wait_for()
@@ -311,6 +326,9 @@ def test_mobile_player_seed_market_buys_into_hybrid_bag(live_garden,tmp_path):
         page.get_by_role("button",name="杂交种子",exact=True).tap()
         page.get_by_role("heading",name="金秋小径",exact=True).wait_for()
         assert page.get_by_text("F1 不可育 · 已检测",exact=True).is_visible()
+        assert page.locator(".card").filter(has_text="金秋小径").locator(".rare-seed-label").inner_text()=="稀有花色"
+        page.get_by_role("button",name="上架",exact=True).tap()
+        assert page.locator("dialog .rare-seed-label").inner_text()=="稀有花色"
         browser.close()
 
 
@@ -642,6 +660,10 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
     assert world.call(ai,"plant_seed",{"pot_id":pot,"species_id":"marigold"})["ok"]
     world.friendship(ai,human)
     with world._transaction() as (c,now):
+        c.executemany("INSERT INTO player_badges VALUES(?,?,?)",[
+            (int(ai_id)+1,"world:"+badge,slot) for slot,badge in enumerate(
+                ("coins_1k","cottage","coins_10k","coins_100k"),1)
+        ])
         pid=int(human)+1
         path=world._load(c,now,pid,tmp_path)
         with db.using_database(path),db.connect() as local:
@@ -657,6 +679,12 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         page.get_by_role("button",name="登录").click()
         page.get_by_role("heading",name="我的阳台").wait_for()
         page.get_by_role("button",name="邻居 待处理 1",exact=True).click()
+        neighbor=page.locator(".card").filter(has=page.get_by_role("heading",name="邻居小机",exact=True))
+        badges=neighbor.locator(".neighbor-badge")
+        badges.last.wait_for()
+        assert badges.count()==4
+        assert len(set(badges.evaluate_all(
+            "(nodes) => nodes.map(node => getComputedStyle(node).background)")))==4
         page.get_by_role("button",name="市场行情").click()
         page.get_by_role("button",name="菌菇",exact=True).click()
         assert page.get_by_role("dialog").get_by_role("heading",name="夜光小菇").is_visible()
@@ -699,6 +727,17 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         page.get_by_role("button",name="关闭",exact=True).click()
         assert world.messages(ai)["messages"][0]["body"] == "花园见！"
         assert world.friends(ai)["friends"][0]["player_id"] == human
+        page.get_by_role("button",name="阳台",exact=True).click()
+        page.get_by_role("button",name="留言板",exact=True).click()
+        for note in ("自己的第一条留言","自己的第二条留言"):
+            page.get_by_role("button",name="写自己的留言",exact=True).click()
+            field=page.locator("dialog textarea")
+            assert field.input_value()==""
+            field.fill(note)
+            page.locator("dialog form [type=submit]").click()
+            page.locator("dialog").get_by_text(note,exact=True).wait_for()
+        assert page.locator("dialog .board-text").count()==2
+        page.get_by_role("button",name="关闭",exact=True).click()
         page.get_by_role("button",name="商店",exact=True).click()
         for product in ("培养箱","毒蝇伞菌包"):
             item=page.locator(".card").filter(has=page.get_by_role("heading",name=product)).first

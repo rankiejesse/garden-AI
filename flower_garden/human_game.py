@@ -103,15 +103,9 @@ def snapshot(conn, now, status, *, mode, speed):
                          id=row["issue_id"]) for row in conn.execute(
                              "SELECT issue_id,severity FROM plant_issues WHERE plant_id=? AND status='active'", (plant_id,))
                     if row["issue_id"] in ISSUES]
-        method = SPECIES[plant["species_id"]]["propagation"]
-        mother_score = server.mother_plant_score(plant)
-        remaining = server.cooldown_remaining(plant["last_propagated_at"], now)
         sterile = plant["sterile"]
         cultivar = pro_breeding.plant_info(conn,plant_id) if sterile and discovery.has_bloom(conn,plant_id) else None
-        propagation = {"eligible": bool(plant["alive"] and not sterile and method != "seed" and
-                                         mother_score >= server.MIN_MOTHER_SCORE and not remaining),
-                       "score": mother_score, "minimum": server.MIN_MOTHER_SCORE,
-                       "remaining": remaining, "method": method}
+        propagation = server.reproduction.status(conn,plant,now)
         plants.append({**plant, "species":SPECIES[plant["species_id"]]["name"],
                        "name":(cultivar and cultivar["name"]) or
                               (variant[0] if variant and color != "未解锁" else SPECIES[plant["species_id"]]["name"]),

@@ -158,7 +158,7 @@ python -m flower_garden.dashboard
 
 - `get_season_board` 返回当季种子编号、订单、可用鲜花 ID、品种和亲本记录。限定与订单按北京时间更新。
 - `plant_seasonal(pot_id)` 消耗一份普通种子。春季雏菊「春信」、夏季百日草「晴昼」、秋季万寿菊「桂月」、冬季金盏花「初雪」。换季后保留已种品种。
-- 授粉笔售价15花币，可以永久使用。`pollinate_flowers(father_plant_id, mother_plant_id)` 选择自己阳台上同种不同株的开放花。父花保留，母花退出鲜花和花蜜统计，独立结籽3～7花历日。正常谢花不影响结籽，母株在种荚成熟前死亡则失效。
+- 授粉笔每支15花币，园丁节九五折。可购买多支，每支15点耐久。成功授粉扣最早购入的可用笔1点，耗尽自动移除。`pollinate_flowers(father_plant_id, mother_plant_id)` 选择同种不同株的开放花。父花保留，母花退出鲜花和花蜜统计，独立结籽3～7花历日。正常谢花不影响结籽，母株在种荚成熟前死亡则失效。
 - `get_breeding_status` 查看结籽和种子，`harvest_hybrid_seeds(pollination_id)` 收获1～3颗。每颗种子生成时独立确定性状，可以直接用 `sow_hybrid_seed(seed_id,pot_id)` 播种，或买150花币的检测仪与1花币一份的试剂，通过 `inspect_hybrid_seed` 提前检测。F1沿用原物种生命周期，不能再育种或无性繁殖。
 - 按原物种、花色、花型和香气匹配登记册，忽略抗性数值差异。首次检测或开花确认新组合的园丁获得命名权，可通过 `name_registered_cultivar` 登记唯一名称。`world_seed_market` 可浏览、上架、撤回和买入已检测种子，成交手续费5%。单机有独立登记册，玩家交易仅限联机。
 - 杂交鲜花按原物种计入行情，普通杂交售价乘1.2，稀有花色（自然概率不超过5%）乘1.5。单枝用 `quote_fresh_flower` 报价、`sell_fresh_flower` 出售。花束逐枝计入溢价，订单和参展沿用现有规则。
@@ -202,6 +202,10 @@ python -m flower_garden.dashboard
 - 种植与养护：`get_species_catalog`、`plant_seed`、`water_plant`、`apply_nutrient`、`inspect_plant`
 - 病虫害：`diagnose_plant`、`treat_plant`、`isolate_plant`、`apply_preventive_care`、`prune_plant`、`clean_pruning_debris`；`inspect_plant` 同时返回活动病虫害、隔离状态、有效预防护理和恢复状态。
 - 繁殖：`get_propagation_status`、`propagate_plant`
+
+育苗完成7日炼苗后，移栽继承幼苗的有效生长年龄，最多到营养生长期末。无性繁殖从首次花苞期解锁，母株必须存活、非休眠且评分至少92。成功后扣2点健康；扦插冷却为2 ×（基础花期＋复花间隔），球根、球茎和块茎为2 ×（基础花期＋休眠期）。
+
+联机访客可以看到种荚成熟进度。好友之间每位园丁每两花历日最多成功赠送一颗未上架、未种植的杂交种子，获赠种子不能转赠或上架。
 - 土壤与轮作：`get_soil_status`、`check_crop_rotation`、`uproot_plant`、`apply_solid_fertilizer`、`inspect_soil_with_meter`、`flush_soil`、`replace_soil`、`get_pot_canopy_status`
 - 收获经营：`harvest_flowers`、`get_bouquet_catalog`、`make_bouquet`、`sell_bouquet`、`preserve_flower`、`get_dried_flower_album`
 

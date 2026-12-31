@@ -67,7 +67,13 @@ def growth_preview(species_id):
         stages.append(dict(stage=stage, label=label, game_hours=hour-start))
         start = hour
     return dict(milestone="首次开花", total_game_hours=start, stages=stages,
-                assumptions="从入盆开始，假设植株存活且不经历冬季休眠。另用育苗盘育苗的时间不计入。")
+                assumptions="按零生长年龄计算，假设植株存活且不经历冬季休眠。育苗盘移栽继承有效生长年龄，最多到生长期末。")
+
+
+def transplant_age(species_id, seedling_hours):
+    maturity = SPECIES[species_id]["days_to_maturity"]
+    vegetative_end = next(end for stage, _, end in pre_bloom_stages(maturity) if stage == "vegetative")
+    return max(0.0, min(float(seedling_hours), vegetative_end * 24 - 1))
 
 
 def _is_final_flowering_cycle(plant):

@@ -1,6 +1,7 @@
 """Canonical Chinese usage information shared by the shop and inventory."""
 
 from . import fungi_catalog, lifecycle
+from .catalog import ITEMS
 
 GROUPS = {
     "fungus_box": ("安放观赏菌菇培养箱", ("create_fungus_box","get_fungus_box","store_fungus_box","place_stored_fungus_box"), "提供独立培养环境；收纳保留菌包及设备", "占40×40厘米，空箱3公斤，菌包另计5公斤；成熟批次收纳期间继续老化", "永久箱，每处部署一个"),
@@ -34,7 +35,7 @@ SPECIAL = {
         "每箱一件，首次安装起有效60花历日；未到期可拆回换箱，离箱继续计时；同批最多延长一次，散孢后无法恢复", "每箱装一件，到期需更换"),
     "soil_seedling": ("填充育苗基质", ("fill_seedling_tray",), "为育苗穴提供无菌基质", "仅限育苗盘", "按升"),
     "shears": ("剪除受损枝叶", ("prune_plant",), "缓解符合条件的病害", "永久工具，每株遵守修剪冷却", "不消耗"),
-    "pollination_brush": ("给阳台上的活花人工授粉", ("pollinate_flowers", "get_breeding_status", "harvest_hybrid_seeds"), "母本转入结籽，3～7个花历日后可收获1～3颗杂交种子", "同品种、不同株、两朵花均须开放；父本不消耗", "永久使用，不消耗"),
+    "pollination_brush": ("给阳台上的活花人工授粉", ("pollinate_flowers", "get_breeding_status", "harvest_hybrid_seeds"), "母本转入结籽，3～7个花历日后可收获1～3颗杂交种子", f"每支{ITEMS['pollination_brush']['durability']}点耐久，可持有多支，先用最早购入的笔。双亲须同种、不同株且正在开花", "每次成功扣1点，耗尽自动移除"),
     "seed_trait_analyzer": ("检查背包中杂交种子的性状", ("inspect_hybrid_seed", "get_cultivar_registry"), "提前揭晓花色、花型、香气及抗性并匹配登记册", "检测后才可在联机市场上架", "仪器永久使用，每颗消耗1份试剂"),
     "seed_trait_reagent": ("检测一颗未检测的杂交种子", ("inspect_hybrid_seed",), "记录检测结果并匹配品种", "需要种子性状检测仪，已检测种子无需再消耗", "每颗消耗1份"),
     "watering_can": ("设定目标湿度并批量浇灌", ("water_with_can", "water_plant"), "按差值自动补水，达标跳过", "默认75%，同盆只扣一次；手动逐株免费", "每实际浇灌一盆扣1点耐久"),

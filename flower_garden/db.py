@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY CHECK(id=1), coins RE
 CREATE TABLE IF NOT EXISTS inventory (item_id TEXT PRIMARY KEY, quantity REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sketch_albums (id INTEGER PRIMARY KEY CHECK(id BETWEEN 2 AND 3));
 CREATE TABLE IF NOT EXISTS watering_can_state (id INTEGER PRIMARY KEY CHECK(id=1), durability INTEGER NOT NULL CHECK(durability BETWEEN 0 AND 100));
+CREATE TABLE IF NOT EXISTS pollination_brushes (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, durability INTEGER NOT NULL CHECK(durability>0)
+);
 CREATE TABLE IF NOT EXISTS slow_feed (
  id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES soil_batches(id),
  started TEXT NOT NULL, ends TEXT NOT NULL, released REAL NOT NULL DEFAULT 0,
@@ -318,6 +321,7 @@ def init_db():
             "held_hours": "INTEGER NOT NULL DEFAULT 0",
             "bloom_started_at": "TEXT",
             "final_bloom_harvested": "INTEGER NOT NULL DEFAULT 0",
+            "propagation_unlocked": "INTEGER NOT NULL DEFAULT 0",
             "last_propagated_at": "TEXT",
             "seeded_at": "TEXT",
             "seedling_age_hours": "REAL NOT NULL DEFAULT 0",
@@ -393,7 +397,9 @@ def init_db():
             conn.execute("UPDATE inventory SET quantity=1 WHERE item_id='nutrient_balanced'")
 
         from .bees import migrate as migrate_bees
+        from .breeding import migrate_brushes
         migrate_bees(conn)
+        migrate_brushes(conn)
         backfill(conn)
         from .pro_breeding import backfill as backfill_cultivars
         backfill_cultivars(conn)

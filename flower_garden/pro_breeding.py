@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from .catalog import SPECIES
+from .fair import is_rare_color
 from .lifecycle import shop_lifecycle
 
 REGISTRY_SCHEMA = """
@@ -138,6 +139,7 @@ def public_seed(local, seed):
             "inspected":bool(seed["cultivar_id"]),"listing_id":seed["listing_id"]}
     if seed["cultivar_id"]:
         result["traits"]=dict(zip(("color","form","scent","resistance"),json.loads(seed["traits"])))
+        result["rare_color"]=is_rare_color(origin["species_id"],result["traits"]["color"])
         result["cultivar"]=local_info(local,seed["cultivar_id"])
     return result
 
@@ -146,7 +148,9 @@ def market_entry(conn,row,viewer):
     origin=json.loads(row["origin"])
     species=SPECIES[origin["species_id"]]
     price=species["base_seed_price"]
-    return {"id":row["id"],"seller_id":f'{row["seller"]-1:04d}',"mine":row["seller"]==viewer,
+    return {"id":row["id"],"seller_id":f'{row["seller"]-1:04d}',"seller_name":row["seller_name"],
+            "rare_color":is_rare_color(origin["species_id"],json.loads(row["traits"])[0]),
+            "mine":row["seller"]==viewer,
             "status":row["status"],"price":row["price"],"fee":row["fee"],"listed_at":row["listed_at"],
             "closed_at":row["closed_at"],"origin":origin,"species":species["name"],
             "lifespan":shop_lifecycle(origin["species_id"]),

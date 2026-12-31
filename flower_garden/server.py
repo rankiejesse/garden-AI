@@ -16,7 +16,7 @@ from .catalog import SPECIES, ITEMS
 from .plant_health import ISSUES, active_issue_effects, plant_warnings
 from .bouquet_catalog import BOUQUETS, bouquet_quote
 from .engine import now_utc, simulate_all, simulate_plant, harvest_score, market_price, shared_pot_canopy_status, advance_garden
-from .reproduction import mother_plant_score, cooldown_remaining, MIN_MOTHER_SCORE, PROPAGATION_COOLDOWN_DAYS
+from . import reproduction
 from .environment import environment_at, balcony_settings
 from . import care, expansion, fungi, gallery, loads, shop_usage
 from .soil import soil_condition, soil_suitability, rotation_advice, record_soil_event, blend_soil_batch, SOIL_PROFILES, species_ph_range, species_drainage_range
@@ -118,7 +118,7 @@ def get_garden_status() -> dict:
         breeding_view=breeding.status(c,now_utc())
         return {"coins":balance(c),"gardener_aid":aid_status,"facility":current_facility,"warehouse":warehouse.storage(c,now_utc()),
           "festival":festival.status(now_utc()),
-          "breeding":{"has_brush":breeding_view["has_brush"],"pods":breeding_view["pods"],
+          "breeding":{"has_brush":breeding_view["has_brush"],"brushes":breeding_view["brushes"],"pods":breeding_view["pods"],
                       "seeds_in_bag":len(breeding_view["seeds"]),"first_discoveries":breeding_view["first_discoveries"]},
           "plants":[{**dict(x),"warnings":plant_warnings(c,x,now_utc()),"sterile":breeding.sterile(c,x["id"])}
                     for x in c.execute("SELECT * FROM plants WHERE pot_id>0 ORDER BY id")],
@@ -494,6 +494,8 @@ def get_inventory() -> list[dict]:
             if item["item_id"] == "watering_can" and item["quantity"] >= 1:
                 row = c.execute("SELECT durability FROM watering_can_state WHERE id=1").fetchone()
                 item["durability"] = row["durability"] if row else ITEMS["watering_can"]["durability"]
+            if item["item_id"] == breeding.BRUSH:
+                item["brushes"] = breeding.brush_stock(c)
         return [item for item in items if item["item_id"]!=fungi.FRESH_COVER or item["quantity"]>0]
 
 @mcp.tool()
@@ -542,6 +544,8 @@ def buy_item(item_id: str, quantity: float=1) -> dict:
         ledger(c,"purchase",f"购买 {item['name']} × {quantity:g}",-cost)
         c.execute("INSERT OR IGNORE INTO inventory(item_id,quantity) VALUES(?,0)",(item_id,))
         c.execute("UPDATE inventory SET quantity=quantity+? WHERE item_id=?",(quantity,item_id))
+        if item_id == breeding.BRUSH:
+            breeding.add_brushes(c, int(quantity))
         if item.get("kind")=="treatment":
             medicines.sync(c,now_utc())
         return {"ok":True,"item":item["name"],"quantity":quantity,"cost":cost,"balance":balance(c)}
@@ -1387,6 +1391,7 @@ def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
 def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
     """将完成7日炼苗的幼苗移栽到阳台花盆；保留育苗年龄、健康和品种历史。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
         if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
         seedling=advance_seedling(c,seedling)
@@ -1407,11 +1412,16 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
         if float(pot["soil_l"])+1e-9<used+root_space:
             return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，幼苗需要{root_space:.2f}L"}
         now=now_utc().isoformat()
+        from .lifecycle import transplant_age, phase_for_age
+        from .engine import dimension_targets
+        age=transplant_age(species_id,seedling["age_hours"])
+        stage=phase_for_age(species_id,age/24)
+        height,canopy=dimension_targets(species_id,age/24)
         cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,age_hours,
-            seeded_at,seedling_age_hours,stage,health,water,nutrients,root_volume_l)
-            VALUES(?,?,?,?,?,?,?,'seedling',?,?,?,?)""",
-            (species_id,destination_pot_id,now,now,0.0,seedling["sown_at"],seedling["age_hours"],
-             seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"]))
+            seeded_at,seedling_age_hours,stage,health,water,nutrients,root_volume_l,height_cm,canopy_cm)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (species_id,destination_pot_id,now,now,age,seedling["sown_at"],seedling["age_hours"],stage,
+             seedling["health"],seedling["moisture"],45.0,sp["root_volume_l"],height,canopy))
         plant_id=cur.lastrowid
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(plant_id,destination_pot_id))
         advice=rotation_advice(c,destination_pot_id,species_id)
@@ -1424,7 +1434,7 @@ def transplant_seedling(seedling_id: int, destination_pot_id: int) -> dict:
         return {"ok":True,"seedling_id":seedling_id,"plant_id":plant_id,
             "species":sp["name"],"age_days":round(float(seedling["age_hours"])/24,2),
             "health":round(float(seedling["health"]),2),"destination_pot_id":destination_pot_id,
-            "rotation":advice}
+            "rotation":advice,"inherited_age_hours":age,"stage":stage,"height_cm":height,"canopy_cm":canopy}
 
 
 @mcp.tool()
@@ -1481,46 +1491,31 @@ def get_seedling_history(tray_id: int) -> dict:
 def get_propagation_status(plant_id: int) -> dict:
     """查看母株繁殖评分、繁殖方式和冷却剩余时间。"""
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
         if not p:
             return {"ok":False,"error":"植物不存在"}
-        sp=SPECIES[p["species_id"]]
-        score=mother_plant_score(p)
-        remaining=cooldown_remaining(p["last_propagated_at"])
-        method=sp["propagation"]
-        sterile=breeding.sterile(c,plant_id)
-        supported=not sterile and method in ("cutting","bulb","corm","tuber")
-        return {"ok":True,"plant_id":plant_id,"species":sp["name"],"propagation_method":method,
-                "mother_score":score,"required_score":MIN_MOTHER_SCORE,"sterile":sterile,
-                "eligible":bool(p["alive"] and supported and score>=MIN_MOTHER_SCORE and remaining==0),
-                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,
-                "cooldown_remaining_seconds":remaining,
-                "propagation_count":p["propagation_count"]}
+        now=now_utc()
+        simulate_plant(c,p,now)
+        p=c.execute("SELECT * FROM plants WHERE id=?",(plant_id,)).fetchone()
+        return reproduction.status(c,p,now)
 
 @mcp.tool()
 def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
-    """用高品质母株繁殖一株同品种后代。母株评分至少95分，成功后进入90天冷却。"""
+    """母株首次进入花苞期后解锁，存活且非休眠、评分至少92才可繁殖。成功后按品种进入冷却。"""
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
         mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
         if not mother:
             return {"ok":False,"error":"母株不存在"}
-        if breeding.sterile(c,mother_plant_id):
-            return {"ok":False,"error":"杂交 F1 不可育，不能通过扦插、分株等方式繁殖"}
-        simulate_plant(c,mother)
+        timestamp=now_utc()
+        simulate_plant(c,mother,timestamp)
         mother=c.execute("SELECT * FROM plants WHERE id=?",(mother_plant_id,)).fetchone()
-        if not mother["alive"]:
-            return {"ok":False,"error":"母株已死亡，不能繁殖"}
+        eligibility=reproduction.status(c,mother,timestamp)
+        if not eligibility["eligible"]:
+            return {**eligibility,"ok":False,"error":"；".join(eligibility["unmet_conditions"])}
         sp=SPECIES[mother["species_id"]]
-        method=sp["propagation"]
-        if method not in ("cutting","bulb","corm","tuber"):
-            return {"ok":False,"error":"该品种当前设定为播种繁殖，尚未开放营养繁殖"}
-        score=mother_plant_score(mother)
-        if score < MIN_MOTHER_SCORE:
-            return {"ok":False,"error":"母株评分不足95分，暂不能繁殖","mother_score":score,"required_score":MIN_MOTHER_SCORE}
-        remaining=cooldown_remaining(mother["last_propagated_at"])
-        if remaining>0:
-            return {"ok":False,"error":"母株仍在繁殖冷却期","cooldown_remaining_seconds":remaining}
+        days=eligibility["cooldown_days"]
         pot=c.execute("SELECT * FROM pots WHERE id=? AND stored=0",(destination_pot_id,)).fetchone()
         if not pot:
             return {"ok":False,"error":"目标花盆不存在"}
@@ -1531,7 +1526,7 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
         root_space=sp["root_volume_l"]*.7
         if float(pot["soil_l"])+1e-9 < used+root_space:
             return {"ok":False,"error":f"目标花盆根系空间不足：已使用{used:.2f}L，后代需要{root_space:.2f}L"}
-        now=now_utc().isoformat()
+        now=timestamp.isoformat()
         cur=c.execute("""INSERT INTO plants(species_id,pot_id,planted_at,last_simulated_at,stage,health,water,nutrients,root_volume_l)
                          VALUES(?,?,?,?,?,?,?,?,?)""",
                       (mother["species_id"],destination_pot_id,now,now,"seedling",90.0,55.0,60.0,sp["root_volume_l"]))
@@ -1543,13 +1538,13 @@ def propagate_plant(mother_plant_id: int, destination_pot_id: int) -> dict:
                       (child_id,sp["name"],*genes(c,mother_plant_id),mother_plant_id))
         c.execute("UPDATE pots SET occupied_by=COALESCE(occupied_by,?) WHERE id=?",(child_id,destination_pot_id))
         # Successful propagation costs the mother a little condition and starts a long recovery period.
-        c.execute("UPDATE plants SET last_propagated_at=?,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
+        c.execute("UPDATE plants SET last_propagated_at=?,propagation_unlocked=1,propagation_count=propagation_count+1,health=MAX(0,health-2) WHERE id=?",
                   (now,mother_plant_id))
         c.execute("INSERT INTO events(created_at,plant_id,event_type,detail) VALUES(?,?,?,?)",
-                  (now,mother_plant_id,"propagation",f"繁殖成功，后代植株 #{child_id}；母株进入{PROPAGATION_COOLDOWN_DAYS}天冷却期"))
+                  (now,mother_plant_id,"propagation",f"繁殖成功，后代植株 #{child_id}；母株进入{days}天冷却期"))
         return {"ok":True,"mother_plant_id":mother_plant_id,"offspring_plant_id":child_id,
-                "species":sp["name"],"method":method,"mother_score":score,
-                "cooldown_days":PROPAGATION_COOLDOWN_DAYS,"next_available_at":(now_utc()+__import__("datetime").timedelta(days=PROPAGATION_COOLDOWN_DAYS)).isoformat()}
+                "species":sp["name"],"method":eligibility["propagation_method"],"mother_score":eligibility["mother_score"],
+                "cooldown_days":days,"next_available_at":(timestamp+timedelta(days=days)).isoformat()}
 
 @mcp.tool()
 def water_plant(plant_id: int, amount_ml: float) -> dict:

@@ -99,7 +99,7 @@ ITEMS.update({
     "perlite": {"name":"珍珠岩改良颗粒","kind":"amendment","price":6,"unit":"L"},
     "preventive_horticultural_oil": {"name":"园艺矿物油（预防护理）","kind":"prevention","price":16,"unit":"瓶","prevents":["aphids","spider_mites","whiteflies","thrips"],"duration_days":7,"prevention_strength":0.45},
     "preventive_soil_bio": {"name":"土壤生防菌剂（预防护理）","kind":"prevention","price":19,"unit":"包","prevents":["root_rot","damping_off","fungus_gnats"],"duration_days":10,"prevention_strength":0.5},
-    "pollination_brush": {"name":"授粉笔","kind":"tool","price":15,"unit":"支"},
+    "pollination_brush": {"name":"授粉笔","kind":"tool","price":15,"unit":"支","durability":15},
     "seed_trait_analyzer": {"name":"种子性状检测仪","kind":"tool","price":150,"unit":"台"},
     "seed_trait_reagent": {"name":"检测试剂","kind":"tool","price":1,"unit":"份"},
     "watering_can": {"name":"长嘴浇水壶","kind":"tool","price":22,"durability":100,"unit":"把",

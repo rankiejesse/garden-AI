@@ -52,7 +52,8 @@ def test_seedling_tray_setup_sowing_and_reusable_dome(tmp_path, monkeypatch):
     assert status["seedlings"][0]["label"] == "春播万寿菊A批"
 
 
-def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, monkeypatch):
+@pytest.mark.parametrize("species",["marigold","lavender"])
+def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, monkeypatch, species):
     _db(tmp_path, monkeypatch)
     now = datetime.now(timezone.utc)
     _give("pot_large", 0)
@@ -74,9 +75,9 @@ def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, m
         seedling_id = conn.execute(
             """INSERT INTO seedlings(tray_id,cell_index,species_id,sown_at,last_simulated_at,
                age_hours,stage,health,moisture,vigor)
-               VALUES(?,1,'marigold',?,?,?, 'ready_to_harden',92,65,80)""",
-            (tray_id, now.isoformat(), now.isoformat(),
-             24 * (SPECIES["marigold"]["germination_days"] + 12))
+               VALUES(?,1,?,?,?, ?, 'ready_to_harden',92,65,80)""",
+            (tray_id,species,now.isoformat(),now.isoformat(),
+             24*(40 if species=="marigold" else SPECIES[species]["germination_days"]+12))
         ).lastrowid
 
     fake_day = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
@@ -96,15 +97,18 @@ def test_hardening_requires_seven_distinct_days_and_transplant_ready(tmp_path, m
     with db.connect() as conn:
         seedling = conn.execute("SELECT status,transplanted_plant_id FROM seedlings WHERE id=?",
                                 (seedling_id,)).fetchone()
-        plant = conn.execute("SELECT species_id,age_hours,seedling_age_hours,seeded_at,stage FROM plants WHERE id=?",
+        plant = conn.execute("SELECT species_id,age_hours,seedling_age_hours,seeded_at,stage,height_cm,canopy_cm FROM plants WHERE id=?",
                              (planted["plant_id"],)).fetchone()
     assert seedling["status"] == "transplanted"
     assert seedling["transplanted_plant_id"] == planted["plant_id"]
-    assert plant["species_id"] == "marigold"
-    assert plant["age_hours"] == 0
+    assert plant["species_id"] == species
+    cap=SPECIES[species]["days_to_maturity"]*.75*24-1
+    assert plant["age_hours"]==min(cap,plant["seedling_age_hours"])>0
+    assert (plant["age_hours"]==cap)==(species=="marigold")
     assert plant["seedling_age_hours"] >= 24 * 10
     assert plant["seeded_at"] == now.isoformat()
-    assert plant["stage"] == "seedling"
+    assert plant["stage"] in {"seedling","vegetative"}
+    assert plant["height_cm"]>0 and plant["canopy_cm"]>0
 
 
 def test_seedling_tray_cleaning_archives_history_and_reuses_cells(tmp_path, monkeypatch):

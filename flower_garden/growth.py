@@ -35,7 +35,11 @@ def describe(p, color):
         if p["water"] < 25: symptoms.append("叶片可能因缺水下垂")
         if p["nutrients"] < 25: symptoms.append("营养不足，叶色可能变浅")
         if p["health"] < 60: symptoms.append("植株状态较弱，注意检查病虫害")
+    age=float(p["age_hours"]) if "age_hours" in p.keys() else 0
+    maturity=24*SPECIES[p["species_id"]]["days_to_maturity"]
     return dict(stage=stage,description=scene,color=color,form=form,
+                growth_percent=round(min(100,age/maturity*100),1),
+                hours_to_first_bloom=round(max(0,maturity-age),1) if p["alive"] else None,
                 height_cm=round(p["height_cm"],2),leaves=p["leaf_count"],
                 branches=p["branch_count"],flowers=p["flower_count"],symptoms=symptoms)
 

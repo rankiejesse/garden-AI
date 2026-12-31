@@ -40,6 +40,41 @@ def pollinate(father, mother):
     return action("pollinate_flowers", father_plant_id=father, mother_plant_id=mother)
 
 
+def test_brush_migration_discount_and_fifo(garden):
+    garden[0] = garden[0].replace(day=18)
+    father, mother = parents()
+    with db.connect() as conn:
+        conn.execute("DROP TABLE pollination_brushes")
+        conn.execute("UPDATE inventory SET quantity=2 WHERE item_id=?", (breeding.BRUSH,))
+    db.init_db()
+    started = action("get_breeding_status")["brushes"]
+    assert [brush["durability"] for brush in started] == [15, 15]
+    assert server.buy_item(breeding.BRUSH, 2)["cost"] == 28.5
+    assert not pollinate(father, 999)["ok"]
+    assert [brush["durability"] for brush in action("get_breeding_status")["brushes"]] == [15]*4
+    with db.connect() as conn:
+        conn.execute("UPDATE plants SET flower_count=46 WHERE id=?", (mother,))
+    for index in range(15):
+        used = pollinate(father, mother)["brush_used"]
+        assert used == {"id": started[0]["id"], "durability": 14-index, "depleted": index == 14}
+    assert pollinate(father, mother)["brush_used"]["id"] == started[1]["id"]
+    db.init_db()
+    row = next(item for item in server.get_inventory() if item["item_id"] == breeding.BRUSH)
+    assert row["quantity"] == 3
+    assert [brush["durability"] for brush in row["brushes"]] == [14, 15, 15]
+    for _ in range(30):
+        assert pollinate(father, mother)["ok"]
+    assert pollinate(father, mother)["error"] == "双亲都须在自己的阳台上，且至少有一朵开放的花"
+    with db.connect() as conn:
+        conn.execute("UPDATE plants SET flower_count=20 WHERE id=?", (mother,))
+    for _ in range(14):
+        assert pollinate(father, mother)["ok"]
+    db.init_db()
+    assert not action("get_breeding_status")["has_brush"]
+    assert not any(item["item_id"] == breeding.BRUSH for item in server.get_inventory())
+    assert "购买" in pollinate(father, mother)["error"]
+
+
 def test_pollination_shared_pot_nectar_harvest_and_old_action(garden):
     father, mother = parents()
     assert not pollinate(father, mother)["ok"]

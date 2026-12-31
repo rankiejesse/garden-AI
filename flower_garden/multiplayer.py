@@ -41,7 +41,7 @@ from . import aid, guide, pro_breeding, release
 from .growth import illustration as plant_illustration
 from .web_accounts import register_pages, SESSION_LIFETIME
 from .catalog import SPECIES
-from .fair import fresh, premiums
+from .fair import fresh, premiums, is_rare_color
 from .plant_health import active_issue_effects
 from .seasons import genes
 
@@ -80,6 +80,9 @@ CREATE TABLE IF NOT EXISTS golden_bell(id INTEGER PRIMARY KEY, player_id INTEGER
 CREATE TABLE IF NOT EXISTS bell_messages(id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES players(id),
  name TEXT NOT NULL, body TEXT NOT NULL, posted TEXT NOT NULL, game_time TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS bell_message_quota ON bell_messages(player_id,posted);
+CREATE TABLE IF NOT EXISTS hybrid_seed_gift_clock (
+ player_id INTEGER PRIMARY KEY REFERENCES players(id), sent_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS bell_message_reads (
  player_id INTEGER PRIMARY KEY REFERENCES players(id), newest_id INTEGER NOT NULL
 );
@@ -862,6 +865,9 @@ class World:
             return row["view"] if row else "modern"
 
     def ai_browser_action(self,session,mode,action,args):
+        if action=="world_visit" and mode=="world":
+            require(set(args)=={"target_id"},"请选择邻居")
+            return self.visit(session,args["target_id"],browser_preview=True)
         if action=="world_market" and mode=="world":
             return self.market()
         if action=="world_golden_bell" and mode=="world":
@@ -1048,9 +1054,9 @@ class World:
                 return self._attach_game_version(c, pid, action, result)
             return self._once(c,pid,request_id,json_safe(['call',action,args]),execute)
 
-    def visit(self,token,target_id,request_id=None):
+    def visit(self,token,target_id,request_id=None,*,browser_preview=False):
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
-            a=self._actor(c,token)
+            a=(self.browser_actor if browser_preview else self._actor)(c,token)
             target=self._target(c,target_id,a['id'])
             target_id=target['id']
             def execute():
@@ -1059,9 +1065,14 @@ class World:
                     engine.simulate_all()
                     with db.connect() as local:
                         from .lifecycle import final_bloom_note
+                        pods=solo.breeding.public_pods(local,now)
                         plants=[dict(id=r['id'],species_id=r['species_id'],name=SPECIES[r['species_id']]['name'],stage=r['stage'],water=round(r['water'],2),flower_count=r['flower_count'],color=solo.discovery.public_color(local,r['id']),
                                      final_bloom_note=final_bloom_note(r,local))
                                 for r in local.execute('SELECT * FROM plants WHERE alive=1 AND uprooted=0 ORDER BY id')]
+                        for plant in plants:
+                            plant["seed_pods"]=pods.get(plant["id"],[])
+                            plant["ripening_pod_count"]=sum(p["status"]=="growing" for p in plant["seed_pods"])
+                            plant["ripe_pod_count"]=len(plant["seed_pods"])-plant["ripening_pod_count"]
                         hive=bees.status(local,now)
                         works=gallery.frames(local, public=True)
                         friend=self._friendship(c,a["id"],target_id)
@@ -1074,7 +1085,7 @@ class World:
                                     culture["misted_today"]=culture["box_id"] in misted
                                     culture["can_mist"]=culture["can_mist"] and not culture["misted_today"]
                         from .human_game import layout
-                        plan = layout(local, public=True) if isinstance(token, HumanSession) else None
+                        plan = layout(local, public=True) if browser_preview or isinstance(token, HumanSession) else None
                         if plan is not None:
                             from .growth_art import fungus_art
                             for box in cultures:
@@ -1097,13 +1108,14 @@ class World:
                                     "already_picked":self._theft_on_cooldown(c,now,a,"steal"),
                                     "already_picked_fungus":self._theft_on_cooldown(c,now,a,"steal_fungus")}
                 self._save(c,target_id,p)
-                self._log(c,now,a['id'],target_id,'visit',None,{})
+                if not browser_preview:
+                    self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
                             bees_active=bool(hive["hive"] and hive["hive"]["active"]),
                             bee_sugar_feed_capacity=hive["hive"]["sugar_feed_capacity"] if hive["hive"] else 0,
                             has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
                             **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
-            return self._once(c, a['id'], request_id, json_safe(["visit", target_id]), execute)
+            return self._once(c,a['id'],request_id,json_safe(["visit",target_id]),execute)
 
     def public_gallery(self, target_id, frame_id=None, *, include_all_svg=False):
         if frame_id is not None:
@@ -1217,26 +1229,35 @@ class World:
 
     def seed_market(self, token, command="browse", *, seed_id=None, listing_id=None, price=None,
                     species_id="", color="", form="", scent="", sort="newest", offset=0, limit=20,
-                    request_id=None):
+                    request_id=None, rare_only=False):
         require(command in {"browse","mine","history","list","withdraw","buy"},"未知的种子市场操作")
         require(sort in {"newest","price_asc","price_desc"},"未知的价格排序方式")
         limit,offset=max(1,min(100,limit)),max(0,offset)
         with self._transaction() as (c,now), tempfile.TemporaryDirectory() as folder:
             actor=self._actor(c,token)["id"]
             if command in {"browse","mine","history"}:
+                c.create_function("is_rare_color",2,is_rare_color,deterministic=True)
                 ordering={"newest":"m.id DESC","price_asc":"m.price ASC,m.id DESC",
                           "price_desc":"m.price DESC,m.id DESC"}[sort]
-                rows=c.execute(f"""SELECT m.* FROM hybrid_seed_market m
-                    JOIN cultivar_registry r ON r.id=m.cultivar_id JOIN players p ON p.id=m.seller
-                    WHERE ((?='browse' AND m.status='listed' AND p.account_state='active')
+                visible="""((?='browse' AND m.status='listed' AND p.account_state='active')
                         OR (?='mine' AND m.seller=? AND m.status='listed')
-                        OR (?='history' AND m.status='sold' AND (m.seller=? OR m.buyer=?)))
+                        OR (?='history' AND m.status='sold' AND (m.seller=? OR m.buyer=?)))"""
+                scope=(command,command,actor,command,actor,actor)
+                rows=c.execute(f"""SELECT m.*,p.name AS seller_name FROM hybrid_seed_market m
+                    JOIN cultivar_registry r ON r.id=m.cultivar_id JOIN players p ON p.id=m.seller
+                    WHERE {visible}
                     AND (?='' OR r.species_id=?) AND (?='' OR r.color=?)
                     AND (?='' OR r.form=?) AND (?='' OR r.scent=?)
+                    AND (NOT ? OR is_rare_color(r.species_id,r.color))
                     ORDER BY {ordering} LIMIT ? OFFSET ?""",
-                    (command,command,actor,command,actor,actor,species_id,species_id,
-                     color,color,form,form,scent,scent,limit+1,offset)).fetchall()
+                    (*scope,species_id,species_id,
+                     color,color,form,form,scent,scent,rare_only,limit+1,offset)).fetchall()
+                options=c.execute(f"""SELECT DISTINCT r.species_id,r.color,r.form,r.scent
+                    FROM hybrid_seed_market m JOIN cultivar_registry r ON r.id=m.cultivar_id
+                    JOIN players p ON p.id=m.seller WHERE {visible}""",scope).fetchall()
                 return {"ok":True,"items":[pro_breeding.market_entry(c,row,actor) for row in rows[:limit]],
+                        "filters":{key:sorted({row[key] for row in options if row[key]})
+                                   for key in ("species_id","color","form","scent")},
                         "next_offset":offset+limit if len(rows)>limit else None}
 
             def transact():
@@ -1249,6 +1270,7 @@ class World:
                             AND transferred=0 AND listing_id IS NULL AND cultivar_id IS NOT NULL""",(seed_id,)).fetchone()
                         require(row is not None,"仅可上架已经检测、尚未播种且未上架的杂交种子")
                         origin=pro_breeding.seed_origin(local,row)
+                        require("gift_from" not in origin,"获赠的杂交种子只能自己播种")
                         key=c.execute("""INSERT INTO hybrid_seed_market(seller,seed_id,cultivar_id,
                             price,traits,origin,listed_at) VALUES(?,?,?,?,?,?,?)""",
                             (actor,seed_id,row["cultivar_id"],round(price,2),row["traits"],json_safe(origin),now.isoformat())).lastrowid
@@ -1351,7 +1373,19 @@ class World:
             pid=self._actor(c,token)["id"]
             path=self._load(c,now,pid,folder)
             with self._using(c,now,path),db.connect() as local:
-                return {"ok":True,"items":gifts.choices(local,now)}
+                seeds=[{"kind":"hybrid_seed","item_id":str(seed["id"]),"name":seed["species"]+"杂交种子",
+                        "quantity":1} for seed in solo.breeding.status(local,now)["seeds"]
+                       if not seed["listing_id"] and "gift_from" not in seed["origin"]]
+                return {"ok":True,"items":gifts.choices(local,now)+seeds,
+                        "hybrid_seed_gift":self._seed_gift_status(c,pid,now)}
+
+    @staticmethod
+    def _seed_gift_status(c,pid,now):
+        row=c.execute("SELECT sent_at FROM hybrid_seed_gift_clock WHERE player_id=?",(pid,)).fetchone()
+        ready=engine.parse_dt(row["sent_at"])+timedelta(days=gifts.SEED_COOLDOWN_DAYS) if row else now
+        return {"cooldown_days":gifts.SEED_COOLDOWN_DAYS,"can_gift":ready<=now,
+                "remaining_hours":round(max(0,(ready-now).total_seconds()/3600),2),
+                "next_at":ready.isoformat() if ready>now else None}
 
     def gift_item(self,token,target_id,item_kind,item_id,quantity=1,note="",request_id=None):
         require(item_kind in gifts.KINDS,"未知礼物类别")
@@ -1368,12 +1402,31 @@ class World:
 
             def execute():
                 self._require_friend(c,pid,target)
+                if item_kind=="hybrid_seed":
+                    require(self._seed_gift_status(c,pid,now)["can_gift"],"赠送杂交种子仍在两花历日冷却中")
+                    require(item_id.isascii() and item_id.isdecimal() and len(item_id)<=12,"杂交种子编号无效")
                 source=self._load(c,now,pid,folder)
                 destination=self._load(c,now,target,folder)
                 with db.using_database(source),db.connect() as src, db.using_database(destination),db.connect() as dst:
-                    item=next((row for row in gifts.choices(src,now)
-                               if row["kind"]==item_kind and row["item_id"]==item_id),None)
-                    require(item is not None and quantity<=item["quantity"],"礼物不可赠送、已过期或数量不足")
+                    if item_kind=="hybrid_seed":
+                        seed=src.execute("""SELECT * FROM hybrid_seeds WHERE id=? AND plant_id IS NULL
+                            AND transferred=0 AND listing_id IS NULL""",(item_id,)).fetchone()
+                        require(seed is not None,"种子不在背包、已播种或已上架")
+                        with pro_breeding.using_world(c,pid):
+                            origin=pro_breeding.seed_origin(src,seed)
+                        require("gift_from" not in origin,"获赠的杂交种子只能自己播种")
+                        origin["gift_from"]={"name":actor["name"],"player_id":public_id(pid),"note":note,
+                                             "received_at":now.isoformat()}
+                        received=dst.execute("INSERT INTO hybrid_seeds(traits,origin,cultivar_id) VALUES(?,?,?)",
+                            (seed["traits"],json_safe(origin),seed["cultivar_id"])).lastrowid
+                        src.execute("UPDATE hybrid_seeds SET transferred=1 WHERE id=?",(item_id,))
+                        item={"name":SPECIES[origin["species_id"]]["name"]+"杂交种子"}
+                        c.execute("""INSERT INTO hybrid_seed_gift_clock VALUES(?,?)
+                            ON CONFLICT(player_id) DO UPDATE SET sent_at=excluded.sent_at""",(pid,now.isoformat()))
+                    else:
+                        item=next((row for row in gifts.choices(src,now)
+                                   if row["kind"]==item_kind and row["item_id"]==item_id),None)
+                        require(item is not None and quantity<=item["quantity"],"礼物不可赠送、已过期或数量不足")
                     if item_kind=="honey":
                         src.execute("UPDATE bee_honey_stock SET quantity=quantity-? WHERE honey_type=?",(quantity,item_id))
                         dst.execute("""INSERT INTO bee_honey_stock(honey_type,quantity) VALUES(?,?)
@@ -1381,14 +1434,15 @@ class World:
                         dst.execute("""INSERT INTO received_honey VALUES(?,?)
                             ON CONFLICT(honey_type) DO UPDATE SET quantity=quantity+excluded.quantity""",(item_id,quantity))
                         received=item_id
-                    else:
+                    elif item_kind!="hybrid_seed":
                         received=self._gift_arrangement(src,dst,now,actor["name"],item_kind,int(item_id))
                 self._save(c,pid,source)
                 self._save(c,target,destination)
                 detail={"item_kind":item_kind,"name":item["name"],"quantity":quantity,
                         "received_id":received,"note":note}
                 self._log(c,now,pid,target,"gift_item",None,detail)
-                return {"ok":True,**detail}
+                return {"ok":True,**detail,**({"hybrid_seed_gift":self._seed_gift_status(c,pid,now)}
+                                              if item_kind=="hybrid_seed" else {})}
 
             return self._once(c,pid,request_id,json_safe(["gift_item",target,item_kind,item_id,quantity,note]),execute)
 
@@ -1505,19 +1559,13 @@ class World:
                 day=now.astimezone(CN).date().isoformat()
                 if pid==target_id:
                     require(len(body)<=100,"自己的留言最多100字")
-                    note=c.execute("SELECT id FROM guestbook WHERE actor=? AND target=? AND deleted=0 ORDER BY id DESC LIMIT 1",(pid,pid)).fetchone()
-                    if note:
-                        c.execute("UPDATE guestbook SET body=? WHERE id=?",(body,note["id"]))
-                        return dict(ok=True,message_id=note["id"],target_id=public_id(pid))
-                    mid=c.execute("INSERT INTO guestbook(actor,target,body,day,event_at) VALUES(?,?,?,?,?)",
-                                  (pid,pid,body,day,now.isoformat())).lastrowid
-                    c.execute("INSERT INTO guestbook_board(message_id) VALUES(?)",(mid,))
-                    return dict(ok=True,message_id=mid,target_id=public_id(pid))
-                require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target=? AND day=?',(pid,target_id,day)).fetchone()[0]<3,'今天给这位园丁的留言已达3条')
-                require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target<>actor AND day=?',(pid,day)).fetchone()[0]<20,'今天的留言已达20条')
+                else:
+                    require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target=? AND day=?',(pid,target_id,day)).fetchone()[0]<3,'今天给这位园丁的留言已达3条')
+                    require(c.execute('SELECT count(*) FROM guestbook WHERE actor=? AND target<>actor AND day=?',(pid,day)).fetchone()[0]<20,'今天的留言已达20条')
                 mid=c.execute('INSERT INTO guestbook(actor,target,body,day,event_at) VALUES(?,?,?,?,?)',(pid,target_id,body,day,now.isoformat())).lastrowid
                 c.execute("INSERT INTO guestbook_board(message_id) VALUES(?)",(mid,))
-                self._log(c,now,pid,target_id,'message',mid,{'message_id':mid})
+                if pid!=target_id:
+                    self._log(c,now,pid,target_id,'message',mid,{'message_id':mid})
                 return dict(ok=True,message_id=mid,target_id=public_id(target_id),
                             visibility=self._board_visibility(c,target_id),flower_date=flower_date(now))
             return self._once(c,pid,request_id,json_safe(['message',target_id,body]),execute)
@@ -2039,11 +2087,11 @@ def world_seed_market(player_key: str, command: str = "browse", seed_id: int | N
                       listing_id: int | None = None, price: float | None = None,
                       species_id: str = "", color: str = "", form: str = "", scent: str = "",
                       sort: str = "newest", offset: int = 0, limit: int = 20,
-                      request_id: str | None = None) -> dict:
-    """联机种子市场。browse 浏览、mine 我的上架、history 我的成交、list 上架、withdraw 撤回、buy 购买。成交手续费5%。"""
+                      request_id: str | None = None, rare_only: bool = False) -> dict:
+    """联机种子市场。browse 浏览、mine 我的上架、history 我的成交。rare_only 只看稀有花色。list 上架，withdraw 撤回，buy 购买，成交手续费5%。"""
     return response(world().seed_market,player_key,command,seed_id=seed_id,listing_id=listing_id,
                     price=price,species_id=species_id,color=color,form=form,scent=scent,sort=sort,
-                    offset=offset,limit=limit,request_id=request_id)
+                    offset=offset,limit=limit,request_id=request_id,rare_only=rare_only)
 
 @mcp.tool()
 def world_friend(player_key:str,target_id:str|int,action:str='request')->dict:
@@ -2062,13 +2110,13 @@ def world_gift_flower(player_key:str,target_id:str|int,flower_id:int,request_id:
 
 @mcp.tool()
 def world_gift_items(player_key:str)->dict:
-    """列出当前可以送给好友的库存礼物，排除收到的礼物和过期物品。"""
+    """查看可赠库存和杂交种子冷却；每个联机账号每2花历日最多成功送出1颗杂交种子。"""
     return response(world().gift_items,player_key)
 
 @mcp.tool()
 def world_gift_item(player_key:str,target_id:str|int,item_kind:str,item_id:str,quantity:int=1,
                     note:str="",request_id:str|None=None)->dict:
-    """赠送好友礼物，可附最多300字赠语。用品类及编号以 world_gift_items 为准；收到的礼物不能转赠。"""
+    """赠送好友礼物，可附300字赠语。hybrid_seed 每次1颗，共用2花历日冷却；获赠种子不能转赠或上架。"""
     return response(world().gift_item,player_key,target_id,item_kind,item_id,quantity,note,request_id)
 
 @mcp.tool()
@@ -2103,7 +2151,7 @@ def world_visitors(player_key:str,limit:int=30,before_id:int|None=None)->dict:
 
 @mcp.tool()
 def world_leave_message(player_key:str,target_id:str|int,body:str,request_id:str|None=None)->dict:
-    """向其他园丁留言（最多300字）。目标是自己时写或编辑唯一的自留留言（最多100字）。"""
+    """发表一条新留言，给自己留言最多100字，给其他园丁最多300字。每块留言板可同时置顶一条。"""
     return response(world().leave_message,player_key,target_id,body,request_id)
 
 @mcp.tool()

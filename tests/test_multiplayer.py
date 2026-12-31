@@ -646,6 +646,15 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(self.w.call(self.keys[1],"pollinate_flowers",
                          {"father_plant_id":father,"mother_plant_id":mother},request_id="pollinate"),result)
         self.assertEqual(len(self.call(1,"get_breeding_status")["pods"]),1)
+        public=self.w.visit(self.keys[2],1)["plants"]
+        public_mother=next(plant for plant in public if plant["id"]==mother)
+        self.assertEqual(public_mother["ripening_pod_count"],1)
+        self.assertEqual(public_mother["ripe_pod_count"],0)
+        self.assertEqual(set(public_mother["seed_pods"][0]),{"status","status_label","progress_percent"})
+        self.assertTrue(self.call(1,"buy_item",item_id="pollination_brush")["ok"])
+        brushes=self.call(1,"get_breeding_status")["brushes"]
+        self.assertEqual([brush["durability"] for brush in brushes],[14,15])
+        self.assertEqual(self.w.solo_call(self.keys[1],"get_breeding_status",{})["brushes"],[])
         self.assertEqual(self.w.solo_call(self.keys[1],"get_breeding_status",{})["pods"],[])
         with self.assertRaisesRegex(mp.WorldError,"没有可摘"):
             self.w.transfer_flower(self.keys[2],1,"steal",plant_id=mother)

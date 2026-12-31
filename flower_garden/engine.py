@@ -63,18 +63,27 @@ MATURE_SIZE = {
     "freesia": (35,20), "cyclamen": (20,25),
 }
 
-def advance_dimensions(species_id, age_days, height, canopy, growth, health, supported=False):
-    """Approach age-dependent size gradually, including undersized legacy plants."""
+def dimension_targets(species_id,age_days,supported=False):
     sp = SPECIES[species_id]
     maturity = float(sp["days_to_maturity"])
     emergence = min(2.0, maturity * .10)
     if age_days < emergence:
-        return height, canopy
+        return 0.0,0.0
     progress = clamp((age_days-emergence)/(maturity-emergence), 0, 1)
     fraction = .06 + .94 * progress
     h, c = MATURE_SIZE[species_id]
-    vigor = clamp(health/100, .25, 1)
-    targets = (h*fraction*(1+.18*supported), c*fraction*(1-.12*supported))
+    return h*fraction*(1+.18*supported),c*fraction*(1-.12*supported)
+
+
+def advance_dimensions(species_id, age_days, height, canopy, growth, health, supported=False):
+    """Approach age-dependent size gradually, including undersized legacy plants."""
+    maturity=float(SPECIES[species_id]["days_to_maturity"])
+    emergence=min(2.0,maturity*.10)
+    if age_days<emergence:
+        return height,canopy
+    h,c=MATURE_SIZE[species_id]
+    targets=dimension_targets(species_id,age_days,supported)
+    vigor=clamp(health/100,.25,1)
     # A bounded catch-up rate repairs old saves without shrinking pruned plants.
     rate = clamp(growth, 0, 1)*vigor
     return tuple(value + min(max(0, target-value), maximum*rate/(max(1,maturity-emergence)*24)*2)
@@ -169,6 +178,9 @@ def _simulate_plant(conn, plant, now=None, weather=None):
     hemisphere = str(settings.get("hemisphere", "north"))
     flower_count = int(plant["flower_count"])
     previous_phase = plant["stage"]
+    from .reproduction import UNLOCKED_STAGES
+    propagation_unlocked=(plant["propagation_unlocked"] if "propagation_unlocked" in plant.keys() else 0)
+    propagation_unlocked=bool(propagation_unlocked or previous_phase in UNLOCKED_STAGES or discovered)
     held = int(plant["held_hours"]) if "held_hours" in plant.keys() else 0
     bloom_started=plant["bloom_started_at"] if "bloom_started_at" in plant.keys() else None
     soil_state = None
@@ -364,6 +376,7 @@ def _simulate_plant(conn, plant, now=None, weather=None):
                 lost_blooms = 0
             flower_count += max(1, int(round(health / 35)) - lost_blooms)
         previous_phase = phase
+        propagation_unlocked=propagation_unlocked or phase in UNLOCKED_STAGES
         if phase == "dead":
             alive, reason = 0, "植物达到寿命并自然衰老"
             break
@@ -394,6 +407,8 @@ def _simulate_plant(conn, plant, now=None, weather=None):
       (now.isoformat(), age, held, bloom_started, phase, health, water, nutrients, stress, severe, alive, flower_count,
        roots, height, canopy, branches, leaves, recovery_progress, resilience, leaf_damage,
        season_state, dormancy_hours, winter_damage, last_season_year, reason, plant["id"]))
+    if propagation_unlocked and isinstance(conn,sqlite3.Connection):
+        conn.execute("UPDATE plants SET propagation_unlocked=1 WHERE id=? AND propagation_unlocked=0",(plant["id"],))
     if reason:
         if isinstance(conn, sqlite3.Connection):
             from .breeding import mother_lost

@@ -1,5 +1,5 @@
 import {renderScene, place} from './scene.js';
-import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus, breedingPanel} from './panels.js';
+import {shop, bag, care, nursery, workshop, assets, equipment, useProduct, fungus, breedingPanel, bouquet} from './panels.js';
 import {collections, neighbors, galleryStrip, market, messageBoard, messageSettings} from './collections.js';
 
 const root = document.querySelector('#garden');
@@ -298,7 +298,7 @@ async function renderPage(stillIdle){
     (key==='neighbors'&&pending?' <small>待处理 '+num(pending)+'</small>':'')+'</button>').join('');
   const stamp=d.flower_date ? d.flower_date : new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(d.time));
   let body='';
-  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row">'+button('育苗盘',()=>nursery(game))+button('杂交育种',()=>breedingPanel(game))+button('花艺与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+
+  if(state.tab==='balcony') body = renderScene(game)+ '<div class="row balcony-actions">'+button('育苗盘',()=>nursery(game))+button('杂交育种',()=>breedingPanel(game))+button('制作花束',()=>bouquet(game))+button('花展与订单',()=>workshop(game))+button('设备',()=>equipment(game))+button('场地与仓库',()=>assets(game))+
     (mode==='world'&&!readonly?button('留言板',()=>messageBoard(game)):'')+'</div>'+galleryStrip(game);
   if(state.tab==='shop')body=shop(game);
   if(state.tab==='bag')body=bag(game);

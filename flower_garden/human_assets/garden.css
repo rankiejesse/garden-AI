@@ -80,3 +80,26 @@ fieldset{border:1px solid var(--line);border-radius:9px}fieldset label{display:f
 .handbook-notes dt{font-weight:650;color:#4a5c43}
 .handbook-notes dd{margin:.08rem 0 .48rem}
 .board-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.balcony-actions{gap:.35rem;margin:.55rem 0}
+.balcony-actions button,.seed-stall-footer button{min-height:30px;padding:.25rem .55rem;font-size:.8rem}
+.neighbor-badge.bronze{background:#ecd0bd;color:#743719}
+.neighbor-badge.silver{background:#dce6ef;color:#304d63}
+.neighbor-badge.gold{background:#f4df92;color:#654700}
+.neighbor-badge.rainbow{background:linear-gradient(135deg,#f6c6d5,#f8e2a5,#c8e5f5);color:#503764}
+.seed-filters{display:flex;gap:.45rem;overflow-x:auto;margin:.4rem 0 .65rem;padding:0 0 .25rem;overscroll-behavior-inline:contain}
+.seed-filters label{display:grid;flex:0 0 auto;gap:.15rem;color:#526650;font-size:.7rem}
+.seed-filters select{min-height:32px;max-width:9rem;padding:.2rem .35rem;font-size:.78rem;background:#edf2e6}
+.seed-stalls{display:grid;gap:.45rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}
+.seed-stall{min-width:0;padding:.55rem .65rem;border:1px solid #d9e2cf;border-radius:.65rem;background:#fcfbf4}
+.seed-stall h3{margin:0;font-size:.95rem;overflow-wrap:anywhere}
+.seed-price{font-size:.8rem;font-weight:700;color:#80540e;background:#f8ebcc;padding:.12rem .35rem;border-radius:.35rem}
+.seed-seller,.seed-stall-footer small{font-size:.73rem;color:#566550;overflow-wrap:anywhere}
+.seed-traits{display:flex;flex-wrap:wrap;gap:.22rem;margin:.32rem 0}
+.seed-traits span{font-size:.72rem;padding:.12rem .33rem;border-radius:.35rem;color:#4b3a62;background:#eee5f5}
+.seed-traits span:nth-child(2){color:#2d5942;background:#e2efe3}
+.seed-traits span:nth-child(3){color:#345970;background:#e1eef4}
+.seed-traits span:nth-child(4){color:#5e5739;background:#f1eddb}
+.seed-stall-footer{gap:.25rem;align-items:start}
+.seed-stall-footer details{min-width:0;flex:1}
+.seed-stall-footer summary{font-size:.74rem;color:#4b624d;cursor:pointer;padding:.32rem 0}
+.rare-seed-label{display:inline-block;margin:.16rem 0;padding:.1rem .38rem;border-radius:.35rem;background:#f5e0a5;color:#654600;font-size:.73rem;font-weight:700}

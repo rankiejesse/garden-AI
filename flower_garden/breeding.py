@@ -6,10 +6,28 @@ from random import Random, SystemRandom
 from . import discovery, pro_breeding
 from .catalog import SPECIES
 from .db import connect
-from .fair import PALETTES, draw_color
+from .fair import draw_color, is_rare_color
 from .seasons import genes
 
 BRUSH = "pollination_brush"
+
+
+def add_brushes(conn, count):
+    from .catalog import ITEMS
+
+    conn.executemany("INSERT INTO pollination_brushes(durability) VALUES(?)",
+                     ((ITEMS[BRUSH]["durability"],) for _ in range(count)))
+
+
+def migrate_brushes(conn):
+    stock = conn.execute("SELECT quantity FROM inventory WHERE item_id=?", (BRUSH,)).fetchone()
+    if stock and stock["quantity"] > 0:
+        tracked = conn.execute("SELECT COUNT(*) FROM pollination_brushes").fetchone()[0]
+        add_brushes(conn, max(0, int(stock["quantity"]) - tracked))
+
+
+def brush_stock(conn):
+    return [dict(row) for row in conn.execute("SELECT id,durability FROM pollination_brushes ORDER BY id")]
 MIN_DAYS, MAX_DAYS = 3, 7
 MIN_SEEDS, MAX_SEEDS = 1, 3
 POD_LABELS = {"growing": "结籽中", "ripe": "可以采种", "failed": "母株损失，结籽失败",
@@ -32,7 +50,7 @@ def flower_multiplier(conn, flower):
     if not sterile(conn, flower["plant_id"]):
         return 1.0
     color = genes(conn, flower["plant_id"])[0]
-    return 1.5 if PALETTES.get(flower["species_id"], {}).get(color, 100) <= 5 else 1.2
+    return 1.5 if is_rare_color(flower["species_id"], color) else 1.2
 
 
 def seed_count(conn):
@@ -78,12 +96,18 @@ def status(conn, now, plant_id=None):
     seeds = [pro_breeding.public_seed(conn,row) for row in conn.execute("""SELECT * FROM hybrid_seeds
              WHERE plant_id IS NULL AND transferred=0 ORDER BY id""")] if plant_id is None else []
     registry,owner=pro_breeding.scope(conn)
-    return {"ok": True, "has_brush": _has_brush(conn), "pods": pods, "seeds": seeds,
+    brushes = brush_stock(conn)
+    return {"ok": True, "has_brush": bool(brushes), "brushes": brushes, "pods": pods, "seeds": seeds,
             "first_discoveries":pro_breeding.discovery_count(registry,owner)}
 
 
-def _has_brush(conn):
-    return conn.execute("SELECT 1 FROM inventory WHERE item_id=? AND quantity>=1", (BRUSH,)).fetchone() is not None
+def public_pods(conn,now):
+    result={}
+    for row in conn.execute("SELECT * FROM pollinated_flowers WHERE failed=0 AND harvested_at IS NULL ORDER BY id"):
+        pod=_pod(row,now)
+        result.setdefault(row["mother_id"],[]).append({key:pod[key] for key in
+            ("status","status_label","progress_percent")})
+    return result
 
 
 def _inherit(species_id, parents, rng):
@@ -109,14 +133,15 @@ def register(mcp, plant, clock):
 
     @mcp.tool()
     def pollinate_flowers(father_plant_id: int, mother_plant_id: int) -> dict:
-        """用授粉笔给一朵母本开放花授粉。双亲须为自己同种不同株的非杂交植株；母花转为结籽，父花保留。"""
+        """为同种不同株的普通活花授粉。成功扣最早购入的可用授粉笔1点耐久，母花结籽，父花保留。"""
         if father_plant_id == mother_plant_id:
             return {"ok": False, "error": "请选择两株不同的植株作为亲本"}
         now = clock()
         with connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if not _has_brush(conn):
-                return {"ok": False, "error": "背包中需要有授粉笔"}
+            brush = conn.execute("SELECT id,durability FROM pollination_brushes ORDER BY id LIMIT 1").fetchone()
+            if brush is None:
+                return {"ok": False, "error": "没有可用的授粉笔，请先到商店购买"}
             advance_garden(conn, now)
             parents = []
             for key in (father_plant_id, mother_plant_id):
@@ -139,8 +164,15 @@ def register(mcp, plant, clock):
                 VALUES(?,?,?,?,?,?,?)""", (species_id, mother_plant_id, father_plant_id,
                 now.isoformat(), ready.isoformat(), frozen_traits, rng.randint(MIN_SEEDS, MAX_SEEDS)))
             conn.execute("UPDATE plants SET flower_count=flower_count-1 WHERE id=?", (mother_plant_id,))
+            remaining = brush["durability"] - 1
+            if remaining:
+                conn.execute("UPDATE pollination_brushes SET durability=? WHERE id=?", (remaining, brush["id"]))
+            else:
+                conn.execute("DELETE FROM pollination_brushes WHERE id=?", (brush["id"],))
+                conn.execute("UPDATE inventory SET quantity=quantity-1 WHERE item_id=?", (BRUSH,))
             row = conn.execute("SELECT * FROM pollinated_flowers WHERE id=?", (cursor.lastrowid,)).fetchone()
-            return {"ok": True, "pod": _pod(row, now), "mother_open_flower_delta": -1}
+            return {"ok": True, "pod": _pod(row, now), "mother_open_flower_delta": -1,
+                    "brush_used": {"id": brush["id"], "durability": remaining, "depleted": remaining == 0}}
 
     @mcp.tool()
     def harvest_hybrid_seeds(pollination_id: int) -> dict:

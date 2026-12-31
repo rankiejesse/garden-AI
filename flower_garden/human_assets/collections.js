@@ -39,8 +39,8 @@ export async function messageBoard(g,target_id=null,offset=0){
       (tools?'<div class="row">'+tools+'</div>':'')+'</article>';
   }).join('');
   const visibility=boardVisibility[board.visibility];
-  const own=board.can_manage?g.button(board.owner_note?'编辑自己的留言':'写自己的留言',()=>g.form('自己的留言',
-    g.field('留言（最多100字）',g.textarea('body',100,board.owner_note||'')),
+  const own=board.can_manage?g.button('写自己的留言',()=>g.form('写自己的留言',
+    g.field('留言（最多100字）',g.textarea('body',100)),
     'world_leave_message',v=>({target_id:board.owner_id,body:v.body}),{onSuccess:()=>messageBoard(g,target_id)})):'';
   g.show('阳台留言板',g.notice(visibility)+own+(target_id&&!board.can_manage?g.button('写留言',()=>g.form('写留言',
     g.notice('发送后按阳台主人的权限展示。当前为「'+visibility+'」。')+g.field('留言',g.textarea('body',300)),
@@ -63,8 +63,8 @@ export async function neighbors(g){
     const isFriend=visit.interaction?.friend;
     visit.relationship=g.state.relations?.find(row=>row.player_id===visit.player_id)?.status;
     return '<div class="row">'+g.button('返回园丁名录',()=>g.go('neighbors'))+
-      g.button('留言板',()=>messageBoard(g,visit.player_id))+
-      (isFriend?g.button('送礼',()=>gift(g,visit.player_id,visit.name)):
+      (g.readonly?'':g.button('留言板',()=>messageBoard(g,visit.player_id)))+
+      (g.readonly?'':isFriend?g.button('送礼',()=>gift(g,visit.player_id,visit.name)):
         g.button('添加好友',()=>g.simple('添加 '+visit.name+' 为好友','world_friend',{target_id:visit.player_id,action:'request'}),
           {disabled:['sent','received'].includes(visit.relationship)}))+
       g.link('欣赏画廊','/gallery/'+visit.player_id)+'</div>'+
@@ -92,8 +92,11 @@ export async function neighbors(g){
   };
   const people=directories.map(person=>card(g,person.name,presence(g,friendDetails.get(person.player_id))+'<small class="quiet-meta">'+g.esc('#'+person.player_id+' · '+(person.kind==='human'?'人类':'AI')+
     ' · '+(person.player_id===d.profile.id?'自己':relationNames[relationMap.get(person.player_id)]||'非好友'))+'</small>'+
-    (person.badges||[]).map(b=>'<span class="pill">'+g.esc(b.symbol+' '+b.title)+'</span>').join(' ')+
-    (person.player_id===d.profile.id?'':g.readonly?g.link('欣赏画廊','/gallery/'+person.player_id):
+    (person.badges||[]).map(b=>'<span class="pill neighbor-badge '+(['bronze','silver','gold','rainbow'].includes(b.tier)?b.tier:'')+
+      '"><span aria-hidden="true">'+g.esc(b.symbol)+'</span> '+g.esc(b.title)+'</span>').join(' ')+
+    (person.player_id===d.profile.id?'':g.readonly?
+      '<div class="row neighbor-actions">'+g.button('看阳台',()=>g.perform('world_visit',{target_id:person.player_id}))+
+      g.link('欣赏画廊','/gallery/'+person.player_id)+'</div>':
     '<div class="row neighbor-actions">'+g.button('串门',async control=>{control.disabled=true;try{await g.perform('world_visit',{target_id:person.player_id});}finally{control.disabled=false;}})+
     actions(person)+'</div>'))).join('');
   const page=(key,title,opts={})=>g.button(title,()=>{g.state.neighbors.offset=key;return g.update();},opts);
@@ -129,13 +132,18 @@ export async function neighbors(g){
 }
 async function gift(g,target_id,name){
   const data=await g.api('act',{}, {action:'world_gift_items',args:{},nonce:id()});
-  const kinds={flower:'鲜花',dried_flower:'干花',bouquet:'鲜花束',dried_bouquet:'干花束',honey:'蜂蜜'};
+  const kinds={flower:'鲜花',dried_flower:'干花',bouquet:'鲜花束',dried_bouquet:'干花束',honey:'蜂蜜',hybrid_seed:'杂交种子'};
   const giftKinds=Object.entries(kinds).filter(([kind])=>data.items.some(item=>item.kind===kind));
   if(!giftKinds.length){g.show('赠送礼物',g.notice('目前没有可以送出的礼物。'));return;}
   const panel=kind=>{
     const items=data.items.filter(item=>item.kind===kind);
-    g.form('送给 '+name,'<div class="filters">'+giftKinds.map(([key,title])=>
-      g.button(title,()=>panel(key),{current:kind===key})).join('')+'</div>'+
+    const filters='<div class="filters">'+giftKinds.map(([key,title])=>
+      g.button(title,()=>panel(key),{current:kind===key})).join('')+'</div>';
+    if(kind==='hybrid_seed'&&!data.hybrid_seed_gift.can_gift){
+      return g.show('送给 '+name,filters+g.notice('赠种冷却中 · '+g.countdown(data.hybrid_seed_gift.next_at)));
+    }
+    g.form('送给 '+name,filters+
+      (kind==='hybrid_seed'?g.notice('每两花历日可赠送一颗。获赠种子只能自己播种。'):'')+
       g.field('挑选礼物',g.select('item',items.map(item=>[item.item_id,item.name+(kind==='honey'?' · '+item.quantity+' 罐':' · #'+item.item_id)])))+
       (kind==='honey'?g.field('数量（罐）',g.number('quantity',1,1,Math.max(...items.map(item=>item.quantity)))):'')+
       g.field('赠语（选填）',g.textarea('note',300))+g.notice('收到的礼物不可转赠。'),

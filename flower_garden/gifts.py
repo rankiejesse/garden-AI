@@ -4,7 +4,8 @@ from .catalog import SPECIES
 
 
 KINDS = {"flower":"鲜花","dried_flower":"干花","dried_bouquet":"干花束",
-         "bouquet":"鲜花束","honey":"蜂蜜"}
+         "bouquet":"鲜花束","honey":"蜂蜜","hybrid_seed":"杂交种子"}
+SEED_COOLDOWN_DAYS=2
 
 
 def flower_is_gift(c,flower):
