@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
@@ -12,11 +13,13 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from flower_garden import db, multiplayer as mp
-from flower_garden import achievements, discovery, guide, release
+from flower_garden.human_web import sign
+from flower_garden import achievements, announcements, discovery, guide, release
 
 class Multiplayer(unittest.TestCase):
     def setUp(self):
         self.tmp=self.enterContext(TemporaryDirectory())
+        self.addCleanup(gc.collect)
         self.real=datetime(2026,12,27,tzinfo=timezone.utc)
         self.path=Path(self.tmp)/'world.db'
         self.w=mp.World(self.path,lambda:self.real)
@@ -26,7 +29,8 @@ class Multiplayer(unittest.TestCase):
     def test_cached_tool_contract_and_read_once_release_on_same_link(self):
         _, token, _ = self.w.open_browser_account("更新检查", "sample-password")
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             def rpc(method, params, protocol="2025-03-26"):
                 reply = client.post(
                     "/mcp", params={"token":token},
@@ -91,6 +95,11 @@ class Multiplayer(unittest.TestCase):
         self.raw(pid,lambda c,n:c.execute("UPDATE plants SET stage='flowering',age_hours=240,flower_count=?,water=45 WHERE id=?",(flowers,plant)))
         return plant
 
+    def browser_scene(self, client, mode="world"):
+        session=client.cookies.get("garden_session")
+        return client.get("/garden-api/scene",params={"mode":mode},
+                          headers={"X-Garden-Proof":sign(session,"game",mode)}).json()
+
     def test_dashboard_displays_only_authenticated_players_sketches(self):
         svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="2"/></svg>'
         session, token, pid = self.w.open_browser_account("画家", "sample-password")
@@ -99,16 +108,17 @@ class Multiplayer(unittest.TestCase):
         self.assertTrue(result["ok"])
 
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             self.assertNotIn("&lt;写生&gt;", client.get("/").text)
             self.assertEqual(client.get("/claim").status_code, 404)
             owner = client.post("/login", data={"name": "画家", "password": "sample-password"})
             self.assertEqual(owner.status_code, 200)
-            self.assertIn(f"园丁 {pid}", owner.text)
-            self.assertIn("花历1年3月1日 00:00", owner.text)
+            self.assertIn(f'data-profile="{pid}"', owner.text)
+            scene=self.browser_scene(client)
+            self.assertEqual(scene["flower_date"],"花历1年3月1日 00:00")
             self.assertEqual(owner.headers["cache-control"], "no-store")
-            self.assertIn("&lt;写生&gt;", owner.text)
-            self.assertIn("data:image/svg+xml;base64,", owner.text)
+            self.assertIn("<写生>",[work["title"] for work in scene["art"]])
             self.assertNotIn(token, owner.text)
 
             client.post("/logout")
@@ -117,12 +127,13 @@ class Multiplayer(unittest.TestCase):
             self.assertIn("0004", other_account.text)
             other = client.get("/")
             self.assertEqual(other.status_code, 200)
-            self.assertNotIn("&lt;写生&gt;", other.text)
+            self.assertFalse(self.browser_scene(client)["art"])
 
     def test_browser_login_and_bound_mcp_link_rotation(self):
         self.w.registration_key = "legacy-invite"
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             self.assertEqual(client.get("/register").headers["referrer-policy"], "same-origin")
             credentials = {"name": "新园丁", "password": "sample-password"}
             self.assertEqual(client.post("/register", data=credentials, headers={"origin": "null"}).status_code, 403)
@@ -184,11 +195,10 @@ class Multiplayer(unittest.TestCase):
             self.assertIn("gardens", invoke("garden_call", {"action": "world_gardens"}))
             self.assertEqual(invoke("garden_call", {"action": "get_game_speed"})["allowed_speeds"], list(range(1,11)))
             self.w.browser_garden_view(client.cookies.get("garden_session"),"classic")
-            self.assertIn("单机阳台", client.get("/solo").text)
-            self.assertIn("单机花历", client.get("/solo").text)
+            self.assertIn('data-mode="solo"', client.get("/solo").text)
             speed = client.post("/solo", data={"speed": "10"}, follow_redirects=False)
             self.assertEqual(speed.headers["location"], "/solo")
-            self.assertIn('<option value="10" selected>', client.get("/solo").text)
+            self.assertEqual(self.browser_scene(client,"solo")["speed"],10)
             result = client.post("/link", data={"password": "sample-password"})
             replacement = re.search(r"token=(link_[\w-]+)", result.text)[1]
             saved = client.get("/link").text
@@ -210,15 +220,13 @@ class Multiplayer(unittest.TestCase):
         for _ in range(20):
             self.w.visit(self.keys[2], host_id)
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             self.assertEqual(client.get("/visitors", follow_redirects=False).status_code, 303)
             self.assertEqual(client.get("/notifications", follow_redirects=False).status_code, 303)
             owner = client.post("/login", data={"name": "主人", "password": "sample-password"})
-            self.assertIn("访客活动", owner.text)
-            self.assertIn('aria-label="通知 · 1 项待处理，共', owner.text)
-            self.assertIn("来访", owner.text)
-            self.assertIn('id="compact-pots"', owner.text)
-            self.assertIn('<details class="discovery-panel"', owner.text)
+            self.assertIn('data-theme="classic"', owner.text)
+            self.assertIn('data-mode="world"', owner.text)
             inbox = client.get("/notifications").text
             self.assertIn("请求成为好友", inbox)
             self.assertIn("&lt;来串门&gt;", inbox)
@@ -230,23 +238,20 @@ class Multiplayer(unittest.TestCase):
             self.assertEqual(archive.status_code, 200)
             self.assertIn('鲜花需求系数调到0.4', archive.text)
             self.assertIn('菌菇和蜂蜜保持0.25', archive.text)
-            self.assertIn("近期更新与问题反馈", archive.text)
+            self.assertIn("近期更新与问题反馈", client.get("/announcements", params={"id":next(a["id"] for a in announcements.ANNOUNCEMENTS if a["title"]=="近期更新与问题反馈")}).text)
             self.assertNotIn("待处理的好友申请", archive.text)
             result = client.post("/mcp", headers={"accept":"application/json, text/event-stream"},
                                  json={"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
                                      "name":"garden_call","arguments":{"action":"list_announcements"}}}).json()["result"]
             data = result.get("structuredContent") or json.loads(result["content"][0]["text"])
-            self.assertEqual(data["announcements"][0]["contact_player_id"], "0000")
-            self.assertIn('aria-label="通知 · 1 项待处理，共', client.get("/").text)
+            self.assertEqual(data["announcements"][0]["contact_player_id"], "0008")
             self.w.read_announcements(host)
-            read_dashboard = client.get("/").text
-            self.assertIn("通知 · 1 项待处理", read_dashboard)
-            self.assertIn('共1条未读或待处理', read_dashboard)
+            self.assertIn("请求成为好友", client.get("/notifications").text)
             self.w.friendship(self.keys[1], host_id, "remove")
             self.w.friendship(self.keys[1], host_id)
-            self.assertIn("通知 · 1 项待处理", client.get("/").text)
-            self.assertIn("未读</small>", client.get("/notifications").text)
-            self.assertNotIn("访客活动", client.get("/solo").text)
+            self.assertIn("请求成为好友", client.get("/notifications").text)
+            self.assertEqual(self.browser_scene(client)["pending_friend_requests"],1)
+            self.assertIn('data-mode="solo"', client.get("/solo").text)
             latest = client.get("/visitors")
             self.assertEqual(latest.headers["cache-control"], "no-store")
             next_page = re.search(r'href="(/visitors\?before=\d+)"', latest.text)[1]
@@ -304,7 +309,8 @@ class Multiplayer(unittest.TestCase):
         self.assertEqual(len(self.call(1, "list_garden_sketches")["sketches"]), 2)
         self.assertTrue(self.call(1, "mount_garden_sketch", frame_id=2, sketch_id=first)["ok"])
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             self.assertIn('href="/gallery/0000"', client.get("/gardeners").text)
             page = client.get("/gallery/0000").text
             self.assertIn("走廊公开画", page)
@@ -327,7 +333,8 @@ class Multiplayer(unittest.TestCase):
 
     def test_shop_and_discovery_hide_undiscovered_entries(self):
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             shop = client.get("/shop?balcony=solo")
             self.assertEqual(shop.status_code, 200)
             self.assertIn('href="/solo">返回阳台', shop.text)
@@ -422,7 +429,8 @@ class Multiplayer(unittest.TestCase):
         self.assertFalse(self.w.list_gardens()["gardens"][-1]["badges"])
 
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             self.assertEqual(client.get("/badges", follow_redirects=False).status_code, 303)
             client.post("/login", data={"name": "满图鉴园丁", "password": "sample-password"})
             self.w.browser_garden_view(client.cookies.get("garden_session"),"classic")
@@ -432,8 +440,8 @@ class Multiplayer(unittest.TestCase):
             chosen = client.post("/badges", data={"badge": "issues"})
             self.assertIn("佩戴设置已保存", chosen.text)
             self.assertIn("花园医生", client.get("/gardeners").text)
-            self.assertIn("花园医生", client.get("/").text)
-            self.assertNotIn("花园医生", client.get("/solo").text)
+            self.assertIn("花园医生",json.dumps(self.browser_scene(client),ensure_ascii=False))
+            self.assertNotIn("花园医生",json.dumps(self.browser_scene(client,"solo"),ensure_ascii=False))
             other_badges = [key for key in discovery.BADGES if key != "issues"][:5]
             with sqlite3.connect(self.path) as c:
                 c.executemany("INSERT INTO player_badges(player_id,badge) VALUES(?,?)",
@@ -451,7 +459,8 @@ class Multiplayer(unittest.TestCase):
         self.w.friendship(self.keys[1], viewer_id, "accept")
         self.w.friendship(key, "0001")
         with (patch.object(mp, "_world", self.w), patch.object(mp.mcp, "_session_manager", None),
-              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+              TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                         client=(self._testMethodName,50000)) as client):
             guests = client.get("/gardeners?relationship=friends")
             self.assertIn("登录</a>后可按好友关系", guests.text)
             self.assertIn('/gallery/0002', guests.text)

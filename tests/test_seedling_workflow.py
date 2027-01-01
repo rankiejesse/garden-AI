@@ -186,3 +186,24 @@ def test_active_seedlings_advance_during_garden_offline_simulation(tmp_path, mon
                            (seedling,)).fetchone()
     assert row["age_hours"] > 48
     assert datetime.fromisoformat(row["last_simulated_at"]) >= now
+
+def test_seedling_progress_and_hardening_blockers():
+    from flower_garden.seedlings import development, prehardening_days
+
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    required_age = prehardening_days("marigold") * 24
+    plant = {"species_id":"marigold","age_hours":required_age / 2,"stage":"true_leaves",
+             "status":"active","hardening_sessions":0,"hardening_hours":0,"last_hardening_date":None}
+    early = development(plant,now,22,False)
+    assert early["growth_percent"] == 50
+    assert early["growth_remaining_hours"] == required_age / 2
+    assert not early["can_harden"] and "真叶" in early["hardening_block"]
+    plant.update(age_hours=required_age,stage="ready_to_harden")
+    assert not development(plant,now,22,True)["can_harden"]
+    assert not development(plant,now,0,False)["can_harden"]
+    assert development(plant,now,22,False)["can_harden"]
+    plant.update(stage="hardening",hardening_sessions=1,hardening_hours=2,last_hardening_date="2026-06-01")
+    assert "今天已经" in development(plant,now,22,False)["hardening_block"]
+    assert development(plant,now+timedelta(days=1),22,False)["can_harden"]
+    plant.update(stage="transplant_ready",hardening_sessions=7,hardening_hours=14)
+    assert development(plant,now,22,False)["transplant_ready"]

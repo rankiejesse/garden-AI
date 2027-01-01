@@ -1,6 +1,9 @@
+import {deviceArt, plantArt, culturePicture, cropCopies, soilArt, hiveBees, potAnchor, potRim} from './scene-art.js';
 import {care, fungus, equipment, plantStage} from './panels.js';
 
 const symbols={pot:'🪴',fungus:'🍄',hive:'🐝'};
+const sceneModels={pot:'pot_medium',fungus:'fungus_box',hive:'beehive'};
+const baseArt=object=>deviceArt(object.item_id||sceneModels[object.type]);
 function position(object, side) {
   const pct = value=>100*Number(value)/side+'%';
   return 'left:'+pct(object.x)+';top:'+pct(object.y)+';width:'+pct(object.width)+';height:'+pct(object.width);
@@ -24,29 +27,43 @@ function icon(object, plants){
   if(occupants.some(plant=>!['seed','germinating'].includes(plant.stage)))return '🌿';
   return occupants.length?'🌱':'🪴';
 }
-export function renderScene(g, visitor=null){
+export function renderScene(g, visitor=null, shortcuts=''){
   const d=visitor||g.state.data;
   if(!d.layout)return g.notice('此阳台暂时没有可展示的平面图。');
   const targets=visitor?d.plants:g.state.data.plants;
   const scene=(d.layout.objects||[]).map(object=>{
     const heading={pot:'花盆',fungus:'菌菇培养箱',hive:'蜂箱'}[object.type];
     const label=heading+(object.type!=='hive'?' '+object.id:'');
-    const color=object.type==='pot'?targets.find(plant=>plant.pot_id===object.id&&plant.flower_count>0)?.color:null;
-    const palette={'红色':'#b64447','黄色':'#b8770c','蓝色':'#487bb2','紫色':'#875488','粉色':'#c8688c','白色':'#6f8877'};
     let controls=g.button(icon(object,targets),()=>visitor?visitorObject(g,d,object):object.type==='pot'?care(g,object.id):object.type==='fungus'?fungus(g,object.id):equipment(g,'hive'));
     const side=d.layout.display_side||d.layout.side;
     const layer=2+Math.round(((object.y+object.width)/side)*100)+(object.height?101:0);
-    controls=controls.replace('class=""','class="plot-object '+object.type+(object.height?' hanging':'')+'" style="'+position(object,side)+';z-index:'+layer+(palette[color]?';--flower-accent:'+palette[color]:'')+'" aria-label="'+g.esc(label)+'"');
-    const inhabitants=object.type==='pot'?targets.filter(plant=>plant.pot_id===object.id&&plant.icon):[];
+    controls=controls.replace('class=""','class="plot-object '+object.type+(object.height?' hanging':'')+(object.item_id==='pot_hanging'?' hanging-model':'')+'" style="'+position(object,side)+';z-index:'+layer+'" aria-label="'+g.esc(label)+'"');
+    const inhabitants=object.type==='pot'?targets.filter(plant=>plant.pot_id===object.id):[];
     const culture=object.type==='fungus'?(d.fungi||[]).find(box=>box.box_id===object.id):null;
-    if(inhabitants.length){
-      const pictures=inhabitants.map(plant=>'<img alt="" src="data:image/svg+xml;base64,'+g.esc(plant.icon)+'">').join('');
-      controls=controls.replace('>'+icon(object,targets)+'</button>',
-        '><span class="pot-canopy" style="--columns:'+Math.ceil(Math.sqrt(inhabitants.length))+';--rows:'+Math.ceil(inhabitants.length/Math.ceil(Math.sqrt(inhabitants.length)))+'">'+pictures+'</span>'+
+    const base=object.type==='fungus'?'':baseArt(object);
+    const rim=potRim(object.item_id);
+    const picture=plant=>plantArt(plant)||(plant.icon?'<img alt="" src="data:image/svg+xml;base64,'+g.esc(plant.icon)+'">':'');
+    const plants=inhabitants.length?'<span class="pot-canopy">'+inhabitants.map((plant,i)=>{
+      const left=inhabitants.length===1?rim.x:rim.x+(i/(inhabitants.length-1)-.5)*rim.width*.72;
+      const depth=inhabitants.length>2&&i%2?2:0;
+      const spread=Math.max(.5,1-.12*(inhabitants.length-1));
+      return '<span class="scene-plant" style="--plant-x:'+left+'%;--plant-depth:'+depth+
+        '%;--plant-width:'+Math.round(spread*96)+'%">'+picture(plant)+'</span>';
+    }).join('')+'</span>':'';
+    const soil=object.type==='pot'?soilArt(object.substrate):'';
+    const bees=object.type==='hive'?hiveBees(visitor?d.bees_active:d.bees.hive?.active,
+      visitor?d.raised_bees:d.bees.raised_bees):'';
+    const hour=Number((d.flower_date||g.state.data.flower_date||'').match(/ (\d{2}):\d{2}$/)?.[1]);
+    const crop=object.type==='fungus'?culturePicture(culture,Number.isFinite(hour)&&(hour<6||hour>=18)):'';
+    const fixtures=(object.equipment||[]).filter(item=>['trellis_small','trellis_large','plant_stakes',
+      'shade_cloth','frost_cover','insect_net'].includes(item)).slice(0,2);
+    const backdrop=fixtures.map(item=>'<span class="scene-fixture">'+deviceArt(item)+'</span>').join('');
+    if(base||plants||crop){
+      controls=controls.replace('>'+icon(object,targets)+'</button>','><span class="scene-object-art'+(object.type==='pot'?' pot-assembly" style="'+potAnchor(object.item_id):'')+'">' +backdrop+base+soil+plants+crop+bees+'</span>'+
         (inhabitants.length>1?'<small class="pot-count" aria-label="'+inhabitants.length+' 株">'+inhabitants.length+'</small>':'')+'</button>');
-    } else if(culture?.icon){
-      controls=controls.replace('>'+icon(object,targets)+'</button>',
-        '><img alt="" src="data:image/svg+xml;base64,'+g.esc(culture.icon)+'"></button>');
+    }
+    if(object.type==='fungus'){
+      controls=controls.replace('</button>','<small class="fungus-box-id" aria-hidden="true">#'+g.esc(object.id)+'</small></button>');
     }
     if(!visitor){
       const occupants=targets.filter(plant=>plant.pot_id===object.id);
@@ -74,17 +91,26 @@ export function renderScene(g, visitor=null){
   const finished=finalBlooms.length-blooming;
   const bloomNotice=(blooming?g.notice('有 '+g.num(blooming)+' 株植物正在最后一次开花。'):'')+
     (finished?g.notice('有 '+g.num(finished)+' 株植物已结束最后一轮花期。'):'');
-  return '<section class="scene stack"><div class="row spread"><h2 class="section-title">'+g.esc(visitor?visitor.name+'的阳台':'我的阳台')+'</h2><div class="row">'+zoom+build+'</div></div>'+capacity+bloomNotice+
+  const header=visitor?'<div class="row spread"><h2 class="section-title">'+g.esc(visitor.name+'的阳台')+
+    '</h2><div class="row">'+zoom+'</div></div>':
+    '<div class="balcony-mast"><div class="balcony-mast-content"><h2 class="section-title">我的阳台</h2><div class="row balcony-tools">'+
+    zoom+build+'</div></div></div>';
+  return '<section class="scene stack">'+header+shortcuts+capacity+bloomNotice+
     '<div class="plot-scroll" tabindex="0" aria-label="可滚动的阳台平面图"><div class="plot">'+boundaries(d.layout)+scene+'</div></div>'+empty+'</section>';
 }
 function placementChooser(g){
   const d=g.state.data;
   const objects=d.products.filter(p=>p.owned>0&&['pot','fungus_box','beehive'].includes(p.kind));
   const packed=d.stored_pots||[];
-  const options=objects.map(p=>g.button(p.name,()=>place(g,p.kind==='pot'?'create_pot':p.kind==='fungus_box'?'create_fungus_box':'install_beehive',p))).join('')+
-    packed.map(p=>g.button('摆回 '+(p.label||p.name)+' · '+g.num(p.soil_l)+' L 土',()=>place(g,'place_stored_pot',p))).join('')+
-    (d.stored_fungus_boxes||[]).map(box=>g.button('摆回培养箱 · '+(box.name||'空箱'),()=>place(g,'place_stored_fungus_box',box))).join('');
-  g.show('摆放物品',options?'<div class="row">'+options+'</div>':
+  const tile=(label,model,choose)=>g.button(label,choose,{style:'place-tile'}).replace('</button>',
+    deviceArt(model)+'</button>');
+  const options=objects.map(p=>tile(p.name,p.id,()=>place(g,p.kind==='pot'?'create_pot':
+    p.kind==='fungus_box'?'create_fungus_box':'install_beehive',p))).join('')+
+    packed.map(p=>tile('摆回 '+(p.label||p.name)+' · '+g.num(p.soil_l)+' L 土',p.item_id,
+      ()=>place(g,'place_stored_pot',p))).join('')+
+    (d.stored_fungus_boxes||[]).map(box=>tile('摆回培养箱 · '+(box.name||'空箱'),'fungus_box',
+      ()=>place(g,'place_stored_fungus_box',box))).join('');
+  g.show('摆放物品',options?'<div class="placement-choices">'+options+'</div>':
     g.notice('背包里还没有可摆放的物品。')+g.button('去商店',()=>{g.close();g.go('shop');},{style:'primary'}));
 }
 
@@ -101,11 +127,14 @@ export function place(g,action,item=null){
   const movable=layout.objects.filter(object=>!(action==='move_beehive'&&object.type==='hive')&&
     !(action==='move_pot'&&object.type==='pot'&&object.id===item.id)&&
     !(action==='move_fungus_box'&&object.type==='fungus'&&object.id===item.box_id));
-  const markers=movable.map(object=>'<span class="plot-object '+object.type+'" style="'+position(object,layout.side)+'" aria-hidden="true">'+symbols[object.type]+'</span>').join('');
+  const markers=movable.map(object=>'<span class="plot-object '+object.type+'" style="'+position(object,layout.side)+'" aria-hidden="true">'+(baseArt(object)||symbols[object.type])+'</span>').join('');
+  const ghostItem=action.endsWith('beehive')?'beehive':action.includes('fungus_box')?'fungus_box':
+    item?.item_id||(action==='create_pot'?item?.id:'pot_medium');
   let busy=false;
   let request=g.nonce();
-  g.show('选择放置位置','<p class="subtle">在图上点选空位，或按住拖动来微调。绿色轮廓表示位置可用。</p>'+
-    '<div class="plot-scroll"><div class="plot placement-plot" tabindex="0" aria-label="选择位置">'+boundaries({...layout,display_side:layout.side})+markers+'<span class="ghost" hidden></span></div></div>'+
+  g.show('选择放置位置','<div class="placement-guide"><span class="device-picture">'+deviceArt(ghostItem)+'</span>'+
+    '<div><b>'+g.esc(item?.name||item?.label||'阳台摆放')+'</b><small>点选空位或拖动。绿色表示位置可用。</small></div></div>'+
+    '<div class="plot-scroll"><div class="plot placement-plot" tabindex="0" aria-label="选择位置">'+boundaries({...layout,display_side:layout.side})+markers+'<span class="ghost" hidden>'+deviceArt(ghostItem)+'</span></div></div>'+
     '<p class="feedback" role="status">尚未选择位置</p>'+
     g.button('放在这里',async control=>{
       if(!chosen||busy)return;
@@ -162,7 +191,8 @@ function visitorObject(g,d,object){
   const limits=d.interaction||{};
   if(object.type==='pot'){
     const rows=d.plants.filter(plant=>plant.pot_id===object.id);
-    g.show('邻居的花盆',!rows.length?g.notice('这个花盆还没有种植。'):rows.map(plant=>'<article class="card"><h3>'+g.esc(plant.name)+'</h3><p>'+g.esc(plantStage(plant))+' · 水分 '+g.num(plant.water)+'% · '+plant.flower_count+' 朵花</p>'+
+    g.show('邻居的花盆',!rows.length?g.notice('这个花盆还没有种植。'):rows.map(plant=>'<article class="card"><h3>'+g.esc(plant.name)+'</h3><p>'+g.esc(plantStage(plant))+' · 水分 '+g.num(plant.water)+'% · '+plant.flower_count+' 朵花</p>'+cropCopies(plant)+
+      (plant.problems?.length?g.notice('病虫害：'+plant.problems.map(problem=>problem.name).join('、')):'')+
       (plant.final_bloom_note?g.notice(plant.final_bloom_note):'')+
       (plant.seed_pods?.length?g.notice('结籽中 '+plant.ripening_pod_count+' 个 · 可采种 '+plant.ripe_pod_count+' 个')+
         plant.seed_pods.map((pod,i)=>g.notice('种荚 '+(i+1)+' · '+pod.status_label+' · '+pod.progress_percent+'%')).join(''):'')+
@@ -175,7 +205,7 @@ function visitorObject(g,d,object){
     const active=['mycelium','primordia','fruiting'].includes(box?.stage);
     const moisture=box?.moisture;
     const caption=box?.misted_today?'今天已补过水':active&&moisture!==undefined&&!box.can_mist?'水分充足':'帮忙补水';
-    g.show(box?.name||'菌菇培养箱',g.notice(box?.stage_label||'空箱')+
+    g.show('菌菇培养箱 #'+object.id+(box?.name?' · '+box.name:''),g.notice(box?.stage_label||'空箱')+g.notice('当前可采 '+g.num(box?.harvestable||0)+' 个')+cropCopies(box,true)+
       (moisture===undefined?'':g.notice('基质水分 '+g.num(moisture)+'%'))+
       g.button(caption,()=>g.simple('帮忙补水','world_mist_fungus_friend',{target_id,box_id:object.id},
         {note:'当前基质水分 '+g.num(moisture)+'%，帮忙补水最多补至 '+g.num(box.friend_mist_ceiling)+'%。每个培养箱每天最多帮忙一次。',

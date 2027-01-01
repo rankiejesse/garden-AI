@@ -1,0 +1,15 @@
+**
+!Dockerfile.tests
+!pyproject.toml
+!flower_garden/
+!flower_garden/**
+!tests/
+!tests/**
+!scripts/
+!scripts/run-safe-tests.py
+**/__pycache__/
+**/.env*
+**/*.db
+**/*.sqlite*
+**/*.link-key
+**/*.log

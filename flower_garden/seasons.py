@@ -117,11 +117,13 @@ def register_seasons(mcp, plant, ledger, clock):
         return board
 
     @mcp.tool()
-    def plant_seasonal(pot_id: int) -> dict:
+    def plant_seasonal(pot_id: int, expected_seed_item: str | None = None) -> dict:
         """消耗一份当季对应的普通种子，直接种出限定品种。"""
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
             board = calendar(clock())
+            if expected_seed_item is not None and expected_seed_item != board["seed_item"]:
+                return {"ok":False,"error":"花历已换季，请刷新阳台后重新选择限定种子。"}
             result = plant(c, board["species_id"], pot_id, True)
             if result["ok"]:
                 c.execute("INSERT INTO cultivars VALUES(?,?,?,?,?,?,NULL,NULL)",

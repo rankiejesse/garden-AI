@@ -1,7 +1,8 @@
 """Browser entry point for the multiplayer world."""
 
 from collections import OrderedDict
-from functools import partial
+from functools import lru_cache, partial
+from hashlib import sha256
 from html import escape
 import os
 import json
@@ -18,7 +19,9 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import human_web
+from .credential_logging import redact
+from . import account_recovery, engine, human_web
+from .fair import CN
 from .dashboard import (SPEEDS, STYLE, render_announcement_history, render_badge_collection,
                         render_gardeners, render_golden_bell, render_market, render_public_gallery, render_shop, speed_field)
 
@@ -37,7 +40,48 @@ HEADERS = {
 # Browsers can send Origin: null for HTML forms under no-referrer.
 FORM_HEADERS = {**HEADERS, "Referrer-Policy": "same-origin"}
 COPY_POLICY = HEADERS["Content-Security-Policy"] + "; script-src 'self'"
+ENTRY_POLICY = HEADERS["Content-Security-Policy"].replace("img-src data:", "img-src 'self' data:")
 DASHBOARD_HEADERS = {**FORM_HEADERS, "Content-Security-Policy": COPY_POLICY + "; connect-src 'self'"}
+def asset_source(name):
+    override = os.getenv("FLOWER_GARDEN_WEB_ASSETS")
+    local = Path(override) / name if override else None
+    return (local.read_bytes() if local and local.is_file() else
+            files("flower_garden").joinpath("human_assets", name).read_bytes())
+
+
+@lru_cache(maxsize=1)
+def asset_revision():
+    names = {entry.name for entry in files("flower_garden").joinpath("human_assets").iterdir()}
+    override = os.getenv("FLOWER_GARDEN_WEB_ASSETS")
+    if override:
+        names.update(entry.name for entry in Path(override).iterdir() if entry.is_file())
+    fingerprint = sha256()
+    for name in sorted(names):
+        if Path(name).suffix in (".js", ".css", ".webp"):
+            fingerprint.update(name.encode())
+            fingerprint.update(sha256(asset_source(name)).digest())
+    return fingerprint.hexdigest()[:20]
+
+
+def asset_prefix():
+    if os.getenv("FLOWER_GARDEN_RUN_PROFILE") == "local-preview":
+        return "/garden-assets/"
+    return f"/garden-assets/{asset_revision()}/"
+
+
+def scene_changes(snapshot, known):
+    if len(known) > 4096:
+        known = ""
+    previous = dict(pair.split(":", 1) for pair in known.split(",") if ":" in pair)
+    revisions, changed = {}, {}
+    for name, value in snapshot.items():
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        revisions[name] = sha256(encoded).hexdigest()[:20]
+        if name in ("unread","pending_friend_requests","bell_chat_unread","bell_events_unread") or previous.get(name) != revisions[name]:
+            changed[name] = value
+    return {"changes": changed, "revision": ",".join(f"{name}:{rev}" for name, rev in revisions.items()),
+            "removed": sorted(previous.keys() - revisions.keys())}
+
 COPY_SCRIPT = """
 const copyButton = document.querySelector('#copy-link');
 copyButton.addEventListener('click', async () => {
@@ -55,6 +99,11 @@ copyButton.addEventListener('click', async () => {
 """
 NAME = '<label for="name">园丁昵称</label><input id="name" name="name" maxlength="24" autocomplete="username" required>'
 
+LOGIN_ID = ('<label for="name">昵称或编号</label><input id="name" name="name" maxlength="24" '
+            'placeholder="园丁昵称或四位编号" autocomplete="username" autocapitalize="none" '
+            'spellcheck="false" aria-describedby="login-id-help" required>'
+            '<small id="login-id-help">使用编号时保留开头的 0，例如 0008。</small>')
+
 
 def password_field(new=False):
     autocomplete = "new-password" if new else "current-password"
@@ -64,14 +113,56 @@ def password_field(new=False):
     )
 
 
-def page(title, content, status=200, *, headers=HEADERS):
+ACCOUNT_ART_STYLE = """
+body.account-art{
+  min-height:100dvh;background:linear-gradient(90deg,#f1eed99e,#fff9e7a8),
+    url('/garden-assets/garden-account-entry.webp') center 38%/cover fixed
+}
+.account-art main{padding:clamp(.6rem,4vw,1.5rem) .65rem 2rem}
+.account-art .auth-layout{
+  max-width:790px;min-height:0;margin:clamp(.15rem,4vh,1.8rem) auto 0;border:1px solid #fefcf4c2;
+  grid-template-columns:minmax(0,1fr) minmax(300px,.95fr);border-radius:1rem;
+  background:#fffaf0e8;box-shadow:0 14px 50px #4b503525;overflow:hidden
+}
+.account-art .auth-brand{
+  min-height:475px;align-items:flex-start;padding:1rem;background:linear-gradient(#29463760,transparent 58%),
+    url('/garden-assets/garden-account-entry.webp') center 43%/cover;
+}
+.account-art .auth-brand .botanical{display:none}
+.account-art .auth-brand .brand{
+  color:#fefbea;font-size:clamp(1.3rem,3.5vw,1.9rem);text-shadow:0 1px 5px #233b2a
+}
+.account-art .auth-content{padding:clamp(.85rem,3.2vw,1.65rem)}
+.account-art .auth-content h1{font-size:clamp(1.45rem,5vw,1.95rem);margin:0 0 .45rem;color:#2e533f}
+.account-art .auth-content .auth-nav{display:flex;gap:.35rem;flex-wrap:wrap;margin:0 0 .85rem}
+.account-art .auth-nav a{
+  color:#365644;text-decoration:none;border:1px solid #728f627d;background:#fcfff4bd;
+  border-radius:.55rem;padding:.18rem .57rem;font-size:.82rem
+}
+.account-art .auth-nav [aria-current]{background:#dce9d5;border-color:#819d7c;font-weight:650}
+.account-art .auth-content label{color:#304d3d}
+.account-art .auth-content input:not([type=checkbox]){
+  width:100%;background:#fffdfaab;border:1px solid #849d81a0;border-radius:.55rem;padding:.5rem .6rem
+}
+.account-art #login-id-help{display:block;font-size:.75rem;margin:-.08rem 0 .25rem;color:#536758}
+.account-art .register-kind{padding:.42rem .53rem;border:1px solid #9ab49b69;border-radius:.55rem;background:#ebf0de85}
+.account-art .auth-content button{min-height:41px;border-radius:.58rem;background:#3b674d;color:#fffdf2}
+@media(max-width:620px){
+  .account-art .auth-layout{grid-template-columns:1fr;margin:0 auto}
+  .account-art .auth-brand{min-height:clamp(130px,35vw,200px);padding:.65rem .75rem;background-position: center 47%}
+  .account-art .auth-content{padding:.84rem .77rem 1rem}
+}
+"""
+
+
+def page(title, content, status=200, *, headers=HEADERS, account_art=False):
     return HTMLResponse(
         f'<!doctype html><html lang="zh"><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{title} · 阳台花事</title><style>{STYLE}</style>'
-        '<main><div class="auth-layout"><div class="auth-brand"><div class="botanical" aria-hidden="true"></div>'
+        f'<title>{title} · 阳台花事</title><style>{STYLE}{ACCOUNT_ART_STYLE if account_art else ""}</style>'
+        f'<body{" class=account-art" if account_art else ""}><main><div class="auth-layout"><div class="auth-brand"><div class="botanical" aria-hidden="true"></div>'
         '<a class="brand" href="/">阳台花事</a></div>'
-        f'<div class="auth-content"><h1>{title}</h1>{content}</div></div></main></html>',
+        f'<div class="auth-content"><h1>{title}</h1>{content}</div></div></main></body></html>',
         status_code=status,
         headers=headers,
     )
@@ -82,7 +173,7 @@ def form(action, fields, button):
 
 
 FORMS = {
-    "login": ("园丁登录", NAME + password_field(), "登录"),
+    "login": ("园丁登录", LOGIN_ID + password_field(), "登录"),
     "register": ("注册园丁", NAME + password_field(new=True) +
                  '<div class="register-kind"><label><input type="checkbox" name="human" value="yes" '
                  'aria-describedby="register-kind-help"> 你要创建人类账号吗？</label>'
@@ -98,6 +189,16 @@ NAV = ('<nav class="auth-nav" aria-label="账号入口"><a href="/">登录</a>'
 def show_form(action, error="", status=200):
     title, fields, button = FORMS[action]
     message = f'<p role="alert">{escape(error)}</p>' if error else ""
+    if action in {"login", "register"}:
+        links = (("login", "/", "登录"), ("register", "/register", "注册"),
+                 ("accounts", "/accounts", "已保存账号"))
+        nav = '<nav class="auth-nav" aria-label="账号入口">' + "".join(
+            f'<a href="{url}"{" aria-current=page" if key==action else ""}>{label}</a>'
+            for key, url, label in links
+        ) + '</nav>'
+        recovery = '<p><a href="/forgot-password">忘记密码</a></p>' if action == "login" else ""
+        return page(title, nav + message + form(action, fields, button) + recovery, status, account_art=True,
+                    headers={**FORM_HEADERS, "Content-Security-Policy": ENTRY_POLICY})
     return page(title, NAV + message + form(action, fields, button), status, headers=FORM_HEADERS)
 
 
@@ -226,8 +327,10 @@ def register_pages(mcp, world, world_error):
                          f'<form class="account-actions" method="post" action="/accounts">{fields}{buttons}'
                          '<button class="account-remove" name="command" value="remove">移除</button></form></article>')
         body = ("".join(cards) or "<p>当前浏览器还没有保存账号。</p>")
-        return page("账号管理", accounts_style + '<p><a href="/accounts/add">添加账号</a></p>'
-                    f'<div class="account-list">{body}</div>', headers=FORM_HEADERS)
+        from .dashboard import entry_page
+        html = entry_page("账号管理", accounts_style + f'<div class="account-list">{body}</div>',
+                          hero_link='<a class="hero-link" href="/accounts/add">添加账号</a>')
+        return HTMLResponse(html, headers={**FORM_HEADERS, "Content-Security-Policy": ENTRY_POLICY})
 
     @mcp.custom_route("/accounts/add", methods=["GET"])
     async def add_account(request):
@@ -243,7 +346,7 @@ def register_pages(mcp, world, world_error):
     @mcp.custom_route("/garden-view",methods=["GET","POST"])
     async def garden_view(request):
         actor=await active_gardener(request)
-        if not actor or actor[1]["kind"]!="ai":
+        if not actor:
             return RedirectResponse("/",303,headers=HEADERS)
         session=actor[1]["token"]
         solo_mode=request.query_params.get("mode")=="solo"
@@ -261,21 +364,43 @@ def register_pages(mcp, world, world_error):
         current=await run(world().browser_garden_view,session)
         proof=human_web.sign(session,"garden-view")
         choices="".join(f'<button name="view" value="{key}" {"aria-current=true" if current==key else ""}>{label}</button> '
-                       for key,label in (("modern","新版阳台"),("classic","经典看板")))
+                       for key,label in (("modern","花间"),("classic","简约")))
         return page("阳台界面",f'<form method="post"><input type="hidden" name="proof" value="{proof}">{choices}</form>'
                     '<p>此设置对同一账号的两个阳台生效。</p>',headers=FORM_HEADERS)
 
     @mcp.custom_route("/garden-assets/{asset}", methods=["GET"])
+    @mcp.custom_route("/garden-assets/{revision}/{asset}", methods=["GET"])
     async def garden_assets(request):
         asset = request.path_params["asset"]
-        allowed = {"garden.css", "garden.js", "scene.js", "panels.js", "collections.js", "announcement-history.js"}
-        if asset not in allowed:
-            return Response(status_code=404)
-        override = os.getenv("FLOWER_GARDEN_WEB_ASSETS")
-        selected = Path(override) / asset if override else None
-        source = (selected.read_bytes() if selected and selected.is_file() else
-                  files("flower_garden").joinpath("human_assets", asset).read_bytes())
-        return Response(source, headers=HEADERS, media_type="text/css" if asset.endswith(".css") else "text/javascript")
+        revision = request.path_params.get("revision")
+        allowed = {"garden.css", "garden.js", "scene.js", "panels.js", "collections.js", "announcement-history.js", "shop-art.js", "scene-art.js", "flower-colors.js", "florist-art.js", "notice-window.js", "collection-art.js", "award-art.js", "growth-anchors.js"}
+        art = {"balcony-backdrop.webp", "balcony-nursery.webp", "balcony-bouquet.webp",
+               "balcony-workshop.webp", "balcony-equipment.webp", "balcony-breeding.webp",
+               "balcony-storage.webp", "balcony-guestbook.webp", "balcony-coin.webp",
+               "balcony-navigation.webp", "balcony-shop-background.webp",
+               "balcony-bag-background.webp", "balcony-neighbors-background.webp", "balcony-collections-background.webp"}
+        art.update(f"shop-items-{index}.webp" for index in range(10))
+        art.update({"gardener-badge-stamps.webp", "garden-dialog-motifs.webp", "garden-florist.webp", "garden-window-motifs.webp", "garden-collection-motifs.webp", "garden-awards.webp"})
+        art.update(f"scene-{name}.webp" for name in
+                   ("gear", "fungi", "fungi-stages", "blooms", "late", "foliage", "symptoms", "extras", "buds", "seeds", "extras-growth", "seedlings", "soil"))
+        art.update(f"scene-{family}-{mask}.webp" for family in ("blooms", "buds", "late", "extras-growth")
+                   for mask in ("petals", "core", "rim"))
+        art.add("garden-account-entry.webp")
+        art.update(f"garden-window-{scene}.webp" for scene in ("potting", "florist", "neighbors", "archive"))
+        art.update(f"gardener-corner-{corner}.webp" for corner in ("tl", "tr", "bl", "br"))
+        if asset not in allowed|art or (revision is not None and revision != asset_revision()):
+            return Response(status_code=404, headers=HEADERS)
+        if revision is None and os.getenv("FLOWER_GARDEN_RUN_PROFILE") != "local-preview":
+            return RedirectResponse(asset_prefix()+asset, status_code=307,
+                                    headers={**HEADERS, "Cache-Control":"no-cache"})
+        source = asset_source(asset)
+        media_type = "image/webp" if asset in art else "text/css" if asset.endswith(".css") else "text/javascript"
+        headers = HEADERS
+        if revision is not None:
+            if asset not in art:
+                source = source.replace(b"/garden-assets/", f"/garden-assets/{revision}/".encode())
+            headers = {**HEADERS, "Cache-Control": "public, max-age=31536000, immutable"}
+        return Response(source, headers=headers, media_type=media_type)
 
     @mcp.custom_route("/garden-worker.js",methods=["GET"])
     async def garden_worker(request):
@@ -295,6 +420,7 @@ def register_pages(mcp, world, world_error):
             return RedirectResponse("/", 303, headers=HEADERS)
         mode = "solo" if request.query_params.get("mode") == "solo" else "world"
         proof = human_web.sign(actor[1]["token"], "game", mode)
+        view = await run(world().browser_garden_view, actor[1]["token"])
         visit = escape(request.query_params.get("visit", "").strip()[:24]) if mode == "world" else ""
         requested_tab = request.query_params.get("tab", "")
         open_push = "yes" if request.query_params.get("settings") == "push" else ""
@@ -302,15 +428,16 @@ def register_pages(mcp, world, world_error):
             requested_tab = "neighbors"
         if requested_tab not in {"shop", "neighbors"} or (mode == "solo" and requested_tab == "neighbors"):
             requested_tab = ""
+        assets = asset_prefix()
         return HTMLResponse(
             '<!doctype html><html lang="zh"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-            '<title>阳台花事</title><link rel="manifest" href="/garden.webmanifest"><link rel="stylesheet" href="/garden-assets/garden.css">'
+            f'<title>阳台花事</title><link rel="manifest" href="/garden.webmanifest"><link rel="stylesheet" href="{assets}garden.css">'
             f'<div id="garden" data-mode="{mode}" data-proof="{proof}" data-profile="{actor[0]}"'
-            f' data-kind="{actor[1]["kind"]}" data-visit="{visit}" data-tab="{requested_tab}" data-open-push="{open_push}">'
+            f' data-kind="{actor[1]["kind"]}" data-theme="{view}" data-visit="{visit}" data-tab="{requested_tab}" data-open-push="{open_push}">'
             '<p role="status">正在打开阳台…</p></div>'
             '<noscript>新版阳台需要 JavaScript。<a href="/accounts">管理账号</a></noscript>'
-            '<script type="module" src="/garden-assets/garden.js"></script></html>', headers={**FORM_HEADERS,
+            f'<script type="module" src="{assets}garden.js"></script></html>', headers={**FORM_HEADERS,
                 "Content-Security-Policy": COPY_POLICY.replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("img-src data:", "img-src 'self' data: blob:") + "; connect-src 'self'; worker-src 'self'; manifest-src 'self'"}
         )
 
@@ -339,8 +466,10 @@ def register_pages(mcp, world, world_error):
                     from .push import configure
                     return reply(await run(configure,current,session))
                 if task == "scene":
-                    return reply(await run(current.human_scene, session, mode,
-                                           passive=request.query_params.get("passive") == "1"))
+                    scene = await run(current.human_scene, session, mode,
+                                      passive=request.query_params.get("passive") == "1")
+                    known = request.query_params.get("known")
+                    return reply(scene if known is None else await run(scene_changes, scene, known))
                 if task == "art":
                     art_id = request.query_params.get("id", "")
                     if not re.fullmatch(r"[0-9]{1,9}", art_id):
@@ -382,6 +511,10 @@ def register_pages(mcp, world, world_error):
                     return reply(await run(configure,current,session,fields))
                 except (KeyError,TypeError,AttributeError):
                     raise ValueError("推送订阅格式无效。") from None
+            if task == "theme":
+                if fields.get("view") not in ("modern", "classic"):
+                    raise ValueError("请选择花间或简约主题。")
+                return reply({"ok":True, "view":await run(current.browser_garden_view,session,fields["view"])})
             nonce = fields.get("nonce")
             if not isinstance(nonce,str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
                 raise ValueError("操作已过期，请重新打开。")
@@ -403,6 +536,10 @@ def register_pages(mcp, world, world_error):
                     if not isinstance(selected, list) or not all(isinstance(key,str) for key in selected):
                         raise ValueError("请选择已获得的徽章。")
                     return reply({"ok":True,"badges":await run(current.manage_badges, session, selected)})
+                if action == "rename_gardener":
+                    if set(args)!={"name"}:
+                        raise ValueError("请填写新昵称。")
+                    return reply(await run(current.rename_gardener,session,args["name"],"game-"+nonce,browser=True))
                 if action=="world_golden_bell" and mode=="world":
                     if set(args)-{"before_id","history_before_id"}:
                         raise ValueError("未知的分页参数")
@@ -412,9 +549,9 @@ def register_pages(mcp, world, world_error):
                 return reply({"ok":True,"items":data} if isinstance(data,list) else data)
             return reply({"ok":False,"error":"找不到操作。"}, 404)
         except (ValueError, UnicodeError, world_error) as error:
-            message = str(error) if isinstance(error, world_error) else "提交内容无效，请检查后重试。"
+            message = redact(str(error)) if isinstance(error, world_error) else "提交内容无效，请检查后重试。"
             if isinstance(error, ValueError) and not isinstance(error, (json.JSONDecodeError, UnicodeError)):
-                message = str(error)
+                message = redact(str(error))
             if "fields" in message or "type=" in message:
                 message = "请检查所选目标与输入数量。"
             return reply({"ok":False,"error":message}, 400)
@@ -508,9 +645,9 @@ def register_pages(mcp, world, world_error):
                 context = await run(current.human_context, session, mode)
                 entered = {key[4:]: value for key, value in fields.items() if key.startswith("arg_")}
                 context.update(values or entered)
-                body = human_web.screen(mode, catalogue, session, action=action, context=context, error=str(error))
+                body = human_web.screen(mode, catalogue, session, action=action, context=context, error=redact(str(error)))
                 return HTMLResponse(play_page(title, body, scope), status_code=400, headers=headers_for_play(action))
-            return page("操作未完成", f'<p role="alert">{escape(str(error))}</p><a href="/">返回阳台</a>', 400)
+            return page("操作未完成", f'<p role="alert">{escape(redact(str(error)))}</p><a href="/">返回阳台</a>', 400)
 
     @mcp.custom_route("/copy-link.js", methods=["GET"])
     async def copy_link_script(request: Request):
@@ -519,16 +656,8 @@ def register_pages(mcp, world, world_error):
     @mcp.custom_route("/", methods=["GET"])
     async def home(request: Request):
         actor=await active_gardener(request)
-        if actor and (actor[1]["kind"]=="human" or await run(world().browser_garden_view,actor[1]["token"])=="modern"):
+        if actor:
             return RedirectResponse("/garden", 303, headers=HEADERS)
-        token = request.cookies.get(COOKIE, "")
-        if token:
-            try:
-                html = await run(world().render_dashboard, token, browser=True,
-                                 passive=request.query_params.get("passive") == "1")
-                return HTMLResponse(bind_account_forms(html, token), headers=DASHBOARD_HEADERS)
-            except world_error:
-                pass
         return show_form("login")
 
     @mcp.custom_route("/shop", methods=["GET"])
@@ -606,7 +735,7 @@ def register_pages(mcp, world, world_error):
             except world_error:
                 pass
             else:
-                return HTMLResponse(render_public_gallery(showcase), headers=HEADERS)
+                return HTMLResponse(render_public_gallery(showcase), headers={**HEADERS, "Content-Security-Policy": ENTRY_POLICY})
         return page("找不到该园丁的画廊", '<a href="/gardeners">返回园丁名录</a>', 404)
 
     @mcp.custom_route("/visitors", methods=["GET"])
@@ -623,7 +752,7 @@ def register_pages(mcp, world, world_error):
             html = await run(world().render_visitor_history, request.cookies.get(COOKIE, ""), before)
         except world_error:
             return RedirectResponse("/", 303, headers=HEADERS)
-        return HTMLResponse(html, headers=HEADERS)
+        return HTMLResponse(html, headers={**HEADERS, "Content-Security-Policy": ENTRY_POLICY})
 
     @mcp.custom_route("/notifications", methods=["GET", "POST"])
     async def notifications(request: Request):
@@ -642,7 +771,7 @@ def register_pages(mcp, world, world_error):
                 await run(world().human_action, session, "world", "world_friend",
                           {"target_id": target, "action": action}, "friend-" + nonce)
             except (world_error, ValueError) as error:
-                return page("无法处理好友申请", f'<p>{escape(str(error))}</p><a href="/notifications">返回通知</a>', 400)
+                return page("无法处理好友申请", f'<p>{escape(redact(str(error)))}</p><a href="/notifications">返回通知</a>', 400)
             return RedirectResponse("/notifications", 303, headers=HEADERS)
 
         def accept_form(target):
@@ -657,7 +786,7 @@ def register_pages(mcp, world, world_error):
             html = await run(world().render_notifications, session, friend_form=accept_form)
         except world_error:
             return RedirectResponse("/", 303, headers=HEADERS)
-        return HTMLResponse(html, headers=FORM_HEADERS)
+        return HTMLResponse(html, headers={**FORM_HEADERS, "Content-Security-Policy": ENTRY_POLICY})
 
     @mcp.custom_route("/announcements", methods=["GET", "POST"])
     async def announcements(request: Request):
@@ -689,7 +818,124 @@ def register_pages(mcp, world, world_error):
         proof = human_web.sign(session, "announcements-read") if session else None
         return HTMLResponse(render_announcement_history(result, offset=offset, all_read_proof=proof,
                                                         detail=bool(notice_id)), headers={**FORM_HEADERS,
-            "Content-Security-Policy": COPY_POLICY + "; connect-src 'self'"})
+            "Content-Security-Policy": ENTRY_POLICY + "; script-src 'self'; connect-src 'self'"})
+
+    def recovery_field(name,label,*,secret=False,maximum=128):
+        kind="password" if secret else "text"
+        return f'<label for="{name}">{label}</label><input id="{name}" name="{name}" type="{kind}" maxlength="{maximum}" autocomplete="off" required>'
+
+    @mcp.custom_route("/forgot-password",methods=["GET","POST"])
+    async def forgot_password(request):
+        def initial(error="",status=200):
+            message=f'<p role="alert">{escape(error)}</p>' if error else ""
+            return page("忘记密码",NAV+message+
+                '<p>输入园丁昵称或四位编号，核对账号后回答安全问题。</p>'+
+                form("forgot-password",recovery_field("number","园丁昵称或四位编号",maximum=96),
+                     "查看安全问题"),status,headers=FORM_HEADERS)
+        if request.method=="GET":
+            return initial()
+        if not same_site(request):
+            return initial("请从花园网站提交表单。",403)
+        try:
+            values=await read_form(request,4096)
+            number=values.get("number","").strip()
+            answer=values.get("answer")
+            if answer is not None and values.get("password")!=values.get("repeat"):
+                return initial("两次输入的新密码不一致。",400)
+            result=await run(account_recovery.recover,world(),number,request.client.host,
+                             answer=answer,password=values.get("password"))
+            if not result:
+                return initial("无法验证恢复信息，或尝试次数过多，请稍后再试。",400)
+            if answer is not None:
+                return page("密码已重置",NAV+'<p>请使用新密码登录。安全问题、MCP 链接和存档已保留。</p>',
+                            headers=FORM_HEADERS)
+            identity=f'<p>园丁昵称 <b>{escape(result["name"])}</b> · 编号 <b>{escape(result["number"])}</b></p>'
+            if not result["question"]:
+                return page("确认园丁账号",NAV+identity+'<p>该账号尚未设置安全问题，请联系管理员。</p>'
+                            '<p><a href="/forgot-password">查找其他账号</a></p>',headers=FORM_HEADERS)
+            fields=human_web.hidden(number=result["number"])+identity+f'<p>{escape(result["question"])}</p>'+recovery_field("answer","安全问题答案",secret=True)
+            fields+=password_field(new=True)+recovery_field("repeat","再次输入新密码",secret=True)
+            return page("验证安全问题",NAV+form("forgot-password",fields,"重置密码")+
+                        '<p><a href="/forgot-password">这不是我的账号</a></p>',headers=FORM_HEADERS)
+        except (ValueError,world_error):
+            return initial("无法验证恢复信息，请检查后重试。",400)
+
+    @mcp.custom_route("/account-security",methods=["GET","POST"])
+    async def account_security(request):
+        session=request.cookies.get(COOKIE,"")
+        if not session or not await run(world().browser_profiles,[session]):
+            return RedirectResponse("/",303,headers=HEADERS)
+        proof=human_web.hidden(proof=human_web.sign(session,"account-security"))
+        if request.method=="POST":
+            try:
+                fields=await read_form(request,4096)
+                if not same_site(request) or not human_web.match(session,fields.get("proof",""),"account-security"):
+                    return page("表单已失效",NAV,403,headers=FORM_HEADERS)
+                if fields.get("operation")=="change":
+                    if fields.get("password")!=fields.get("repeat"):
+                        raise ValueError("两次输入的新密码不一致。")
+                    await run(account_recovery.change_password,world(),session,fields.get("current",""),fields.get("password",""))
+                    return page("密码已修改",NAV+'<p>请重新登录。MCP 链接和存档已保留。</p>',headers=FORM_HEADERS)
+                await run(account_recovery.configure,world(),session,fields.get("password",""),
+                               fields.get("question",""),fields.get("answer",""))
+                return RedirectResponse("/account-security",303,headers=FORM_HEADERS)
+            except (ValueError,world_error) as error:
+                return page("账号安全设置失败",f'<p role="alert">{escape(redact(str(error)))}</p><a href="/account-security">返回账号安全</a>',
+                            400,headers=FORM_HEADERS)
+        question=await run(account_recovery.current_question,world(),session)
+        recovery=((f'<p>已设置的问题：{escape(question)}</p>' if question else '<p>尚未设置安全问题。</p>')+
+            form("account-security",proof+password_field()+recovery_field("question","自定义安全问题",maximum=100)+
+                 recovery_field("answer","新答案（4至128字，可用数字、字母或中文）",secret=True),"保存安全问题"))
+        change=form("account-security",proof+human_web.hidden(operation="change")+
+                    recovery_field("current","当前密码",secret=True)+password_field(new=True).replace('id="password"','id="new-password"').replace('for="password"','for="new-password"')+
+                    recovery_field("repeat","再次输入新密码",secret=True),"修改密码")
+        return page("账号安全",'<p><a href="/garden">返回阳台</a></p><h2>设置找回方式</h2>'+recovery+'<h2>修改密码</h2>'+change,
+                    headers=FORM_HEADERS)
+
+    @mcp.custom_route("/admin",methods=["GET","POST"])
+    async def garden_admin(request):
+        session=request.cookies.get(COOKIE,"")
+        try:
+            current=world()
+            if request.method=="POST":
+                fields=await read_form(request,4096)
+                number=fields.get("number","")
+                if not same_site(request) or not human_web.match(session,fields.get("proof",""),"admin-reset",number):
+                    return page("表单已失效",NAV,403,headers=FORM_HEADERS)
+                if fields.get("operation")=="authorize":
+                    name,authorization=await run(account_recovery.authorize_mcp_reset,current,session,number,
+                                                   fields.get("confirmation",""),fields.get("password",""))
+                    return page("MCP 一次性重置授权",f'<p>{escape(name)} · {escape(number)}</p>'
+                                f'<p>授权有效期 5 分钟。把授权码交给自己的 AI 管理员后，调用 <code>admin_reset_password</code>。</p>'
+                                f'<p><code>{escape(authorization)}</code></p><a href="/admin">返回后台</a>',
+                                headers=FORM_HEADERS)
+                name,password=await run(account_recovery.admin_reset,current,session,number,
+                                        fields.get("confirmation",""),fields.get("password",""))
+                return page("密码已重置",f'<p>{escape(name)} · {escape(number)}</p><p>临时密码仅在这里显示。请私下交给玩家，让玩家登录后修改。</p><p><code>{escape(password)}</code></p><a href="/admin">返回后台</a>',
+                            headers=FORM_HEADERS)
+            query=request.query_params.get("q","").strip()[:96]
+            active,rows=await run(account_recovery.overview,current,session,query)
+            profiles=await run(current.browser_profiles,[session])
+            ai_admin=any(profile["kind"]=="ai" for profile in profiles.values())
+            parts=['<p><a href="/garden">返回阳台</a></p>',f'<p>最近 7 个现实日联机活跃 · {active} 位</p>',
+                   '<form method="get" action="/admin"><label for="query">按完整昵称或四位编号查找</label>'
+                   f'<input id="query" name="q" value="{escape(query)}"><button>查找</button></form>']
+            for row in rows:
+                number=f'{row["id"]-1:04d}'
+                seen=engine.parse_dt(row["seen"]).astimezone(CN).strftime("%Y-%m-%d %H:%M") if row["seen"] else "暂无记录"
+                parts.append(f'<p><b>{escape(row["name"])}</b> · {number} · 最近联机活跃（北京时间） {seen}</p>')
+                if query and len(rows)==1 and not row["admin"]:
+                    proof=human_web.hidden(number=number,proof=human_web.sign(session,"admin-reset",number))
+                    fields=proof+recovery_field("confirmation",f"输入「重置 {number}」")+password_field()
+                    if ai_admin:
+                        parts.append('<form method="post" action="/admin">'+fields+
+                                     '<button>确认重置</button> <button name="operation" value="authorize">生成 MCP 重置授权</button></form>')
+                    else:
+                        parts.append(form("admin",fields,"确认重置"))
+            return page("管理员后台","".join(parts),headers=FORM_HEADERS)
+        except (ValueError,world_error) as error:
+            return page("无法执行后台操作",f'<p role="alert">{escape(redact(str(error)))}</p><a href="/garden">返回阳台</a>',
+                        403,headers=FORM_HEADERS)
 
     @mcp.custom_route("/login", methods=["POST"])
     @mcp.custom_route("/register", methods=["GET", "POST"])
@@ -710,15 +956,7 @@ def register_pages(mcp, world, world_error):
         if request.method == "GET":
             if action == "solo":
                 actor=await active_gardener(request)
-                if actor and (actor[1]["kind"]=="human" or await run(world().browser_garden_view,actor[1]["token"])=="modern"):
-                    return RedirectResponse("/garden?mode=solo", 303, headers=HEADERS)
-                try:
-                    html = await run(world().render_dashboard, request.cookies.get(COOKIE, ""),
-                                     browser=True, private=True,
-                                     passive=request.query_params.get("passive") == "1")
-                except world_error:
-                    return RedirectResponse("/", 303, headers=HEADERS)
-                return HTMLResponse(bind_account_forms(html, session), headers=DASHBOARD_HEADERS)
+                return RedirectResponse("/garden?mode=solo" if actor else "/", 303, headers=HEADERS)
             if action == "link":
                 try:
                     token, pid = await run(world().current_mcp_link, request.cookies.get(COOKIE, ""))
@@ -824,6 +1062,6 @@ def register_pages(mcp, world, world_error):
                     badges = await run(world().manage_badges, session)
                 except world_error:
                     return RedirectResponse("/", 303, headers=HEADERS)
-                html = render_badge_collection(badges, error=str(error))
+                html = render_badge_collection(badges, error=redact(str(error)))
                 return HTMLResponse(bind_account_forms(html, session), 400, headers=FORM_HEADERS)
-            return show_form(action, str(error), 401 if action in ("login", "link") else 400)
+            return show_form(action, redact(str(error)), 401 if action in ("login", "link") else 400)

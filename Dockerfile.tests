@@ -1,0 +1,11 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+COPY pyproject.toml ./
+COPY flower_garden/ ./flower_garden/
+RUN pip install --no-cache-dir ".[dev]" playwright +    && playwright install --with-deps chromium +    && useradd --system --uid 10002 --no-create-home garden-tests
+COPY tests/ ./tests/
+COPY scripts/run-safe-tests.py ./scripts/run-safe-tests.py
+USER garden-tests
+CMD ["python", "scripts/run-safe-tests.py", "-q"]

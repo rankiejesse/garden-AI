@@ -209,7 +209,7 @@ def summary(conn):
             "orders":progress(len(order_types),sorted(orders & order_types)),
             "shows":progress(len(themes),show_entries),
             "medals":progress(3,sorted({r["grade"] for r in results} & {"金奖","银奖","铜奖"})),
-            "issues":progress(len(ISSUES),[{"name":ISSUES[k]["name"],"cured":k in cured} for k in ISSUES if k in issues]),
+            "issues":progress(len(ISSUES),[{"id":k,"name":ISSUES[k]["name"],"cured":k in cured} for k in ISSUES if k in issues]),
             "achievements":{"opened_plants":len(rows),"seedlings_transplanted":conn.execute(
                 "SELECT (SELECT COUNT(*) FROM seedling_history WHERE outcome='transplanted') + (SELECT COUNT(*) FROM seedlings WHERE status='transplanted')").fetchone()[0],
                 "propagations":conn.execute("SELECT COALESCE(SUM(propagation_count),0) FROM plants").fetchone()[0],

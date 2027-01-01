@@ -38,7 +38,8 @@ def test_human_garden_live_data_actions_and_artwork(tmp_path):
     session, _, person = world.open_browser_account("阳台玩家", "example-password", human=True)
     ai_session, ai_key, _ = world.open_browser_account("AI 邻居", "example-password")
     with (patch.object(mp,"_world",world), patch.object(mp.mcp,"_session_manager",None),
-          TestClient(mp.mcp.streamable_http_app(),base_url="http://127.0.0.1:8765") as client):
+          TestClient(mp.mcp.streamable_http_app(),base_url="http://127.0.0.1:8765",
+                     client=(tmp_path.name,50000)) as client):
         client.cookies.set("garden_session",session)
         url = "/garden-api/"
         def headers(mode="world", current=session):
@@ -46,7 +47,7 @@ def test_human_garden_live_data_actions_and_artwork(tmp_path):
         def action(name, args, request=None):
             return client.post(url+"act", headers=headers(), json={"action":name,"args":args,"nonce":request or uuid4().hex})
         page = client.get("/")
-        assert page.url.path == "/garden" and "/garden-assets/garden.js" in page.text
+        assert page.url.path == "/garden" and "/garden-assets/" in page.text and "/garden.js" in page.text
         assert client.get("/garden-assets/scene.js").status_code == 200
         initial = client.get(url+"scene",headers=headers())
         assert initial.status_code == 200, initial.text

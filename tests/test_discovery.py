@@ -119,10 +119,10 @@ def test_issue_only_on_diagnosis_and_once_after_restart(garden):
     db.init_db()
     assert s.get_collection()["issues"]["unlocked"]==0
     assert s.diagnose_plant(p)["issues"][0]["issue_id"]=="aphids"
-    assert s.get_collection()["issues"]["entries"]==[{"name":"蚜虫","cured":False}]
+    assert s.get_collection()["issues"]["entries"]==[{"id":"aphids","name":"蚜虫","cured":False}]
     assert s.buy_item("insecticidal_soap",1)["ok"]
     assert s.treat_plant(p,"insecticidal_soap","aphids")["resolved"]
-    assert s.get_collection()["issues"]["entries"]==[{"name":"蚜虫","cured":True}]
+    assert s.get_collection()["issues"]["entries"]==[{"id":"aphids","name":"蚜虫","cured":True}]
 
 
 def test_legacy_issue_migration(garden):
@@ -132,7 +132,7 @@ def test_legacy_issue_migration(garden):
                      VALUES(?,'thrips','pest',0,'resolved',1,1)""",(p,))
         c.execute("DELETE FROM discovery_migrations")
     db.init_db()
-    assert s.get_collection()["issues"]["entries"]==[{"name":"蓟马","cured":True}]
+    assert s.get_collection()["issues"]["entries"]==[{"id":"thrips","name":"蓟马","cured":True}]
 
 
 def test_order_and_medal_history(garden):

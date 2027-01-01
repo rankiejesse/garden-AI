@@ -9,13 +9,15 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install package
-        run: pip install -e ".[dev]"
-      - name: Run tests
-        run: pytest -q -s
+          persist-credentials: false
+      - name: Build isolated test image
+        run: docker build -f Dockerfile.tests -t flower-garden-tests .
+      - name: Run tests without network or host data
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=1g flower-garden-tests

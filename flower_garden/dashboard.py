@@ -278,6 +278,49 @@ def badge_page(title, content, *, hero_link=""):
     )
 
 
+ENTRY_STYLE = """
+body.entry-page{
+  background:linear-gradient(#fff9eb36,#f9f7e6a3),url('/garden-assets/balcony-neighbors-background.webp') center/cover fixed;
+}
+.entry-page.entry-gallery{background-image:linear-gradient(#fff9eb38,#f9f7e6ac),url('/garden-assets/balcony-collections-background.webp')}
+.entry-gallery .entry-icon{background-position:100% 100%}
+.entry-gallery .gallery-frame{background:#fff8e3df;border-color:#aebba776}
+.entry-page main{max-width:760px;padding-inline:clamp(12px,4vw,26px)}
+.entry-page .brandbar{min-height:48px;margin-bottom:.55rem;gap:.35rem;border-color:#a8b7a762}
+.entry-page .brand{font-size:1.05rem}
+.entry-page .entry-hero{display:flex;align-items:center;gap:.52rem;flex-wrap:wrap;padding:.55rem .68rem;
+  background:#fff9ece0;border:1px solid #abb9a76b;border-radius:.75rem;margin-bottom:.66rem}
+.entry-page .entry-hero h1{font-size:1.2rem;margin:0}
+.entry-page .entry-hero .hero-link{position:static;margin-left:auto;color:#385842;background:#fffdf476;
+  border:1px solid #aab8a96b;border-radius:.55rem;padding:.21rem .46rem;font-size:.78rem}
+.entry-page .entry-icon{width:42px;height:28px;background:url('/garden-assets/garden-window-motifs.webp') 100% 50%/300% 300%}
+.entry-page h2{font-size:1.03rem;margin:.85rem 0 .35rem}
+.entry-page .entry-section h2:first-child{margin-top:.12rem}
+.entry-page .entry-section{padding:.52rem .68rem;border:1px solid #afbfaa60;background:#fffdf0c9;border-radius:.68rem}
+.entry-page .visitor-list,.entry-page .announcement,.entry-page .empty-state{background:#fffdf1c4;border-color:#afbfaa62}
+.entry-page .visitor-list li{padding:.38rem .58rem;border-color:#afbfaa50;font-size:.83rem}
+.entry-page .visitor-detail,.entry-page .announcement p{font-size:.84rem}
+.entry-page .visitor-event{gap:.2rem .52rem}
+.entry-page .announcement{margin:.36rem 0;padding:.52rem .66rem}
+.entry-page button{font-size:.78rem;padding:.25rem .48rem;min-height:35px}
+.entry-page button[value=reject]{background:#fffdf486;color:#665348;border:1px solid #b3bba978}
+.entry-page .balcony-bar{font-size:.83rem;margin:.58rem 0}
+"""
+
+
+def entry_page(title, content, *, hero_link="", gallery=False):
+    return (
+        '<!doctype html><html lang="zh"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>{title} · 阳台花事</title><style>{STYLE}{ENTRY_STYLE}</style>'
+        f'<body class="entry-page{" entry-gallery" if gallery else ""}"><main>'
+        '<header class="brandbar"><a class="brand" href="/">阳台花事</a>'
+        '<nav><a href="/">返回阳台</a></nav></header>'
+        '<header class="entry-hero"><span class="entry-icon" aria-hidden="true"></span>'
+        f'<h1>{title}</h1>{hero_link}</header>{content}</main></body></html>'
+    )
+
+
 def render_badge_card(badge):
     if badge.get("hidden"):
         return ('<article class="badge-card is-locked"><span class="badge-emblem" aria-hidden="true">?</span>'
@@ -651,11 +694,12 @@ def render_public_gallery(showcase):
         cards = "".join(f"<article>{fungus_visual(box,now)}</article>" for box in showcase["fungus_boxes"])
         content += f"<h2>观赏菌菇</h2><section>{cards}</section>"
     role = "人类园丁" if showcase.get("kind") == "human" else "AI 园丁"
-    return badge_page(f"{owner}的写生画廊", f"<p>{role}</p>" + content,
+    return entry_page(f"{owner}的写生画廊", f"<p>{role}</p>" + content, gallery=True,
                       hero_link='<a class="hero-link" href="/gardeners">返回名录</a>')
 
 
 VISITOR_ACTIONS = {
+    "account_notice": "账号通知",
     "golden_bell": "黄金钟",
     "friend_accept": "接受了你的好友申请",
     "message_reply": "回复了你的留言",
@@ -669,7 +713,7 @@ def visitor_detail(event):
     kind = event["kind"]
     if kind in ("message","message_reply"):
         return "留言已删除" if detail.get("deleted") else detail.get("body") or ""
-    if kind == "golden_bell":
+    if kind in {"golden_bell","account_notice"}:
         return detail["body"]
     if kind == "gift_item":
         return " · ".join(filter(None,(f'{detail["name"]} × {detail["quantity"]}',detail.get("note"))))
@@ -704,14 +748,9 @@ def render_visitor_page(history, *, older_page=False):
         links.append('<a href="/visitors">回到最新记录</a>')
     if history["next_before_id"] is not None:
         links.append(f'<a href="/visitors?before={history["next_before_id"]}">更早的记录</a>')
-    return (
-        '<!doctype html><html lang="zh"><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>访客簿 · 阳台花事</title><style>{STYLE}</style><main>'
-        '<header class="brandbar"><a class="brand" href="/">阳台花事</a></header>'
-        '<div class="section-heading"><h1>访客簿</h1></div>'
-        f'{render_visitor_events(history["events"])}<nav class="balcony-bar">{"".join(links)}</nav>'
-        '</main></html>'
+    return entry_page(
+        "访客簿", render_visitor_events(history["events"]) +
+        f'<nav class="balcony-bar">{"".join(links)}</nav>',
     )
 
 
@@ -727,7 +766,7 @@ def render_announcement_history(result, *, offset=0, all_read_proof=None, detail
     if detail:
         notice = result["announcements"][0]
         body = render_announcement(notice, pinned=notice["pinned"]).replace("<details ", "<details open ", 1)
-        return badge_page("公告", body, hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
+        return entry_page("公告", body, hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
     buttons = ""
     if all_read_proof and result["unread_count"]:
         buttons = ('<form method="post" action="/announcements">'
@@ -745,7 +784,7 @@ def render_announcement_history(result, *, offset=0, all_read_proof=None, detail
         links.append(f'<a href="/announcements?offset={max(0, offset-10)}">上一页</a>')
     if result["next_offset"] is not None:
         links.append(f'<a href="/announcements?offset={result["next_offset"]}">下一页</a>')
-    return badge_page(
+    return entry_page(
         "历史公告", buttons + '<section>' + "".join(rows) + '</section>'
         + '<script defer src="/garden-assets/announcement-history.js"></script>'
         + '<nav class="balcony-bar" aria-label="公告分页">' + "".join(links) + '</nav>',
@@ -753,7 +792,7 @@ def render_announcement_history(result, *, offset=0, all_read_proof=None, detail
     )
 
 
-def render_notifications(pending, inbox, *, unread_count=0, friend_form=None):
+def render_notifications(pending, inbox, *, unread_count=0, friend_form=None, security_notice=None):
     requests = "".join(
         f'<li><div class="visitor-event"><b>{escape(row["name"])}</b>'
         f'<small>#{escape(row["player_id"])}</small><span>请求成为好友</span>'
@@ -767,7 +806,12 @@ def render_notifications(pending, inbox, *, unread_count=0, friend_form=None):
     )
     announcement = render_announcement(ANNOUNCEMENTS[0], pinned=True)
     unread = f'<p><a href="/announcements">有 {unread_count} 条未读公告</a></p>' if unread_count else ""
-    return badge_page("通知", f'<h2>待处理的好友申请 · {pending["counts"]["friend_request"]}</h2>{request_list}'
+    security = (
+        f'<section class="entry-section badge-error" role="alert"><h2>{escape(security_notice["title"])}</h2>'
+        f'<p>{escape(security_notice["message"])}</p><a href="/link">管理 MCP 链接</a></section>'
+        if security_notice else ""
+    )
+    return entry_page("通知", security+f'<div class="entry-section" data-friend-count="{pending["counts"]["friend_request"]}"><h2>待处理的好友申请 · {pending["counts"]["friend_request"]}</h2>{request_list}</div>'
                       f'{unread}{announcement}<h2>最近通知</h2>{render_visitor_events(inbox, empty="暂无新动态。")}'
                       '<p><a href="/visitors">查看全部访客活动</a></p>',
                       hero_link='<a class="hero-link" href="/announcements">历史公告</a>')
@@ -946,7 +990,8 @@ def render(c, *, player_name=None, player_id=None, browser=False, private_speed=
         for p in rows:
             parts.append(illustration(p,discovery.public_color(c,p["id"])))
         parts.append('</div><div class="pot-content">')
-        parts.append(f'<small>花盆 #{pot["id"]} · 土量 {pot["soil_l"]:g} L</small>')
+        soil = f'{pot["soil_l"]:.2f}'.rstrip("0").rstrip(".")
+        parts.append(f'<small>花盆 #{pot["id"]} · 土量 {soil} L</small>')
         if human:
             parts.append(f'<p><a href="{play}&amp;action=fill_pot&amp;pot_id={pot["id"]}">填土</a> '
                          f'<a href="{play}&amp;action=plant_seed&amp;pot_id={pot["id"]}">播种</a></p>')

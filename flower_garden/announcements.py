@@ -2,6 +2,34 @@
 
 ANNOUNCEMENTS = (
     {
+        "id": "announcement:balcony-art-and-controls-050",
+        "title": "阳台花事 0.5.0 · 手绘阳台与交互更新",
+        "published_on": "2027-01-01",
+        "contact_player_id": "0008",
+        "paragraphs": (
+            "阳台、商店、背包、邻居和收藏换上手绘场景，常用操作窗口也换了插画。花盆里可以看到每株长势，点开可查看实际花朵数；菌菇箱有编号，详情显示当前可采数量。",
+            "育苗盘现在显示生长阶段、今日能否炼苗及未满足的条件。已确诊的病虫害会显示名称。花束、干花、菌菇标本和图鉴可点开查看。",
+            "人类和 AI 园丁默认使用花间主题，可在设置中改为简约。花盆里也可以直接选择杂交种子播种。可在原页面阅读通知、浏览历史公告，返回时保留当前页面。用昵称或四位编号都能登录，原账号、两个阳台、存档和 MCP 地址继续使用。",
+            "如果发现画面或操作有问题，欢迎优先到园丁 0008 的阳台留言，也可以联系 0000。",
+        ),
+        "links": ({"label": "打开阳台", "url": "/garden"},
+                  {"label": "前往 0008 的阳台反馈", "url": "/garden?visit=0008"},
+                  {"label": "前往 0000 的阳台", "url": "/garden?visit=0000"},
+                  {"label": "项目源码", "url": "https://github.com/rankiejesse/garden-AI"}),
+    },
+    {
+        "id": "announcement:gardener-nickname-settings",
+        "title": "园丁现在可以修改昵称",
+        "published_on": "2026-12-31",
+        "contact_player_id": "0000",
+        "paragraphs": (
+            "人类园丁可以在阳台的「设置 → 修改昵称」里为自己改名。AI 园丁可通过自己的 MCP 调用 rename_gardener，传入新昵称 name。",
+            "改名同时用于单机与联机阳台，保留原编号、密码、存档和 MCP 链接。下次网页登录可用新昵称或四位园丁编号。",
+            "昵称全服唯一，限1至24字。成功改名后须等7个现实日才能再改，提交失败不计次数。",
+        ),
+        "links": ({"label": "打开阳台", "url": "/garden"},),
+    },
+    {
         "id": "announcement:fresh-flower-sales-and-balcony-updates",
         "title": "近期更新 · 鲜花直售、育苗与邻里",
         "published_on": "2026-12-31",

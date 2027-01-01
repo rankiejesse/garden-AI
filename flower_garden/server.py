@@ -24,7 +24,8 @@ from .soil import soil_condition, soil_suitability, rotation_advice, record_soil
 
 def soil_requirements(species_id):
     return {"ph":species_ph_range(species_id),"drainage":species_drainage_range(species_id)}
-from .seedlings import advance_seedling, seedling_stage
+from .seedlings import (advance_seedling, seedling_stage, development as seedling_development,
+                        HARDEN_DAYS, HARDEN_HOURS, MIN_SESSION_HOURS, MAX_SESSION_HOURS)
 
 mcp = FastMCP("Flower Garden")
 
@@ -96,6 +97,8 @@ def get_garden_status() -> dict:
     simulate_all()
     with connect() as c:
         pots=[]
+        seedling_now = now_utc()
+        seedling_temperature = float(environment_at(seedling_now,conn=c)["temperature"])
         capacity = loads.status(c)
         for row in c.execute("SELECT * FROM pots WHERE id>0 AND stored=0 ORDER BY id"):
             item=dict(row)
@@ -128,8 +131,10 @@ def get_garden_status() -> dict:
               "species_id":x["species_id"],"species":SPECIES[x["species_id"]]["name"],
               "stage":x["stage"],"age_days":round(float(x["age_hours"])/24,2),
               "health":round(float(x["health"]),2),"moisture":round(float(x["moisture"]),2),
-              "status":x["status"],"label":x["label"],"sterile":x["hybrid_seed_id"] is not None}
-              for x in c.execute("SELECT * FROM seedlings ORDER BY tray_id,cell_index")],
+              "status":x["status"],"label":x["label"],"sterile":x["hybrid_seed_id"] is not None,
+              **seedling_development(x,seedling_now,seedling_temperature,x["dome_installed"])}
+              for x in c.execute("""SELECT s.*,t.dome_installed FROM seedlings s JOIN seedling_trays t ON t.id=s.tray_id
+                                    ORDER BY s.tray_id,s.cell_index""")],
           "inventory":get_inventory(), "fungus_boxes":boxes,
           "balcony_expansion":expansion.status(c), "stored_pots":stored_pots(c),
           "balcony_load":capacity, "stored_fungus_boxes":fungi.boxes(c,now_utc(),stored=True)}
@@ -1337,8 +1342,12 @@ def get_seedling_status(seedling_id: int) -> dict:
     with connect() as c:
         seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
         if not seedling: return {"ok":False,"error":"幼苗不存在"}
-        seedling=advance_seedling(c,seedling)
-        return {"ok":True,"seedling_id":seedling_id,"species":SPECIES[seedling["species_id"]]["name"],
+        now=now_utc()
+        seedling=advance_seedling(c,seedling,now)
+        tray=c.execute("SELECT dome_installed FROM seedling_trays WHERE id=?",(seedling["tray_id"],)).fetchone()
+        development=seedling_development(seedling,now,float(environment_at(now,conn=c)["temperature"]),
+                                         bool(tray and tray["dome_installed"]))
+        return {"ok":True,"seedling_id":seedling_id,"species":SPECIES[seedling["species_id"]]["name"],**development,
             "tray_id":seedling["tray_id"],"cell_index":seedling["cell_index"],
             "sterile":seedling["hybrid_seed_id"] is not None,
             "stage":seedling["stage"],"age_days":round(float(seedling["age_hours"])/24,2),
@@ -1355,12 +1364,15 @@ def get_seedling_tray_status(tray_id: int) -> dict:
         tray=c.execute("SELECT * FROM seedling_trays WHERE id=?",(tray_id,)).fetchone()
         if not tray: return {"ok":False,"error":"育苗盘不存在"}
         rows=c.execute("SELECT * FROM seedlings WHERE tray_id=? ORDER BY cell_index,id",(tray_id,)).fetchall()
+        now=now_utc()
+        temperature=float(environment_at(now,conn=c)["temperature"])
         result=[]
         for row in rows:
-            fresh=advance_seedling(c,row)
+            fresh=advance_seedling(c,row,now)
             result.append({"seedling_id":fresh["id"],"cell_index":fresh["cell_index"],
                 "species":SPECIES[fresh["species_id"]]["name"],"stage":fresh["stage"],
                 "health":round(float(fresh["health"]),1),"moisture":round(float(fresh["moisture"]),1),
+                **seedling_development(fresh,now,temperature,tray["dome_installed"]),
                 "status":fresh["status"],"label":fresh["label"],"sterile":fresh["hybrid_seed_id"] is not None})
         active=sum(1 for x in result if x["status"]=="active")
         return {"ok":True,"tray_id":tray_id,"cell_count":tray["cell_count"],
@@ -1372,24 +1384,20 @@ def get_seedling_tray_status(tray_id: int) -> dict:
 @mcp.tool()
 def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
     """进行当天一次炼苗训练；每天逐步增加户外暴露，至少7个不同日期且累计14小时才可移栽。"""
-    if exposure_hours<1 or exposure_hours>4: return {"ok":False,"error":"单次炼苗时长需在1至4小时之间"}
+    if not MIN_SESSION_HOURS<=exposure_hours<=MAX_SESSION_HOURS:
+        return {"ok":False,"error":f"单次炼苗时长需在{MIN_SESSION_HOURS}至{MAX_SESSION_HOURS}小时之间"}
     with connect() as c:
         seedling=c.execute("SELECT * FROM seedlings WHERE id=?",(seedling_id,)).fetchone()
         if not seedling or seedling["status"]!="active": return {"ok":False,"error":"幼苗不存在或已结束"}
-        seedling=advance_seedling(c,seedling)
-        if seedling["stage"] not in ("ready_to_harden","hardening"):
-            return {"ok":False,"error":"幼苗尚未长出足够真叶或尚未达到炼苗阶段","stage":seedling["stage"]}
+        now=now_utc()
+        seedling=advance_seedling(c,seedling,now)
         tray=c.execute("SELECT dome_installed FROM seedling_trays WHERE id=?",(seedling["tray_id"],)).fetchone()
-        if tray and tray["dome_installed"]:
-            return {"ok":False,"error":"炼苗前请先移除保湿罩，逐步增加通风"}
-        weather=environment_at(now_utc(),conn=c)
-        temp=float(weather["temperature"])
-        sp=SPECIES[seedling["species_id"]]
-        if temp<float(sp["optimal_temp_min"])-3 or temp>float(sp["optimal_temp_max"])+4:
-            return {"ok":False,"error":"当前户外温度过冷或过热，今天不适合炼苗","temperature":temp}
-        today=(now_utc()+timedelta(hours=8)).date().isoformat()
-        if seedling["last_hardening_date"]==today:
-            return {"ok":False,"error":"今天已经完成过炼苗训练，请隔天再进行"}
+        temperature=float(environment_at(now,conn=c)["temperature"])
+        status=seedling_development(seedling,now,temperature,bool(tray and tray["dome_installed"]))
+        if not status["can_harden"]:
+            return {"ok":False,"error":status["hardening_block"],"stage":seedling["stage"],
+                    "temperature":temperature}
+        today=(now+timedelta(hours=8)).date().isoformat()
         sessions=int(seedling["hardening_sessions"])+1
         hours=float(seedling["hardening_hours"])+exposure_hours
         stage=seedling_stage(seedling["species_id"],float(seedling["age_hours"]),sessions,hours)
@@ -1398,7 +1406,7 @@ def harden_seedling(seedling_id: int, exposure_hours: float=2) -> dict:
             (sessions,hours,today,stage,seedling_id))
         return {"ok":True,"seedling_id":seedling_id,"hardening_sessions":sessions,
             "hardening_hours":hours,"stage":stage,"transplant_ready":stage=="transplant_ready",
-            "remaining_sessions":max(0,7-sessions),"remaining_exposure_hours":max(0,14-hours)}
+            "remaining_sessions":max(0,HARDEN_DAYS-sessions),"remaining_exposure_hours":max(0,HARDEN_HOURS-hours)}
 
 
 @mcp.tool()
@@ -2226,6 +2234,8 @@ def check_crop_rotation(pot_id: int, species_id: str) -> dict:
         return {"ok":True,**rotation_advice(c,pot_id,species_id)}
 
 def main():
+    from .deployment_guard import check_production
+    check_production(database_path())
     init_db()
     mcp.run()
 

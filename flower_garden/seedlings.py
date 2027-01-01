@@ -10,6 +10,50 @@ def _parse_dt(value):
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+HARDEN_DAYS = 7
+HARDEN_HOURS = 14
+MIN_SESSION_HOURS = 1
+MAX_SESSION_HOURS = 4
+STAGE_LABELS = {
+    "germinating":"萌发期","cotyledon":"子叶期","true_leaves":"真叶期",
+    "ready_to_harden":"待炼苗","hardening":"炼苗期","transplant_ready":"可移栽",
+}
+
+
+def prehardening_days(species_id):
+    return float(SPECIES[species_id].get("germination_days",4))+10
+
+
+def development(seedling, now, temperature, dome_installed):
+    species = SPECIES[seedling["species_id"]]
+    age = float(seedling["age_hours"])
+    required_age = prehardening_days(seedling["species_id"])*24
+    sessions, hours = seedling["hardening_sessions"], seedling["hardening_hours"]
+    stage = seedling["stage"]
+    active = seedling["status"] == "active"
+    today = (now+timedelta(hours=8)).date().isoformat()
+    block = None
+    if not active:
+        block = "幼苗不存在或已结束"
+    elif stage == "transplant_ready":
+        block = "炼苗已完成，可以移栽"
+    elif stage not in ("ready_to_harden","hardening"):
+        block = "幼苗尚未长出足够真叶或尚未达到炼苗阶段"
+    elif dome_installed:
+        block = "炼苗前请先移除保湿罩，逐步增加通风"
+    elif not species["optimal_temp_min"]-3 <= temperature <= species["optimal_temp_max"]+4:
+        block = "当前户外温度过冷或过热，今天不适合炼苗"
+    elif seedling["last_hardening_date"] == today:
+        block = "今天已经完成过炼苗训练，请隔天再进行"
+    return {"stage_label":STAGE_LABELS.get(stage,"未知阶段"),
+            "growth_percent":round(min(100,age/required_age*100),1),
+            "growth_remaining_hours":round(max(0,required_age-age),1),
+            "can_harden":block is None,"hardening_block":block,
+            "hardening_sessions":sessions,"hardening_hours":hours,
+            "required_sessions":HARDEN_DAYS,"required_exposure_hours":HARDEN_HOURS,
+            "min_session_hours":MIN_SESSION_HOURS,"max_session_hours":MAX_SESSION_HOURS,
+            "transplant_ready":active and stage=="transplant_ready"}
+
 def seedling_stage(species_id, age_hours, hardening_sessions=0, hardening_hours=0):
     germination=float(SPECIES[species_id].get("germination_days",4))
     days=float(age_hours)/24.0
@@ -17,9 +61,9 @@ def seedling_stage(species_id, age_hours, hardening_sessions=0, hardening_hours=
         return "germinating"
     if days < germination+4:
         return "cotyledon"
-    if days < germination+10:
+    if days < prehardening_days(species_id):
         return "true_leaves"
-    if hardening_sessions >= 7 and hardening_hours >= 14:
+    if hardening_sessions >= HARDEN_DAYS and hardening_hours >= HARDEN_HOURS:
         return "transplant_ready"
     if hardening_sessions:
         return "hardening"

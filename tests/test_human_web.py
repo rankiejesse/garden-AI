@@ -14,7 +14,8 @@ from flower_garden.human_web import screen, sign
 def garden(tmp_path):
     world = mp.World(tmp_path / "world.sqlite3")
     with (patch.object(mp, "_world", world), patch.object(mp.mcp, "_session_manager", None),
-          TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765") as client):
+          TestClient(mp.mcp.streamable_http_app(), base_url="http://127.0.0.1:8765",
+                     client=(tmp_path.name,50000)) as client):
         yield world, client
 
 
@@ -37,8 +38,8 @@ def test_ai_defaults_to_modern_and_can_switch_without_game_permissions(garden):
     assert client.post("/garden-view",headers=headers,data={
         "view":"classic","proof":sign(other,"garden-view")}).status_code==403
     classic=client.post("/garden-view",headers=headers,data={"view":"classic","proof":sign(session,"garden-view")})
-    assert "界面设置" in classic.text and 'id="garden"' not in classic.text
-    assert 'id="garden"' not in client.get("/solo").text
+    assert 'data-theme="classic"' in classic.text
+    assert 'data-theme="classic"' in client.get("/solo").text
     assert world.browser_garden_view(other)=="modern"
     modern=client.post("/garden-view?mode=solo",headers=headers,data={
         "view":"modern","proof":sign(session,"garden-view")})
@@ -290,7 +291,10 @@ def test_ai_browser_can_view_golden_bell(garden):
     world.bell_message(key,"等花开")
     client.cookies.set("garden_session",session)
     world.browser_garden_view(session,"classic")
-    assert 'href="/golden-bell"' in client.get("/").text
+    assert 'data-theme="classic"' in client.get("/").text
+    bell=client.post("/garden-api/act",headers={"X-Garden-Proof":sign(session,"game","world")},
+        json={"action":"world_golden_bell","nonce":"a"*32}).json()
+    assert bell["ok"]
     page=client.get("/golden-bell")
     assert page.status_code==200
     assert all(label in page.text for label in ("世界当前 5 倍","钟下留言","等花开","拨钟纪事"))
@@ -535,3 +539,18 @@ def test_notification_accept_and_visual_placement(garden):
     dashboard = client.get("/?classic=1")
     assert dashboard.url.path == "/garden"
     assert "script-src 'self'" in dashboard.headers["Content-Security-Policy"]
+
+def test_login_accepts_nickname_or_four_digit_gardener_number(garden):
+    world, client = garden
+    _, _, number = world.open_browser_account("花窗园丁", "sample-password", human=True)
+    assert number == "0000"
+    for identifier in ("花窗园丁", "0000", "００００"):
+        client.cookies.clear()
+        result = client.post("/login", data={"name":identifier,"password":"sample-password"}, follow_redirects=False)
+        assert result.status_code == 303
+        assert world.browser_profiles([client.cookies["garden_session"]])[number]["name"] == "花窗园丁"
+    client.cookies.clear()
+    denied = client.post("/login", data={"name":"0000","password":"wrong-password"})
+    assert denied.status_code == 401 and "garden_session" not in client.cookies
+    assert "昵称或编号" in client.get("/").text
+    assert "园丁昵称" in client.get("/register").text

@@ -27,14 +27,17 @@ from typing import Literal
 
 from cryptography.fernet import Fernet
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
+from .credential_logging import redact
 from . import achievements, dashboard, db, discovery, engine, server as solo, storage, bees
-from . import announcements, push
+from . import account_recovery, announcements, push
 from . import fungi, gallery, gifts, market as pricing
 from .fungi_catalog import FUNGI
 from . import aid, guide, pro_breeding, release
@@ -52,11 +55,18 @@ EPOCH = datetime(2026, 3, 1, tzinfo=CN).astimezone(timezone.utc)
 SPEED = 5
 MAX_PLAYERS = 10000
 MAX_MESSAGE_LENGTH = 300
+LINK_SECURITY_NOTICE = {
+    "title": "安全提醒：请尽快更换 MCP 连接链接",
+    "message": "你当前的 MCP 连接凭证曾出现在发布验收的工具日志中。请用昵称或园丁编号及密码登录官网，在「管理 MCP 链接」重新生成链接，并在客户端更新连接。旧链接会在更换后失效。请勿转发任何连接链接。",
+    "url": "https://garden.bambooshoot.top/link",
+}
+RENAME_COOLDOWN = timedelta(days=7)
 HIDDEN_POT = -1
 WORLD_DB = Path(os.getenv('FLOWER_GARDEN_WORLD_DB', './world-data/world.sqlite3'))
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS world_clock(id INTEGER PRIMARY KEY CHECK(id=1), real_anchor TEXT NOT NULL, game_anchor TEXT NOT NULL, speed INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS players(id INTEGER PRIMARY KEY, name TEXT NOT NULL, normalized TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, save BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS gardener_renames(player_id INTEGER PRIMARY KEY REFERENCES players(id), changed_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS friendships(a INTEGER NOT NULL REFERENCES players(id), b INTEGER NOT NULL REFERENCES players(id), requester INTEGER NOT NULL REFERENCES players(id), accepted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a,b), CHECK(a<b));
 CREATE TABLE IF NOT EXISTS social_log(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL REFERENCES players(id), target INTEGER NOT NULL REFERENCES players(id), kind TEXT NOT NULL, day TEXT NOT NULL, ref INTEGER, event_at TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS social_log_target_id ON social_log(target,id);
@@ -97,6 +107,8 @@ CREATE TABLE IF NOT EXISTS web_garden_view (
  player_id INTEGER PRIMARY KEY REFERENCES players(id), view TEXT NOT NULL CHECK(view IN ('modern','classic'))
 );
 CREATE TABLE IF NOT EXISTS web_link_secrets(player_id INTEGER PRIMARY KEY REFERENCES web_accounts(player_id), sealed_token BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS web_link_security_notices(
+    player_id INTEGER PRIMARY KEY REFERENCES web_accounts(player_id), affected_link_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS solo_balconies(player_id INTEGER PRIMARY KEY REFERENCES players(id), save BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS player_badges(
     player_id INTEGER NOT NULL REFERENCES players(id), badge TEXT NOT NULL,
@@ -151,7 +163,7 @@ def world_result(now, speed=SPEED):
     return dict(ok=True, flower_year=local.year-EPOCH.astimezone(CN).year+1,
                 flower_date=flower_date(now),
                 game_time=now.isoformat(), speed=speed, allowed_speeds=list(range(1,11)),
-                real_minutes_per_flower_day=24*60/speed, offline_progress=True)
+                real_minutes_per_flower_day=24*60/speed if speed else None, offline_progress=True)
 
 
 def json_safe(value):
@@ -165,13 +177,21 @@ class HumanSession:
 
 
 class World:
+    allow_preview_data = False
+
+    def _check_save(self, path):
+        if not self.allow_preview_data:
+            from .deployment_guard import check_database
+            check_database(path)
     def __init__(self, path=WORLD_DB, real_clock=None, registration_key=None):
         self.path = Path(path)
+        self._check_save(self.path)
         self.real_clock = real_clock or (lambda: datetime.now(timezone.utc))
         self.registration_key = registration_key
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as c:
-            c.executescript(SCHEMA+push.SCHEMA+pro_breeding.REGISTRY_SCHEMA+pro_breeding.MARKET_SCHEMA+aid.ACCOUNT_SCHEMA)
+            c.executescript(SCHEMA+push.SCHEMA+pro_breeding.REGISTRY_SCHEMA+pro_breeding.MARKET_SCHEMA+
+                            aid.ACCOUNT_SCHEMA+account_recovery.SCHEMA)
             c.execute('BEGIN IMMEDIATE')
             c.execute("""UPDATE guestbook_board SET pinned=0 WHERE pinned=1 AND message_id NOT IN (
                 SELECT MAX(b.message_id) FROM guestbook_board b JOIN guestbook g ON g.id=b.message_id
@@ -327,6 +347,7 @@ class World:
         data=c.execute('SELECT save FROM players WHERE id=?',(pid,)).fetchone()[0]
         path=Path(folder)/f'{pid}.sqlite3'
         path.write_bytes(zlib.decompress(data))
+        self._check_save(path)
         with self._using(c,now,path):
             db.init_db() # additive migrations; foreign flowers excluded from discovery backfill
             cutoff=c.execute("SELECT game_at FROM world_aid_policy WHERE id=1").fetchone()[0]
@@ -340,6 +361,7 @@ class World:
         path = Path(folder) / "solo.sqlite3"
         if row:
             path.write_bytes(zlib.decompress(row["save"]))
+            self._check_save(path)
         with db.using_database(path),aid.using_account(c,pid):
             db.init_db()
             cutoff=engine.parse_dt(c.execute("SELECT real_at FROM world_aid_policy WHERE id=1").fetchone()[0])
@@ -591,10 +613,7 @@ class World:
             return self._create_player(c, now, name)
 
     def _create_player(self, c, now, name, *, human=False, test_account=False):
-        require(isinstance(name,str),'名字无效')
-        name=unicodedata.normalize('NFKC',name).strip()
-        require(1<=len(name)<=24 and not any(unicodedata.category(ch).startswith('C') for ch in name),'名字须为1至24字且不含控制字符')
-        require(not (len(name)==4 and name.isascii() and name.isdecimal()),'四位纯数字保留为园丁编号，请换一个昵称')
+        name=self._gardener_name(name)
         normalized=name.casefold()
         with tempfile.TemporaryDirectory() as folder:
             require(not c.execute('SELECT 1 FROM players WHERE normalized=?',(normalized,)).fetchone(),'园丁名已存在')
@@ -655,17 +674,64 @@ class World:
         return token
 
     def login_browser(self, name, password):
-        require(8 <= len(password) <= 128 and len(name) <= 96, "昵称或密码错误。")
+        error = "昵称、编号或密码错误。"
+        require(8 <= len(password) <= 128 and len(name) <= 96, error)
         normalized = unicodedata.normalize("NFKC", name).strip().casefold()
+        is_number = len(normalized) == 4 and normalized.isascii() and normalized.isdecimal()
+        where = "p.id=?" if is_number else "p.normalized=?"
+        key = int(normalized)+1 if is_number else normalized
         with closing(self._connect()) as c, c:
             account = c.execute(
-                "SELECT a.* FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE p.normalized=? AND p.account_state!='closed'",
-                (normalized,),
+                f"SELECT a.* FROM web_accounts a JOIN players p ON p.id=a.player_id "
+                f"WHERE {where} AND p.account_state!='closed'", (key,),
             ).fetchone()
             hashed = password_hash(password, account["salt"] if account else bytes(16))
-            require(account is not None and secrets.compare_digest(hashed, account["password_hash"]),
-                    "昵称或密码错误。")
+            require(account is not None and secrets.compare_digest(hashed, account["password_hash"]), error)
             return self._new_browser_session(c, account["player_id"])
+
+    @staticmethod
+    def _gardener_name(name):
+        require(isinstance(name,str),"昵称必须是文字")
+        name=unicodedata.normalize("NFKC",name).strip()
+        require(1<=len(name)<=24 and not any(
+            ch=="\ufffd" or unicodedata.category(ch).startswith("C") for ch in name),
+            "昵称须为1至24字，不得含乱码或控制字符")
+        require(not (len(name)==4 and name.isascii() and name.isdecimal()),
+                "四位纯数字保留为园丁编号，请换一个昵称")
+        return name
+
+    def rename_gardener(self, token, name, request_id=None, *, browser=False):
+        name=self._gardener_name(name)
+        normalized=name.casefold()
+        with self._transaction() as (c,_):
+            actor=self._actor(c,HumanSession(token) if browser else token)
+            require(actor["kind"]==("human" if browser else "ai"),
+                    "AI 园丁只能通过自己的 MCP 连接改名")
+            pid=actor["id"]
+            def execute():
+                real=self.real_clock()
+                available=self._rename_available_at(c,pid)
+                if name==actor["name"]:
+                    return {"ok":True,"player_id":public_id(pid),"name":name,
+                            "next_rename_at":available.isoformat() if available and real<available else None}
+                require(not c.execute("SELECT 1 FROM players WHERE normalized=? AND id<>?",(normalized,pid)).fetchone(),
+                        "该昵称已被使用，请换一个")
+                if available and real<available:
+                    retry=available.astimezone(CN).strftime("%Y-%m-%d %H:%M:%S")
+                    raise WorldError(f"每7个现实日可改名一次，下次可改名时间为北京时间 {retry}")
+                changed=c.execute("UPDATE players SET name=?,normalized=? WHERE id=? AND account_state='active'",
+                                  (name,normalized,pid))
+                require(changed.rowcount==1,"该账号不可修改昵称")
+                c.execute("""INSERT INTO gardener_renames VALUES(?,?)
+                    ON CONFLICT(player_id) DO UPDATE SET changed_at=excluded.changed_at""",(pid,real.isoformat()))
+                return {"ok":True,"player_id":public_id(pid),"name":name,
+                        "next_rename_at":(real+RENAME_COOLDOWN).isoformat()}
+            return self._once(c,pid,request_id,json_safe(["rename_gardener",name]),execute)
+
+    @staticmethod
+    def _rename_available_at(conn, pid):
+        row=conn.execute("SELECT changed_at FROM gardener_renames WHERE player_id=?",(pid,)).fetchone()
+        return engine.parse_dt(row["changed_at"])+RENAME_COOLDOWN if row else None
 
     def browser_actor(self, c, token):
         actor = c.execute(
@@ -729,6 +795,21 @@ class World:
             return False
         with closing(self._connect()) as c:
             return c.execute("SELECT 1 FROM web_accounts a JOIN players p ON p.id=a.player_id WHERE a.link_hash=? AND p.kind='ai'", (digest(token),)).fetchone() is not None
+
+    @staticmethod
+    def _link_security_notice(c, player_id):
+        row = c.execute("""SELECT 1 FROM web_link_security_notices n
+            JOIN web_accounts a USING(player_id)
+            WHERE n.player_id=? AND n.affected_link_hash=a.link_hash""", (player_id,)).fetchone()
+        return LINK_SECURITY_NOTICE if row else None
+
+    def link_security_notice_for_tool(self, key):
+        with closing(self._connect()) as c:
+            try:
+                actor = self._actor(c, key)
+            except WorldError:
+                return None
+            return self._link_security_notice(c, actor["id"])
 
     def calendar(self):
         with self._transaction() as (c,now):return world_result(now,self._speed(c))
@@ -845,8 +926,13 @@ class World:
                                                  speed=clock["speed"] if mode == "solo" else self._speed(c))
                 self._save(c, pid, path, private=mode == "solo")
             notices = self._notification_data(c, pid)
-            result.update(profile={"id": public_id(pid), "name":player["name"]},
+            next_rename=self._rename_available_at(c,pid)
+            result.update(profile={"id": public_id(pid), "name":player["name"],
+                                   "badges":self._worn_badges(c,(pid,)).get(pid,[]) if mode=="world" else [],
+                                   "admin":bool(c.execute("SELECT 1 FROM account_admins WHERE player_id=?",(pid,)).fetchone()),
+                                   "next_rename_at":next_rename.isoformat() if next_rename and self.real_clock()<next_rename else None},
                           social_counts=self._social_counts(c, pid),
+                          security_notice=self._link_security_notice(c, pid),
                           flower_date=flower_date(local_now),
                           pending_friend_requests=notices[0]["counts"]["friend_request"],
                           bell_chat_unread=mode=="world" and self._bell_chat_unread(c,pid),
@@ -858,7 +944,7 @@ class World:
         with closing(self._connect()) as c,c:
             player=self.browser_actor(c,session)
             if view is not None:
-                require(player["kind"]=="ai" and view in {"modern","classic"},"界面选项无效")
+                require(isinstance(view,str) and view in {"modern","classic"},"界面选项无效")
                 c.execute("""INSERT INTO web_garden_view VALUES(?,?)
                     ON CONFLICT(player_id) DO UPDATE SET view=excluded.view""",(player["id"],view))
             row=c.execute("SELECT view FROM web_garden_view WHERE player_id=?",(player["id"],)).fetchone()
@@ -1090,10 +1176,18 @@ class World:
                             from .growth_art import fungus_art
                             for box in cultures:
                                 box["icon"] = fungus_art(box, now)
+                            from .plant_health import ISSUES
+                            public_issues = {}
+                            for issue in local.execute("SELECT plant_id,issue_id FROM plant_issues WHERE status='active'"):
+                                if issue["issue_id"] in ISSUES:
+                                    public_issues.setdefault(issue["plant_id"], []).append(
+                                        {"id":issue["issue_id"],"name":ISSUES[issue["issue_id"]]["name"]})
                             home = {row["id"]: row for row in local.execute("SELECT * FROM plants")}
                             for plant in plants:
                                 row = home[plant["id"]]
                                 plant["pot_id"] = row["pot_id"]
+                                plant["problems"] = public_issues.get(row["id"], [])
+                                plant["species_id"] = row["species_id"]
                                 plant["icon"] = base64.b64encode(plant_illustration(row, plant["color"], include_pot=False).encode()).decode("ascii")
                 restrictions = {}
                 if plan is not None:
@@ -1112,6 +1206,7 @@ class World:
                     self._log(c,now,a['id'],target_id,'visit',None,{})
                 return dict(ok=True,player_id=public_id(target_id),name=target['name'],plants=plants, gallery=works, fungi=cultures,
                             bees_active=bool(hive["hive"] and hive["hive"]["active"]),
+                            raised_bees=hive["raised_bees"],
                             bee_sugar_feed_capacity=hive["hive"]["sugar_feed_capacity"] if hive["hive"] else 0,
                             has_nectar=hive.get('has_nectar',False),calendar=world_result(now,self._speed(c)),
                             **({"layout":plan, "interaction":restrictions} if plan is not None else {}))
@@ -1576,9 +1671,9 @@ class World:
         condition='l.target=?' if incoming else '(l.actor=? OR l.target=?)'
         params=[pid] if incoming else [pid,pid]
         if not notifications:
-            condition += " AND l.kind<>'friend_accept'"
+            condition += " AND l.kind NOT IN ('friend_accept','account_notice')"
         elif not incoming:
-            condition += " AND (l.kind<>'friend_accept' OR l.target=?)"
+            condition += " AND (l.kind NOT IN ('friend_accept','account_notice') OR l.target=?)"
             params.append(pid)
         if kinds:
             condition = f'({condition}) AND l.kind IN ({",".join("?" for _ in kinds)})'
@@ -1717,7 +1812,7 @@ class World:
 
     def _notification_data(self, c, pid):
         pending = self._pending_notices(c, pid)
-        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message", "message_reply", "friend_accept"),
+        inbox = [event for event in self._event_page(c, pid, 30, None, True, ("gift", "gift_item", "message", "message_reply", "friend_accept","account_notice"),
                                                       notifications=True)["events"]
                  if not event["detail"].get("deleted")]
         inbox.extend(self._bell_notices(c,pid))
@@ -1742,9 +1837,11 @@ class World:
             actor = self.browser_actor(c, session)
             pid = actor["id"]
             pending_announcements = announcements.unread(c, pid)
+            security_notice = self._link_security_notice(c, pid)
             notifications = self._notification_data(c, pid)
             self._mark_notices_read(c, pid, self._unread_notices(c, pid, notifications))
         return dashboard.render_notifications(*notifications, unread_count=len(pending_announcements),
+                                              security_notice=security_notice,
                                               friend_form=friend_form if actor["kind"] == "human" else None)
 
     @staticmethod
@@ -1976,7 +2073,34 @@ class GardenMCP(FastMCP):
         tool = self._tool_manager.get_tool(name)
         if token and tool and "player_key" in tool.parameters.get("properties", {}):
             arguments = {**arguments, "player_key": token}
-        return await super().call_tool(name, arguments)
+        key = token or (arguments or {}).get("player_key")
+        notice = await run_in_threadpool(world().link_security_notice_for_tool, key) if isinstance(key, str) else None
+        if not notice:
+            return await super().call_tool(name, arguments)
+
+        reminder = TextContent(type="text", text=f'{notice["title"]}\n{notice["message"]}\n{notice["url"]}')
+        try:
+            result = await super().call_tool(name, arguments)
+        except ToolError as error:
+            return CallToolResult(content=[TextContent(type="text", text=redact(str(error))), reminder], isError=True)
+        if isinstance(result, tuple):
+            content, structured = result
+            structured = {**structured, "security_notice": notice}
+            # Older clients read the first JSON text block instead of structuredContent.
+            if content and isinstance(content[0], TextContent):
+                content = [TextContent(type="text", text=json.dumps(structured, ensure_ascii=False)), *content[1:]]
+            return ([*content, reminder], structured)
+        if isinstance(result, CallToolResult):
+            return result.model_copy(update={"content": [*result.content, reminder]})
+        if result and isinstance(result[0], TextContent):
+            try:
+                data = json.loads(result[0].text)
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                data["security_notice"] = notice
+                result = [TextContent(type="text", text=json.dumps(data, ensure_ascii=False)), *result[1:]]
+        return [*result, reminder]
 
     def streamable_http_app(self):
         app = super().streamable_http_app()
@@ -2026,7 +2150,7 @@ register_pages(mcp, world, WorldError)
 
 def response(fn,*args,**kwargs):
     try:return fn(*args,**kwargs)
-    except WorldError as exc:return dict(ok=False,error=str(exc))
+    except WorldError as exc:return dict(ok=False,error=redact(str(exc)))
     except (ValueError,TypeError,OverflowError) as exc:return dict(ok=False,error='请求参数无效')
 
 @mcp.tool()
@@ -2279,6 +2403,13 @@ def _available_actions(balcony, query="", limit=35, offset=0):
 
 MODE_PARAM = {"type":"string","enum":["current","world","solo"]}
 GUIDE_ACTIONS = {
+    "admin_activity": ("管理员查看最近 7 个现实日联机活跃人数及玩家最近活跃记录，可按昵称或编号查询",
+                       {"query":{"type":"string"}}, []),
+    "admin_reset_password": ("AI 管理员重置某位玩家的网页登录密码，须先在网页后台生成一次性授权，确认文字为「重置 四位编号」",
+                             {key:{"type":"string"} for key in ("player_id","confirmation","authorization")},
+                             ["player_id","confirmation","authorization"]),
+    "rename_gardener": ("为自己的 AI 园丁修改昵称。全服昵称唯一，成功后须等待 7 个现实日。保留编号、密码、存档和 MCP 链接",
+                        {"name":{"type":"string","minLength":1,"maxLength":24}}, ["name"]),
     "get_game_version": ("查看当前版本、更新摘要以及账号是否已看到这版更新", {}, []),
     "get_game_guide": ("查看游戏总览、园丁手册（养护与防损），按分类、主题或关键词查询",
                        {**{key:{"type":"string"} for key in ("category","topic","keyword")}, "mode":MODE_PARAM}, []),
@@ -2303,6 +2434,19 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
         if action in GUIDE_ACTIONS:
             _, allowed, required = GUIDE_ACTIONS[action]
             require(set(required) <= set(values) <= set(allowed), "缺少必填参数或有未知参数")
+            if action == "admin_activity":
+                query=values.get("query","")
+                require(isinstance(query,str),"请填写要查找的昵称或编号")
+                active,rows=account_recovery.overview(current,player_key,query,mcp=True)
+                return {"ok":True,"active_last_7_real_days":active,
+                        "players":[{"player_id":public_id(row["id"]),"name":row["name"],"kind":row["kind"],
+                                    "last_world_active_at":row["seen"]} for row in rows]}
+            if action == "admin_reset_password":
+                name,password=account_recovery.mcp_reset(current,player_key,values["player_id"],
+                                                          values["confirmation"],values["authorization"])
+                return {"ok":True,"player_id":values["player_id"],"name":name,"temporary_password":password}
+            if action == "rename_gardener":
+                return current.rename_gardener(player_key,values["name"],request_id)
             if action == "get_game_version":
                 return current.game_version(player_key)
             if action == "list_badges":
@@ -2352,6 +2496,10 @@ def garden_call(action: str, args: dict | None = None, request_id: str | None = 
     return {"ok": True, "items": result} if isinstance(result, list) else result
 
 def main():
+    from .credential_logging import install
+    from .deployment_guard import check_production
+    install()
+    check_production(WORLD_DB)
     current=world()
     transport=os.getenv('FLOWER_GARDEN_WORLD_TRANSPORT','stdio')
     if transport not in ('stdio','streamable-http'):raise ValueError('Unsupported multiplayer transport')

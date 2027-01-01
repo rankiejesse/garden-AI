@@ -46,9 +46,19 @@ def normalize_photo(raw):
 def layout(conn, *, public=False):
     side = (balcony_settings(conn)["floor_area_m2"] * 10000) ** .5
     result = []
-    for row in conn.execute("SELECT id,x_cm,y_cm,footprint_cm2,hang_height_cm FROM pots WHERE id>0 AND stored=0"):
-        result.append(dict(id=row["id"], type="pot", x=row["x_cm"], y=row["y_cm"],
-                           width=row["footprint_cm2"] ** .5, height=row["hang_height_cm"]))
+    accessories = {}
+    for row in conn.execute("SELECT pot_id,item_id FROM pot_equipment WHERE durability>0 ORDER BY id"):
+        accessories.setdefault(row["pot_id"], []).append(row["item_id"])
+    for row in conn.execute("""SELECT p.id,p.item_id,p.x_cm,p.y_cm,p.footprint_cm2,p.hang_height_cm,p.soil_l,
+                                       b.drainage,b.organic_matter
+                                 FROM pots p LEFT JOIN soil_batches b ON b.id=p.soil_batch_id
+                                 WHERE p.id>0 AND p.stored=0"""):
+        result.append(dict(id=row["id"], type="pot", item_id=row["item_id"], x=row["x_cm"], y=row["y_cm"],
+                           width=row["footprint_cm2"] ** .5, height=row["hang_height_cm"],
+                           equipment=accessories.get(row["id"], []),
+                           substrate=(("gritty" if (row["drainage"] or 0)>=80 else
+                                       "peat" if (row["organic_matter"] or 0)>=40 else "loam")
+                                      if row["soil_l"]>0 else None)))
     for row in conn.execute("SELECT id,x,y FROM fungus_boxes WHERE stored=0"):
         result.append(dict(id=row["id"], type="fungus", x=row["x"], y=row["y"], width=fungi.WIDTH_CM, height=0))
     hive = bees.hive_position(conn)
@@ -79,7 +89,7 @@ def snapshot(conn, now, status, *, mode, speed):
         species = SPECIES.get(item.get("species_id"))
         fungus = FUNGI.get(item.get("fungus_species"))
         products.append(dict(id=key, name=item["name"], kind=item["kind"],
-                             group_kind={"seedling_tray":"seedling_tray","plant_labels":"seedling_label",
+                             group_kind={"seedling_tray":"seedling_tray","seedling_dome":"seedling_dome","plant_labels":"seedling_label",
                                          "soil_seedling":"nursery_soil"}.get(key,item["kind"]),
                              price=festival.price(item["price"],festival.SHOP_FACTOR,now), base_price=item["price"], unit=item["unit"],
                              purpose=info["purpose"], rules=info["limits"], owned=stock.get(key, 0),
@@ -143,13 +153,28 @@ def snapshot(conn, now, status, *, mode, speed):
     permanent = status["balcony_expansion"]
     permanent_shop = [{**item,"base_price":item["price"],"price":festival.price(item["price"],festival.SHOP_FACTOR,now)}
                       for item in expansion.shop_entries(permanent["tiers"],cottage_owned=status["warehouse"]["cottage"])]
+    bouquet_materials = {}
+    for row in conn.execute("""SELECT bf.bouquet_id,f.species_id,count(*) AS quantity
+                                FROM bouquet_flowers bf JOIN bouquets b ON b.id=bf.bouquet_id
+                                JOIN flowers f ON f.id=bf.flower_id
+                                WHERE b.status IN ('inventory','listed')
+                                GROUP BY bf.bouquet_id,f.species_id"""):
+        bouquet_materials.setdefault(row["bouquet_id"], []).append(
+            {"species":SPECIES[row["species_id"]]["name"], "quantity":row["quantity"]})
+    dry_materials = {}
+    for row in conn.execute("""SELECT s.keepsake_id,f.species_id,f.plant_id FROM keepsake_stems s
+                                JOIN dried_flowers d ON d.id=s.dried_id
+                                JOIN flowers f ON f.id=d.flower_id ORDER BY s.dried_id"""):
+        dry_materials.setdefault(row["keepsake_id"], []).append(
+            {"species_id":row["species_id"], "color":genes(conn,row["plant_id"])[0]})
     return {"mode":mode, "speed":speed, "time":now.isoformat(), "season":dates["name"], "layout":layout(conn),
+            "seasonal_seed":{key:dates[key] for key in ("name","species_id","seed_item")},
             "environment":environment, "coins":status["coins"], "permanent_shop":permanent_shop,
             "balcony_expansion":server.expansion_overview(conn), "pots":status["pots"], "stored_pots":status["stored_pots"], "plants":plants, "stock":stock,
             "products":products, "warehouse":status["warehouse"], "flowers":flowers,
             "breeding":breeding.status(conn,now), "festival":status["festival"],"gardener_aid":status["gardener_aid"],
-            "bouquets":[dict(row) for row in conn.execute(
-                "SELECT id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],
+            "bouquets":[{**dict(row), "materials":bouquet_materials.get(row["id"], [])} for row in conn.execute(
+                "SELECT id,recipe_id,recipe_name,score,status,actual_price FROM bouquets WHERE status IN ('inventory','listed')")],
             "recipes":server.get_bouquet_catalog(), "fungi":status["fungus_boxes"],
             "stored_fungus_boxes":status["stored_fungus_boxes"], "balcony_load":status["balcony_load"],
             "fungus_species":[{"id": key, "name":item.name, "color":item.color} for key,item in FUNGI.items()],
@@ -161,9 +186,10 @@ def snapshot(conn, now, status, *, mode, speed):
             "bees":status["bees"], "irrigation":status["irrigation"], "facility":status["facility"],
             "board":board, "facility_plans":server.FLOWERHOUSE_TIERS, "art":art, "frames":frames, "albums":albums+1,
             "collection":discovery.summary(conn), "storage_plans":storage.RENT,
-            "dried":[dict(row) for row in conn.execute("""SELECT d.id,d.dedication,f.species_id FROM dried_flowers d
+            "dried":[{**dict(row), "color":genes(conn,row["plant_id"])[0]} for row in conn.execute(
+                """SELECT d.id,d.dedication,f.species_id,f.plant_id FROM dried_flowers d
                 JOIN flowers f ON f.id=d.flower_id WHERE d.id NOT IN (SELECT dried_id FROM keepsake_stems)
                 ORDER BY d.id DESC""")],
-            "keepsakes":[dict(row) for row in conn.execute("""SELECT k.*,
+            "keepsakes":[{**dict(row), "materials":dry_materials.get(row["id"], [])} for row in conn.execute("""SELECT k.*,
                 (SELECT count(*) FROM keepsake_stems s WHERE s.keepsake_id=k.id) AS stems
                 FROM keepsakes k ORDER BY k.id DESC""")]}

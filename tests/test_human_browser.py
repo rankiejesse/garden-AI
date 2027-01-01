@@ -38,6 +38,7 @@ def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, p
     base, world = live_garden
     session, key, recipient = world.open_browser_account("看板小机", "example-password")
     world.browser_garden_view(session,"classic")
+    world.read_announcements(key,limit=50)
     sender = world.register("新邻居")
     with playwright.sync_playwright() as run:
         browser = run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
@@ -46,48 +47,64 @@ def test_ai_dashboard_refreshes_pending_badges_only_in_foreground(live_garden, p
         page.context.add_cookies([{"name":"garden_session", "value":session, "url":base}])
         page.clock.install()
         page.goto(base+path)
-        panel = page.locator('details[data-fold="pots"]')
-        panel.locator("summary").click()
-        page.wait_for_function("""() => JSON.parse(localStorage.getItem(
-            'garden-ui-v1/' + document.querySelector('main').dataset.uiScope))?.pots === false""")
+        page.locator('#garden[data-theme=classic] .scene').wait_for()
+        page.locator('.tabs').get_by_role('button',name='商店').click()
+        page.locator('#garden[data-page=shop]').wait_for()
         world.call(key, "get_garden_status")
         with world._transaction() as (connection, _):
             connection.execute("UPDATE world_market_activity SET seen='2020-01-01T00:00:00'")
         world.friendship(sender["player_key"], recipient)
         requests = []
         page.on("request", lambda request: requests.append(request.url) if "passive=1" in request.url else None)
-        page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:true})")
+        page.evaluate("""() => {
+          Object.defineProperty(document,'hidden',{configurable:true,value:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
         page.clock.fast_forward(196000)
         assert requests == []
-        page.evaluate("delete document.hidden")
-        page.clock.fast_forward(196000)
-        page.get_by_role("link", name="通知 · 1 项待处理", exact=False).wait_for()
+        with page.expect_response(lambda response: "passive=1" in response.url) as sync:
+            page.evaluate("""() => {
+              Object.defineProperty(document,'hidden',{configurable:true,value:false});
+              document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+        assert sync.value.json()["changes"]["pending_friend_requests"]==1
+        page.locator('[data-open-notices] .count-badge:text-is("1")').wait_for()
         assert len(requests) == 1
-        assert not panel.evaluate("(panel) => panel.open")
+        assert page.locator("#garden").get_attribute("data-page")=="shop"
         with world._transaction() as (connection, _):
             assert connection.execute("SELECT seen FROM world_market_activity").fetchone()["seen"] == "2020-01-01T00:00:00"
         assert not world.call(key, "get_garden_status")["pending"]["items"][0]["read"]
         browser.close()
 
 
-def test_ai_switches_views_from_settings_and_remembers_choice(live_garden):
+@pytest.mark.parametrize("human", [False, True])
+def test_themes_keep_entries_across_both_balconies(live_garden, human):
     base,world=live_garden
-    session,_,_=world.open_browser_account("切换看板小机","example-password")
+    session,_,_=world.open_browser_account("主题检查","example-password",human=human)
     with playwright.sync_playwright() as run:
         browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME") or None)
         page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
         page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
         page.goto(base)
-        page.get_by_role("heading",name="我的阳台").wait_for()
-        assert page.get_by_role("button",name="摆放物品").count()==0
+        page.locator("#garden[data-theme=modern] .scene").wait_for()
         page.get_by_role("button",name="设置").tap()
-        page.get_by_role("link",name="切换阳台界面").tap()
-        page.get_by_role("button",name="经典看板").tap()
-        page.get_by_role("link",name="界面设置").wait_for()
-        page.goto(base+"/solo")
-        page.get_by_role("link",name="界面设置").tap()
-        page.get_by_role("button",name="新版阳台").tap()
-        page.get_by_role("link",name="去联机").wait_for()
+        page.get_by_role("button",name="简约",exact=True).tap()
+        page.locator("#garden[data-theme=classic]").wait_for()
+        page.get_by_role("button",name="关闭",exact=True).tap()
+        for mode, path in (("world","/"),("solo","/solo")):
+            page.goto(base+path)
+            root=page.locator("#garden")
+            page.locator("#garden[data-theme=classic] .scene").wait_for()
+            assert root.get_attribute("data-mode")==mode
+            assert bool(page.get_by_role("button",name="摆放物品").count())==human
+            navigation=page.locator(".tabs")
+            labels=["商店","背包","收藏"]+(["邻居"] if mode=="world" else [])
+            for label in labels:
+                navigation.get_by_role("button",name=label).tap()
+            navigation.get_by_role("button",name="阳台").tap()
+        page.get_by_role("button",name="设置").tap()
+        page.get_by_role("button",name="花间",exact=True).tap()
+        page.locator("#garden[data-theme=modern]").wait_for()
         assert world.browser_garden_view(session)=="modern"
         browser.close()
 
@@ -102,7 +119,7 @@ def test_bouquet_picker_opens_unavailable_recipes_and_filters_stems(live_garden)
         def scene(route):
             response=route.fetch()
             data=response.json()
-            data["flowers"]=[dict(id=i,species_id="daisy",name="雏菊",score=90,color="淡粉") for i in range(1,4)]+[
+            data.get("changes",data)["flowers"]=[dict(id=i,species_id="daisy",name="雏菊",score=90,color="淡粉") for i in range(1,4)]+[
                 dict(id=4,species_id="daisy",name="白雏菊",score=90,color="白色")]
             route.fulfill(response=response,json=data)
         page.route("**/garden-api/scene?*",scene)
@@ -180,7 +197,7 @@ def test_collection_tab_does_not_expand_mobile_viewport(live_garden):
         def album_snapshot(route):
             response=route.fetch()
             scene=response.json()
-            scene["art"]=[{"id":number,"album":1,"title":"UnbrokenSketchTitle"*8,"note":""}
+            scene.get("changes",scene)["art"]=[{"id":number,"album":1,"title":"UnbrokenSketchTitle"*8,"note":""}
                           for number in range(1,26)]
             route.fulfill(response=response,json=scene)
         page.route("**/garden-api/scene?*",album_snapshot)
@@ -245,10 +262,14 @@ def test_mobile_pollination_harvest_and_sowing(live_garden, tmp_path):
         page.get_by_role("button",name="杂交育种",exact=True).tap()
         page.get_by_role("button",name="采收杂交种子",exact=True).tap()
         page.locator("dialog button[type=submit]").tap()
-        page.get_by_role("button",name="打开背包",exact=True).tap()
-        page.get_by_role("button",name="选盆播种",exact=True).first.tap()
-        page.get_by_label("选择花盆").select_option(index=1)
+        page.get_by_role("button",name="打开背包",exact=True).wait_for()
+        page.get_by_role("button",name="关闭",exact=True).tap()
+        page.locator(".plot-object.pot").tap()
+        page.get_by_role("button",name="播种",exact=True).tap()
+        seed=page.locator('dialog select option[value^="hybrid:"]').first.get_attribute("value")
+        page.get_by_label("选择种子或种苗").select_option(seed)
         page.locator("dialog button[type=submit]").tap()
+        page.get_by_role("button",name="查看植株",exact=True).last.tap()
         page.get_by_text("不可再次授粉、结籽或无性繁殖",exact=False).wait_for()
         browser.close()
 
@@ -340,7 +361,7 @@ def test_mobile_player_seed_market_buys_into_hybrid_bag(live_garden,tmp_path):
         page.locator(".tray").get_by_role("button",name="1",exact=True).tap()
         assert page.get_by_label("种子").input_value().startswith("hybrid:")
         page.locator("dialog form [type=submit]").tap()
-        page.locator(".tray").get_by_role("button",name="🌱 1",exact=True).wait_for()
+        page.locator(".tray").get_by_role("button",name="🌱 1",exact=False).wait_for()
         assert world.human_scene(session,"world")["seedlings"][0]["sterile"]
         browser.close()
 
@@ -381,14 +402,17 @@ def test_friend_request_badges_survive_read_until_handled(live_garden):
         page.get_by_role("button", name="登录", exact=True).click()
         page.goto(base+"/garden")
         page.get_by_role("button", name="邻居 待处理 1").wait_for()
+        page.evaluate("window.remainsOpen = 'same-document'")
         page.locator(".top-notification").click()
         page.get_by_text("等候中的邻居", exact=True).wait_for()
-        page.goto(base+"/garden")
+        page.get_by_role("dialog").get_by_role("button",name="返回阳台",exact=False).click()
+        assert page.evaluate("window.remainsOpen") == "same-document"
         page.get_by_role("button", name="邻居 待处理 1").wait_for()
         page.locator(".top-notification").click()
         page.get_by_role("button", name="拒绝申请").click()
         page.get_by_text("没有待处理的好友申请。").wait_for()
-        page.goto(base+"/garden")
+        page.get_by_role("dialog").get_by_role("button",name="返回阳台",exact=False).click()
+        assert page.evaluate("window.remainsOpen") == "same-document"
         page.get_by_role("button", name="邻居", exact=True).wait_for()
         assert "待处理" not in page.get_by_role("link", name="通知").inner_text()
         browser.close()
@@ -496,9 +520,9 @@ def test_passive_refresh_updates_without_closing_dialog_or_touching_presence(liv
             response = route.fetch()
             assert response.ok
             snapshot = response.json()
-            snapshot["coins"] = 4321
+            snapshot.get("changes",snapshot)["coins"] = 4321
             route.fulfill(response=response, json=snapshot)
-        page.route("**/garden-api/scene?*passive=1", change_snapshot)
+        page.route("**/garden-api/scene?*passive=1*", change_snapshot)
         page.evaluate("""() => {
             Object.defineProperty(document,'hidden',{configurable:true,value:true});
             document.dispatchEvent(new Event('visibilitychange'));
@@ -603,8 +627,8 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="阳台",exact=True).click()
         page.get_by_role("button",name="花盆 1",exact=True).click()
         page.get_by_role("button",name="播种",exact=True).click()
-        page.locator("dialog [name=species]").select_option("marigold")
-        assert "余 " in page.locator("dialog [name=species] option:checked").inner_text()
+        page.locator("dialog [name=seed]").select_option("marigold")
+        assert "余 " in page.locator("dialog [name=seed] option:checked").inner_text()
         page.get_by_role("button",name="播种",exact=True).click()
         page.get_by_role("button",name="查看植株").click()
         page.get_by_role("button",name="浇水",exact=True).click()
@@ -642,11 +666,11 @@ def test_phone_can_plant_buy_upload_and_mount(live_garden,tmp_path):
         page.get_by_role("button",name="成就与徽章").click()
         page.locator("dialog .badge-section > h3").first.wait_for()
         assert page.locator("dialog .badge-section > h3").all_text_contents()==["联机","单机"]
-        page.get_by_text("未获得的成就").first.click()
-        assert page.locator(".garden-emblem.bronze,.garden-emblem.silver,.garden-emblem.gold,.garden-emblem.rainbow").count()>0
+        page.locator(".badge-category:not([open]) summary").first.click()
+        assert page.locator(".badge-tier.bronze,.badge-tier.silver,.badge-tier.gold,.badge-tier.rainbow").count()>0
         assert page.locator(".badge-progress progress").count()>0
         assert page.locator(".badge-progress progress").evaluate_all(
-            "(bars) => bars.every(bar => bar.getBoundingClientRect().right <= bar.closest('.card').getBoundingClientRect().right)"
+            "(bars) => bars.every(bar => bar.getBoundingClientRect().right <= bar.closest('.locked-badge').getBoundingClientRect().right)"
         )
         page.get_by_role("button",name="关闭",exact=True).click()
         page.get_by_role("link",name="去单机",exact=True).click()
@@ -717,7 +741,9 @@ def test_browser_fungi_and_neighbors(live_garden,tmp_path):
         page.get_by_role("dialog").wait_for(state="hidden")
         assert world.notifications(ai)["events"][0]["detail"]["note"]=="愿你今天甜甜的"
         neighbor_pot = page.get_by_role("button",name="花盆 1",exact=True)
-        assert neighbor_pot.locator("img").get_attribute("src").startswith("data:image/svg+xml;base64,")
+        assert neighbor_pot.locator(".scene-plant .art-sowing").evaluate(
+            "(node) => getComputedStyle(node).backgroundImage.includes('scene-seeds.webp')"
+        )
         neighbor_pot.click()
         page.get_by_role("heading",name="万寿菊",exact=True).wait_for()
         assert page.get_by_role("dialog").get_by_text("种子期",exact=False).is_visible()
@@ -817,16 +843,19 @@ def test_mobile_filter_scroll_and_multi_plant_scene(live_garden):
         page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
         page.goto(base+"/garden")
         page.get_by_role("button",name="花盆 1",exact=True).wait_for()
-        assert page.locator(".pot-canopy img").count()==2
-        assert page.locator(".pot-canopy").evaluate("(el) => [...el.querySelectorAll('img')].every(img => img.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1)")
-        assert page.get_by_role("button",name="菌菇培养箱 1",exact=True).locator("img").count()==1
+        assert page.locator(".pot-canopy .scene-plant .plant-art").count()==2
+        positions = page.locator(".pot-canopy .scene-plant").evaluate_all(
+            "(nodes) => nodes.map(node => node.getBoundingClientRect().x)"
+        )
+        assert len(set(positions))==2
+        assert page.get_by_role("button",name="菌菇培养箱 1",exact=True).locator(".art-device").count()==1
         page.get_by_role("button",name="花盆 1",exact=True).click()
         assert page.locator("dialog .growth-picture").count()==2
         for picture in page.locator("dialog .growth-picture").all():
-            assert picture.evaluate("(img) => atob(img.src.split(',')[1]).includes('#775642')")
+            assert picture.locator(".art-soil-surface").count()==1
         page.get_by_role("button",name="查看植株").first.click()
         assert page.get_by_role("dialog").get_by_text("种子期",exact=False).is_visible()
-        assert page.locator("dialog .growth-picture.large").evaluate("(img) => atob(img.src.split(',')[1]).includes('27 65 86 90')")
+        assert page.locator("dialog .growth-picture.large .art-sowing").count()==1
         assert page.locator("dialog").get_by_text("1/2",exact=True).is_visible()
         swipe=page.locator("dialog .plant-swipe")
         swipe.scroll_into_view_if_needed()
@@ -884,4 +913,53 @@ def test_mobile_permanent_shop_and_balcony_scroll(live_garden,tmp_path):
         page.mouse.wheel(0,350)
         page.wait_for_function("window.scrollY > 0")
         assert world.human_scene(session,"world")["warehouse"]["cottage"]
+        browser.close()
+
+def test_growth_illustrations_contact_soil_across_species(live_garden):
+    from flower_garden.catalog import SPECIES
+    from flower_garden.fungi import STAGES
+    from flower_garden.fungi_catalog import FUNGI
+
+    base,world=live_garden
+    session,_,_=world.open_browser_account("长势测试","example-password",human=True)
+    with playwright.sync_playwright() as run:
+        browser=run.chromium.launch(executable_path=os.getenv("GARDEN_TEST_CHROME"))
+        page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True)
+        page.context.add_cookies([{"name":"garden_session","value":session,"url":base}])
+        page.goto(base+"/garden")
+        page.locator(".scene").wait_for()
+        result=page.evaluate("""async ({flowers,fungi,stages})=>{
+            const {plantArt,culturePicture}=await import('/garden-assets/scene-art.js');
+            const sample=document.createElement('div');
+            sample.style.cssText='position:fixed;top:0;left:0;width:190px;visibility:hidden';
+            document.body.append(sample);
+            const render=markup=>{sample.innerHTML='<div class="growth-picture illustrated large">'+markup+'</div>';};
+            const rooted=(sprite,canvas)=>{
+                const style=getComputedStyle(sprite);
+                const [x,y]=style.transformOrigin.split(' ').map(parseFloat);
+                const {e,f}=new DOMMatrix(style.transform);
+                return Math.abs(sprite.offsetLeft+x+e-canvas.clientWidth/2)<2 &&
+                       Math.abs(sprite.offsetTop+y+f-canvas.clientHeight)<2;
+            };
+            const failed=[];
+            for(const species of fungi){
+                for(const stage of ['empty',...stages]){
+                    render(culturePicture({species,stage,cap_mm:45,stem_mm:58},true));
+                    const crop=sample.querySelector('.art-mushroom');
+                    if(stage==='empty'?crop:!crop||!rooted(crop,crop.parentElement))failed.push([species,stage]);
+                }
+            }
+            for(const species_id of flowers){
+                for(const stage of ['seed','germination','germinating','seedling','vegetative','bud','flowering',
+                                     'post_flowering','dormancy','senescence','dead']){
+                    render(plantArt({species_id,stage,alive:stage!=='dead',flower_count:5,water:20,nutrients:66}));
+                    const leaf=sample.querySelector('.art-foliage');
+                    if(stage==='seed'?leaf||!sample.querySelector('.art-sowing'):
+                        !leaf||!rooted(leaf,leaf.parentElement))failed.push([species_id,stage]);
+                }
+            }
+            sample.remove();
+            return failed;
+        }""",{"flowers":list(SPECIES),"fungi":list(FUNGI),"stages":list(STAGES)})
+        assert result==[]
         browser.close()
