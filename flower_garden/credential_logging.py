@@ -38,8 +38,19 @@ def install() -> None:
 
 
 def _record_factory(record):
-    record.msg = redact(record.getMessage())
-    record.args = ()
+    if record.name == "uvicorn.access":
+        # AccessFormatter unpacks these five arguments after the factory runs.
+        record.msg = '%s - "%s %s HTTP/%s" %d'
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client, method, target, version, status = record.args
+            record.args = (redact(str(client)), redact(str(method)),
+                           redact(str(target).partition("?")[0]), redact(str(version)),
+                           status if type(status) is int else 0)
+        else:
+            record.args = ("[unknown]", "[unknown]", "[redacted]", "?", 0)
+    else:
+        record.msg = redact(record.getMessage())
+        record.args = ()
     if record.exc_info:
         record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)).rstrip())
         record.exc_info = None

@@ -1,10 +1,12 @@
 import logging
+from io import StringIO
 import sys
 
 from starlette.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.routing import Route
+from uvicorn.logging import AccessFormatter
 
 from flower_garden.credential_logging import install, redact, run_redacted
 from flower_garden.multiplayer import WorldError, response
@@ -65,3 +67,28 @@ def test_tool_error_payload_cannot_echo_credentials():
         raise WorldError(f"Could not open ?token={LINK}")
 
     assert response(fail) == {"ok": False, "error": "Could not open ?token=[redacted]"}
+
+
+def test_uvicorn_access_preserves_format_and_hides_query_string(capsys):
+    previous = logging.getLogRecordFactory()
+    logger = logging.getLogger("uvicorn.access")
+    old_settings = logger.level, logger.propagate, logger.disabled
+    stream = StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(AccessFormatter('%(client_addr)s "%(request_line)s" %(status_code)s', use_colors=False))
+    try:
+        install()
+        logger.setLevel(logging.INFO)
+        logger.propagate = logger.disabled = False
+        logger.addHandler(handler)
+        logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:9000", "POST",
+                    "/mcp?token=" + LINK + "&opaque=private-value", "1.1", 200)
+        assert '"POST /mcp HTTP/1.1" 200' in stream.getvalue()
+        assert LINK not in stream.getvalue()
+        assert "private-value" not in stream.getvalue()
+        assert not capsys.readouterr().err
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_settings[0])
+        logger.propagate, logger.disabled = old_settings[1:]
+        logging.setLogRecordFactory(previous)
